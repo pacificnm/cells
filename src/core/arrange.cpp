@@ -442,7 +442,7 @@ SummaryText summarize(const Workbook& wb, int id, const int* rows, int count, in
 
 ColumnKind columnKind(const Workbook& wb, int id, int col) {
     const Sheet* s = wb.sheet(id);
-    if (s) if (const auto t = s->colType.find(col); t != s->colType.end()) return t->second.kind == Kind::Date ? ColumnKind::Date : t->second.kind == Kind::Checkbox ? ColumnKind::Bool : t->second.numeric() ? ColumnKind::Number : ColumnKind::Text;
+    if (s) if (const auto t = s->colType.find(col); t != s->colType.end() && t->second.kind != Kind::Any) return t->second.kind == Kind::Date ? ColumnKind::Date : t->second.kind == Kind::Checkbox ? ColumnKind::Bool : t->second.numeric() ? ColumnKind::Number : ColumnKind::Text;
     int n = 0, nums = 0, dates = 0, bools = 0;
     if (s) for (int r = s->nameRows, e = s->colRowBound(col); r < e && n < 1000; ++r) {
         const Value& v = s->at(r, col).value;

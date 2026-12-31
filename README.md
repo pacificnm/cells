@@ -32,7 +32,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.14.0_amd64.deb
+    sudo apt install ./cells_0.15.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -131,7 +131,26 @@ formula can be linked to, but links don't follow it when the answer changes.
 - **Phone number**: ten-digit numbers are written the way you choose. Numbers that start with + stay as typed.
 - **Email, URL**: Ctrl+click, or the button in the cell, opens them. Only web and email addresses are ever opened.
 
-Several rows on top can hold names instead of data; the type leaves those alone. Formulas work in typed columns too.
+Formulas work in typed columns too.
+
+### Rules
+
+Every column can be **required**, and each type has rules of its own, in the same window:
+
+| Type | Rules |
+| --- | --- |
+| Single line text, long text | fewest and most characters |
+| Numbers, currency, percent, Anything | smallest and largest number |
+| Date | earliest and latest (a date, or `today`) |
+| Phone number | has to look like one, fewest and most digits |
+| Email, URL | has to look like one, only some domains |
+| Checkbox | required means that it has to be checked |
+| Multiple select, several links | fewest and most choices |
+
+A single select or link always has to be one of its options or rows. A cell that breaks a rule keeps what it holds and gets a
+red corner; point at it or select it to read why. A required cell counts as missing only in rows that hold something.
+Forms use the same rules and don't take an answer that breaks one. In a file from 0.14, limits that were set on a form's
+questions move to the columns.
 
 ## Borders
 
@@ -178,8 +197,8 @@ above continues in the new row.
 **Edit form** opens the designer. Click or drag columns onto the form, drag questions to reorder them, and drop one on the
 right end of another to put them side by side, up to four on a line.
 
-- **Questions**: their own words and help text, required, filled in from the start, locked, a drop-down or a list, only
-  some of a select's options, limits for numbers, dates and the length of text, and a check of email, web and phone entries.
+- **Questions**: their own words and help text, filled in from the start, locked, a drop-down or a list, only
+  some of a select's options. Required and all limits come from the column's rules; **Change** opens them.
 - **Conditions**: a question or a whole section shows only when answers above it match. What isn't shown isn't saved.
 - **Links**: only the rows that the other sheet's filter shows, and a button to add a row there with that sheet's form.
 - **The form**: title, formatted description, cover picture, logo, sections with colors, the words on the button, a message or a

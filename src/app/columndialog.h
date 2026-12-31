@@ -40,11 +40,14 @@ private:
     int sheet_, col_;
     cells::ColumnType had_;
     std::vector<Row> rows_;
-    QLineEdit* title_;
+    QLineEdit *title_, *least_, *most_, *domains_;
     QComboBox *kind_, *date_, *phone_, *symbol_, *negative_, *target_;
     QSpinBox* decimals_;
-    QCheckBox *time_, *commas_, *many_, *primary_;
-    QWidget *optionPart_, *datePart_, *phonePart_, *numberPart_, *moneyPart_, *linkPart_;
+    QCheckBox *time_, *commas_, *many_, *primary_, *required_, *strict_;
+    QWidget *optionPart_, *datePart_, *phonePart_, *numberPart_, *moneyPart_, *linkPart_, *limitPart_, *domainPart_;
+    QLabel *leastName_, *mostName_;
+    cells::Limits limits_ = cells::Limits::None;                          // what the limits are about now
+    std::map<cells::Limits, std::pair<QString, QString>> typed_;          // limits of other types, in case the person goes back
     QScrollArea* scroll_;
     QLabel *about_, *note_, *sample_, *names_;
     QPushButton* save_;

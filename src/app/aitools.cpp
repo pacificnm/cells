@@ -82,7 +82,12 @@ const QJsonArray& AiTools::list() {
               {"currency_symbol", ::text("For currency, such as $ or \u20AC.")}, {"decimals", whole("Decimal places for currency, percent and decimal.")},
               {"negative", oneOf({"minus", "brackets", "red_minus", "red_brackets"}, "How negative amounts of currency look.")},
               {"link_to", ::text("For link: the sheet to link to.")}, {"several_links", flag("For link: whether a cell can link to several rows, with commas between them.")},
-              {"primary", flag("true makes this the sheet's primary column, which names its rows in links. It is the first column until another is chosen.")}, {"options", QJsonObject{{"type", "array"}, {"description", "Every option for a select, in order. Leave out to use what the cells hold now."}, {"items", QJsonObject{{"type", "string"}}}}}}, {"column"}),
+              {"primary", flag("true makes this the sheet's primary column, which names its rows in links. It is the first column until another is chosen.")},
+              {"required", flag("Whether cells in rows in use can't be empty. For a checkbox: it has to be checked.")},
+              {"min", ::text("The smallest number, the earliest date, or the fewest characters, digits of a phone number, options or links. \"\" takes the limit away.")},
+              {"max", ::text("The largest number, the latest date, or the most characters, digits, options or links. \"\" takes the limit away.")},
+              {"must_look_right", flag("For email, url and phone: whether a cell has to look like one. true unless turned off.")},
+              {"only_domains", ::text("For email and url: the only domains allowed, with commas between them. \"\" allows all.")}, {"options", QJsonObject{{"type", "array"}, {"description", "Every option for a select, in order. Leave out to use what the cells hold now."}, {"items", QJsonObject{{"type", "string"}}}}}}, {"column"}),
         tool("use_row_as_titles", "Makes the cells of one row the titles of their columns and takes the row out of the sheet. Rows below move up and formulas follow. For a row of names at the top of a sheet.",
              {{"sheet", sheet}, {"row", whole("The row number.")}}, {"row"}),
         tool("change_sheet", "Adds, renames, copies or deletes a sheet.",
@@ -156,11 +161,12 @@ static const char* const kKinds[] = {"text", "numbers", "dates", "TRUE/FALSE"};
 static QString holds(const Workbook& wb, int id, int c) {
     const auto& types = wb.sheet(id)->colType;
     const auto t = types.find(c);
-    if (t == types.end()) return kKinds[int(columnKind(wb, id, c))];
+    const QString rules = t == types.end() || t->second.rules.empty() ? QString() : " (rules: " + oneLine(qs(t->second.rulesText())) + ")";
+    if (t == types.end() || t->second.kind == Kind::Any) return QString(kKinds[int(columnKind(wb, id, c))]) + rules;
     QStringList l;
     for (auto& o : t->second.options) if (l.size() < 30) l << oneLine(qs(o.name)).left(40);
-    if (t->second.kind == Kind::Link) return QString("type link to the rows of sheet %1").arg(qs(wb.sheetName(t->second.target)));
-    return QString("type ") + kindName(t->second.kind) + (l.isEmpty() ? QString() : " with options " + l.join(" / "));
+    if (t->second.kind == Kind::Link) return QString("type link to the rows of sheet %1").arg(qs(wb.sheetName(t->second.target))) + rules;
+    return QString("type ") + kindName(t->second.kind) + (l.isEmpty() ? QString() : " with options " + l.join(" / ")) + rules;
 }
 
 QString AiTools::situation(const Range& g) const {
@@ -320,6 +326,10 @@ QString AiTools::write(const QJsonObject& in) {
         }
     });
     QString o = QString("Wrote %1 cells in %2.").arg(written).arg(called(p.sheet, g)) + answers(p.sheet, g);
+    QStringList wrong;
+    int marked = 0;
+    for (int r = g.r0; r <= g.r1; ++r) for (int c = g.c0; c <= g.c1; ++c) if (const auto why = wb->wrongAt(p.sheet, r, c); why && ++marked <= 10) wrong << qs(cellName(r, c)) + ": " + qs(*why);
+    if (marked) o += QString("\n%1 cells don't fit their column's type or rules and are marked: ").arg(marked) + wrong.join(" ");
     if (!bad.isEmpty()) o += QString("\nNot written, because of a mistake in the formula: ") + bad.mid(0, 10).join("; ");
     return o;
 }
@@ -441,14 +451,15 @@ QString AiTools::lines(const QJsonObject& in) {
 QString AiTools::columnSettings(const QJsonObject& in) {
     const int id = sheetOf(in), c = column(in["column"]);
     const bool looks = in.contains("currency_symbol") || in.contains("decimals") || in.contains("negative"), links = in.contains("link_to") || in.contains("several_links");
-    if (!in.contains("title") && !in.contains("width") && !in.contains("type") && !in.contains("options") && !in.contains("primary") && !looks && !links) throw QString("Give a title, a width or a type.");
+    const bool rules = in.contains("required") || in.contains("min") || in.contains("max") || in.contains("must_look_right") || in.contains("only_domains");
+    if (!in.contains("title") && !in.contains("width") && !in.contains("type") && !in.contains("options") && !in.contains("primary") && !looks && !links && !rules) throw QString("Give a title, a width or a type.");
     const Sheet* s = wb->sheet(id);
     const auto now = s->colType.find(c);
     ColumnType t = now == s->colType.end() ? ColumnType() : now->second;
     if (in.contains("type")) {
         Kind k;
         if (!kindFromName(ss(in["type"].toString()), k)) throw QString("type has to be one of: %1.").arg(kinds().join(", "));
-        if (k != t.kind) { const auto had = t.options; t = wb->suggestType(id, c, k); if (t.picks() && !had.empty()) t.options = had; }
+        if (k != t.kind) { const auto had = t.options; t = wb->suggestType(id, c, k); if (t.picks() && !had.empty()) t.options = had; if (now != s->colType.end()) t.takeRules(now->second); }
     }
     if (looks) {
         if (!t.numeric()) throw QString("Only currency, percent, whole_number and decimal columns have these settings. Give the type too.");
@@ -471,15 +482,25 @@ QString AiTools::columnSettings(const QJsonObject& in) {
         for (const auto& o : in["options"].toArray()) { const std::string name = ss(o.toString()); if (const int i = t.option(name); i >= 0) n.options.push_back({name, t.options[i].color}); else n.add(name); }
         t = n;
     }
+    if (rules) {
+        const QString type = kindName(t.kind);
+        if (in.contains("required")) t.rules.required = in["required"].toBool();
+        if ((in.contains("min") || in.contains("max")) && t.limits() == Limits::None) throw QString("A column of the type %1 has no min or max.").arg(type);
+        if (in.contains("min")) t.rules.least = ss(in["min"].toVariant().toString());
+        if (in.contains("max")) t.rules.most = ss(in["max"].toVariant().toString());
+        if (in.contains("must_look_right")) { if (!t.looks()) throw QString("must_look_right is only for email, url and phone columns."); t.rules.loose = !in["must_look_right"].toBool(); }
+        if (in.contains("only_domains")) { if (t.kind != Kind::Email && t.kind != Kind::Url) throw QString("only_domains is only for email and url columns."); t.rules.domains = ss(in["only_domains"].toString()); }
+        if (const std::string bad = t.badRules(); !bad.empty()) throw qs(bad);
+    }
     int left = 0;
     if (in.contains("width") && (in["width"].toInt() < 10 || in["width"].toInt() > 2000)) throw QString("The width has to be between 10 and 2000 pixels.");
     change([&] {
         if (in.contains("title")) wb->setColumnTitle(id, c, ss(in["title"].toString()));
         if (in.contains("width")) wb->setSize(id, false, c, c, in["width"].toInt());
         if (in["primary"].toBool()) wb->setPrimary(id, c);
-        if (in.contains("type") || in.contains("options") || looks || links) left = wb->setColumnType(id, c, t);
+        if (in.contains("type") || in.contains("options") || looks || links || rules) left = wb->setColumnType(id, c, t);
     });
-    return left ? QString("Done. %1 cells don't fit the type and were left as they are.").arg(left) : QString("Done.");
+    return left ? QString("Done. %1 cells don't fit the type or break a rule. They were left as they were, and marked.").arg(left) : QString("Done.");
 }
 QString AiTools::sheets(const QJsonObject& in) {
     const QString action = in["action"].toString(), name = in["name"].toString().trimmed();

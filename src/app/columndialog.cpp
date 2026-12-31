@@ -174,6 +174,55 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     lv->addWidget(many_);
     v->addWidget(linkPart_);
 
+    // Rules
+    v->addSpacing(6);
+    auto* rulesHead = new QLabel(tr("Rules"));
+    rulesHead->setObjectName("columnRules");
+    v->addWidget(rulesHead);
+    required_ = new QCheckBox;
+    required_->setObjectName("columnRequired");
+    required_->setChecked(had_.rules.required);
+    v->addWidget(required_);
+    strict_ = new QCheckBox;
+    strict_->setObjectName("columnStrict");
+    strict_->setChecked(!had_.rules.loose);
+    v->addWidget(strict_);
+    limitPart_ = new QWidget;
+    auto* gl = new QGridLayout(limitPart_);
+    gl->setContentsMargins(0, 0, 0, 0);
+    gl->setHorizontalSpacing(12);
+    gl->setVerticalSpacing(4);
+    auto limit = [&](int c, QLabel*& name, QLineEdit*& e, const std::string& s, const char* id) {
+        e = new QLineEdit(qs(s));
+        e->setObjectName(id);
+        e->setMaxLength(60);
+        e->setPlaceholderText(tr("No limit"));
+        name = new QLabel;
+        name->setObjectName("muted");
+        name->setBuddy(e);
+        gl->addWidget(name, 0, c);
+        gl->addWidget(e, 1, c);
+        gl->setColumnStretch(c, 1);
+        connect(e, &QLineEdit::textEdited, this, &ColumnDialog::check);
+    };
+    limit(0, leastName_, least_, had_.rules.least, "columnLeast");
+    limit(1, mostName_, most_, had_.rules.most, "columnMost");
+    limits_ = had_.limits();
+    v->addWidget(limitPart_);
+    domainPart_ = new QWidget;
+    auto* dl = new QVBoxLayout(domainPart_);
+    dl->setContentsMargins(0, 0, 0, 0);
+    dl->setSpacing(4);
+    domains_ = new QLineEdit(qs(had_.rules.domains));
+    domains_->setObjectName("columnDomains");
+    domains_->setPlaceholderText(tr("Any. Or, for example: example.com, example.org"));
+    label(dl, tr("&Only these domains"), domains_);
+    dl->addWidget(domains_);
+    v->addWidget(domainPart_);
+    connect(domains_, &QLineEdit::textEdited, this, &ColumnDialog::check);
+    for (auto* b : {required_, strict_}) connect(b, &QCheckBox::toggled, this, &ColumnDialog::check);
+    v->addSpacing(6);
+
     primary_ = new QCheckBox(tr("&Primary column: it names each row when another sheet links here"));
     primary_->setObjectName("primaryColumn");
     primary_->setChecked(s->primary == col);
@@ -215,7 +264,7 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     connect(decimals_, &QSpinBox::valueChanged, this, &ColumnDialog::check);
     connect(commas_, &QCheckBox::toggled, this, &ColumnDialog::check);
     connect(target_, &QComboBox::currentIndexChanged, this, &ColumnDialog::check);
-    connect(many_, &QCheckBox::toggled, this, &ColumnDialog::check);
+    connect(many_, &QCheckBox::toggled, this, &ColumnDialog::changed);
     for (auto* b : {date_, phone_}) connect(b, &QComboBox::activated, this, &ColumnDialog::check);
     connect(time_, &QCheckBox::toggled, this, &ColumnDialog::check);
     changed();
@@ -238,6 +287,7 @@ ColumnType ColumnDialog::type() const {
     if (t.numeric()) t.setLook({ss(symbol_->currentText()), decimals_->value(), Negative(std::max(0, negative_->currentIndex())), commas_->isChecked()});
     if (t.kind == Kind::Link) { t.target = target_->currentData().toInt(); t.many = many_->isChecked(); }
     if (t.picks()) for (auto& r : rows_) t.options.push_back({r.name, r.color});
+    t.rules = {required_->isChecked(), t.looks() && !strict_->isChecked(), ss(least_->text()), ss(most_->text()), ss(domains_->text())};
     t.tidy();
     return t;
 }
@@ -268,6 +318,21 @@ void ColumnDialog::changed() {
         QT_TR_NOOP("Amounts of money."), QT_TR_NOOP("Percentages. Typing 45 gives 45%."), QT_TR_NOOP("Numbers without decimals."), QT_TR_NOOP("Numbers with a fixed number of decimals."),
         QT_TR_NOOP("Rows of another sheet, shown by the name in its primary column.")};
     about_->setText(tr(about[int(k)]));
+    if (const Limits l = t.limits(); l != limits_) {  // 5 characters isn't 5 choices
+        typed_[limits_] = {least_->text(), most_->text()};
+        least_->setText(typed_[l].first);
+        most_->setText(typed_[l].second);
+        limits_ = l;
+    }
+    required_->setText(k == Kind::Checkbox ? tr("&Required: it has to be checked in every row in use") : tr("&Required: no empty cells in rows in use"));
+    strict_->setVisible(t.looks());
+    strict_->setText(k == Kind::Email ? tr("Has to &look like an email address") : k == Kind::Url ? tr("Has to &look like a web address") : tr("Has to &look like a phone number"));
+    const QString low = limits_ == Limits::Dates ? tr("&Earliest") : limits_ == Limits::Numbers ? tr("S&mallest") : limits_ == Limits::Characters ? tr("&Fewest characters") : limits_ == Limits::Digits ? tr("Fewest di&gits") : tr("Fewest &choices");
+    const QString high = limits_ == Limits::Dates ? tr("L&atest") : limits_ == Limits::Numbers ? tr("L&argest") : limits_ == Limits::Characters ? tr("Most ch&aracters") : limits_ == Limits::Digits ? tr("Most di&gits") : tr("Most c&hoices");
+    leastName_->setText(k == Kind::Any ? tr("S&mallest number") : low);
+    mostName_->setText(k == Kind::Any ? tr("L&argest number") : high);
+    limitPart_->setVisible(limits_ != Limits::None);
+    domainPart_->setVisible(k == Kind::Email || k == Kind::Url);
     optionPart_->setVisible(t.picks());
     datePart_->setVisible(k == Kind::Date);
     phonePart_->setVisible(k == Kind::Phone);
@@ -364,6 +429,7 @@ void ColumnDialog::check() {
     std::vector<std::string> names;
     QString bad;
     if (t.picks()) for (auto& r : rows_) if (const std::string n = cells::lower(trim(r.name)); !n.empty()) { if (std::find(names.begin(), names.end(), n) != names.end()) bad = tr("Two options are called %1. Give one of them another name.").arg(qs(trim(r.name))); names.push_back(n); }
+    if (bad.isEmpty()) bad = qs(t.badRules());
     save_->setEnabled(bad.isEmpty());
     if (t.numeric()) {
         for (int i = 0; i < 4; ++i) {
@@ -389,14 +455,17 @@ void ColumnDialog::check() {
         const QString col = !s ? QString() : title.empty() ? tr("column %1").arg(qs(colName(s->primary))) : qs(title);
         names_->setText(!s ? tr("Choose a sheet to link to.") : tr("Its primary column is %1, with %2 names. To use another one, right-click that column in %3.").arg(col).arg(rows).arg(qs(wb_.sheetName(t.target))));
     }
-    int left = 0;
-    if (bad.isEmpty() && t.kind != Kind::Any) {
+    int left = 0, broken = 0;
+    if (bad.isEmpty() && !(t == ColumnType())) {
         ColumnType q = t;  // cells follow an option to its new name
         for (auto& [was, name] : renamed()) if (q.option(was) < 0) q.options.push_back({was, 0});
         left = wb_.misfits(sheet_, col_, q);
+        broken = wb_.ruleBreakers(sheet_, col_, q);
     }
     note_->setText(!bad.isEmpty() ? bad : !left ? QString() : t.kind == Kind::Link ? (left == 1 ? tr("1 cell has a name that isn't in that sheet. It keeps its text, in gray.") : tr("%1 cells have a name that isn't in that sheet. They keep their text, in gray.").arg(left)) : t.picks() ? (left == 1 ? tr("1 cell holds something that isn't an option. It keeps its text, in gray.") : tr("%1 cells hold something that isn't an option. They keep their text, in gray.").arg(left))
                                                              : left == 1 ? tr("1 cell doesn't fit this type. It stays as it is, with a red corner.") : tr("%1 cells don't fit this type. They stay as they are, with a red corner.").arg(left));
+    if (broken) note_->setText(note_->text() + (left ? "\n" : "") + (t.rules == Rules{true, false, {}, {}, {}} && t.kind != Kind::Checkbox ? (broken == 1 ? tr("1 cell in a row in use is empty. It gets a red corner.") : tr("%1 cells in rows in use are empty. They get a red corner.").arg(broken))
+                                                                       : broken == 1 ? tr("1 cell breaks a rule. It stays as it is, with a red corner.") : tr("%1 cells break a rule. They stay as they are, with a red corner.").arg(broken)));
     note_->setVisible(!note_->text().isEmpty());
     fit(false);
 }

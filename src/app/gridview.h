@@ -171,6 +171,7 @@ private:
     void drawCell(QPainter& p, const cells::Cell& x, int r, int c, const QRect& box, int rightRoom);
     // How a column's type shows its cells. Returns false when the cell looks as it would without one.
     bool drawTyped(QPainter& p, const cells::Cell& x, const cells::ColumnType& t, int r, int c, const QRect& box);
+    void drawCorner(QPainter& p, const QRect& box) const;  // says that something is wrong with the cell
     QRect cellButton() const;     // at the edge of the selected cell, if its type has one
     QRect tickRect(int r, int c) const;  // the check box in a cell, if one shows there
     bool rowInUse(int r) const;

@@ -601,10 +601,7 @@ void GridView::drawCell(QPainter& p, const Cell& x, int r, int c, const QRect& b
 }
 
 bool GridView::rowInUse(int r) const {
-    bool any = false;
-    const auto* s = sh();
-    for (int c = 0; c < s->colCount() && !any; ++c) { const Cell& x = s->at(r, c); any = !x.value.isBlank() || x.formula; }
-    return any;
+    return sh()->rowUsed(r);
 }
 QRect GridView::tickRect(int r, int c) const {
     const auto* s = sh();
@@ -671,6 +668,16 @@ const GridView::Tag* GridView::linkedTag(const QPoint& pt, Tag& out) const {
     for (auto& g : tagsIn(QFontMetrics(fontFor(wb_->styleAt(sheet_, r, c))), *t, r, c, cellRect(r, c))) if (g.row >= 0 && g.at.contains(pt)) { out = g; return &out; }
     return nullptr;
 }
+void GridView::drawCorner(QPainter& p, const QRect& box) const {
+    const int z = std::min(std::max(5, int(7 * zoom_)), box.width());
+    if (z <= 0) return;
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(Theme::current().neg);
+    p.drawPolygon(QPolygonF({QPointF(box.right() - z, box.top()), QPointF(box.right(), box.top()), QPointF(box.right(), box.top() + z)}));
+    p.restore();
+}
 bool GridView::drawTyped(QPainter& p, const Cell& x, const cells::ColumnType& t, int r, int c, const QRect& box) {
     using cells::Kind;
     if (box.width() <= 0 || box.height() <= 0) return true;
@@ -701,13 +708,7 @@ bool GridView::drawTyped(QPainter& p, const Cell& x, const cells::ColumnType& t,
         return true;
     }
     if (!t.fits(x.value) && !t.picks()) {  // a corner that says it isn't what the column holds
-        const int z = std::max(5, int(7 * zoom_));
-        p.save();
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(Qt::NoPen);
-        p.setBrush(th.neg);
-        p.drawPolygon(QPolygonF({QPointF(box.right() - z, box.top()), QPointF(box.right(), box.top()), QPointF(box.right(), box.top() + z)}));
-        p.restore();
+        drawCorner(p, box);
         return false;
     }
     if (t.kind == Kind::Date && r == cur_.y() && c == cur_.x()) if (const QRect b = cellButton(); !b.isEmpty()) {  // beside its button, if there is room
@@ -769,7 +770,7 @@ bool GridView::drawTyped(QPainter& p, const Cell& x, const cells::ColumnType& t,
 }
 
 QRect GridView::typeIcon(int c) const {
-    if (!sh() || !sh()->colType.count(c) || cols_.size(c) < 46 * zoom_) return {};
+    if (!sh() || !sh()->colType.count(c) || sh()->colType.at(c).kind == cells::Kind::Any || cols_.size(c) < 46 * zoom_) return {};
     const int z = int(14 * std::max(0.8, zoom_));
     return {xOf(c) + int(6 * zoom_), headH() / 2 - z / 2, z, z};
 }
@@ -872,6 +873,7 @@ void GridView::drawPane(QPainter& p, const QRect& clip, int r0, int c0) {  // ro
         for (int c = c0; c <= c1; ++c)
             if (const Cell& x = s->at(r, c); const auto* t = s->typeAt(r, c)) { if (!x.value.isBlank() || t->kind == cells::Kind::Checkbox) if (!drawTyped(p, x, *t, r, c, box(l, c))) drawCell(p, x, r, c, box(l, c), 0); }
             else if (!x.value.isBlank()) drawCell(p, x, r, c, box(l, c), x.value.isText() ? room(c) : 0);
+        if (!s->colType.empty()) for (int c = c0; c <= c1; ++c) if (s->rulesAt(r, c) && wb_->breaksAt(sheet_, r, c)) drawCorner(p, box(l, c));
     }
     drawBorders(p, r0, c0, r1, c1, fr, fc);
     // Outlines
@@ -1330,7 +1332,7 @@ bool GridView::viewportEvent(QEvent* e) {
         const int r = rowAt(h->pos().y()), c = colAt(h->pos().x());
         const auto& v = wb_->valueAt(sheet_, r, c);
         if (formButton().contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("Add a row with a form (row %1). Right-click to change the form").arg(formRow_ + 1), viewport(), formButton()); return true; }
-        if (h->pos().y() < headH() && typeIcon(c).contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("%1. Click to change it").arg(kindTitle(sh()->colType.at(c).kind)), viewport(), typeIcon(c)); return true; }
+        if (h->pos().y() < headH() && typeIcon(c).contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("%1. %2Click to change it").arg(kindTitle(sh()->colType.at(c).kind), [](const std::string& s) { return s.empty() ? QString() : qs(s) + " "; }(sh()->colType.at(c).rulesText())), viewport(), typeIcon(c)); return true; }
         if (h->pos().y() < headH() && primaryIcon(c).contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("Primary column: it names each row when another sheet links to this one"), viewport(), primaryIcon(c)); return true; }
         if (h->pos().x() >= headW() && h->pos().y() < headH()) {
             const auto t = sh()->colTitle.find(c);
@@ -1347,11 +1349,11 @@ bool GridView::viewportEvent(QEvent* e) {
             return true;
         }
         if (h->pos().x() >= headW() && h->pos().y() >= headH() && !arr_.groupAt(lineAt(h->pos().y())) && v.isError() && !v.str().empty()) QToolTip::showText(h->globalPos(), qs(v.str()).toHtmlEscaped(), viewport(), cellRect(r, c));
+        else if (const auto why = wb_->breaksAt(sheet_, r, c); why && h->pos().x() >= headW() && h->pos().y() >= headH() && !arr_.groupAt(lineAt(h->pos().y()))) QToolTip::showText(h->globalPos(), "<p style='white-space:pre-wrap'>" + qs(*why).toHtmlEscaped() + "</p>", viewport(), cellRect(r, c));
         else if (const auto* t = sh()->typeAt(r, c); t && h->pos().x() >= headW() && h->pos().y() >= headH() && !arr_.groupAt(lineAt(h->pos().y())) && !v.isBlank()) {
             using cells::Kind;
             QString tip;
-            if (!t->fits(v)) tip = t->kind == Kind::Email ? tr("This doesn't look like an email address") : t->kind == Kind::Url ? tr("This doesn't look like a web address") : t->kind == Kind::Phone ? tr("This doesn't look like a phone number")
-                                 : t->kind == Kind::Date ? tr("This isn't a date") : t->kind == Kind::Checkbox ? tr("This isn't checked or unchecked") : t->kind == Kind::Whole && v.isNumber() ? tr("This isn't a whole number") : t->numeric() ? tr("This isn't a number") : tr("This isn't one of the column's options");
+            if (!t->fits(v)) tip = qs(wb_->wrongAt(sheet_, r, c).value_or(std::string()));
             else if (t->kind == Kind::Email || t->kind == Kind::Url) tip = tr("%1\nCtrl+click to open").arg(qs(v.str()));
             else if (t->kind == Kind::Link) {
                 const QString sheet = qs(wb_->sheetName(t->target));

@@ -78,7 +78,9 @@ public:
     int rowBound() const;               // no cells at or past this row
     int colRowBound(int c) const { return c < colCount() ? int(cols_[c].size()) * kBlock : 0; }
     Range used() const;                 // tight; r1 < 0 when empty (values and formulas only)
-    const ColumnType* typeAt(int r, int c) const;  // nothing for nameRows
+    const ColumnType* typeAt(int r, int c) const;  // nothing for nameRows, and nothing for a column that can hold anything
+    const ColumnType* rulesAt(int r, int c) const; // the column's type if it has rules, also when it can hold anything
+    bool rowUsed(int r) const;
     int styleAt(int r, int c) const;    // the cell's own style, or its row's or column's
 
     // Calls fn(r, c, cell) for every stored cell in the range, down each column in turn.

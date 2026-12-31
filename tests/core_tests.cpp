@@ -711,6 +711,68 @@ static void rowsToTitles(const std::string& data) {
     OK(r.text(x).find("Counted: the names in row 1 didn't become column titles. Row 1 has to stay, because the formula in Summary!B4 would") != std::string::npos);
 }
 
+static void rules() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
+    const std::string p = (dir / "rules.cells").string(); fs::remove(p);
+    std::string err;
+    Workbook w; OK(w.create(p, &err));
+    const int a = w.order()[0];
+    auto type = [](Kind k, Rules r, std::vector<std::string> o = {}) { ColumnType t; t.kind = k; if (t.numeric()) t.setLook({}); for (auto& n : o) t.add(n); t.rules = r; t.tidy(); return t; };
+    auto why = [&](const ColumnType& t, const std::string& s) { return w.wrong(t, t.read(s), s).value_or("ok"); };
+    const Rules none;
+    // Each type has its own
+    ColumnType t = type(Kind::Text, {false, false, "2", "4", ""}); EQ(why(t, ""), "ok"); EQ(why(t, "a"), "This needs at least 2 characters."); EQ(why(t, "\u00e4\u00f6\u00fc!"), "ok"); EQ(why(t, "abcde"), "This can have 4 characters at most. It has 5."); EQ(t.rulesText(), "At least 2 characters. At most 4 characters.");
+    t = type(Kind::Phone, {true, false, "10", "", "x.com"}); EQ(t.rules.domains, ""); EQ(why(t, "555-1234"), "This needs at least 10 digits."); EQ(why(t, "(555) 123-4567 x12"), "ok"); EQ(why(t, "call me"), "This doesn't look like a phone number."); EQ(why(t, ""), "This needs an answer."); t.rules.loose = true; EQ(why(t, "call me"), "This needs at least 10 digits.");
+    t = type(Kind::Email, {false, false, "3", "", "@Example.com; example.org"}); EQ(t.rules.least, ""); EQ(t.rules.domains, "example.com, example.org"); EQ(why(t, "a@example.com"), "ok"); EQ(why(t, "a@mail.EXAMPLE.org"), "ok"); EQ(why(t, "a@badexample.com"), "This has to be at example.com, example.org."); EQ(why(t, "a"), "This doesn't look like an email address."); EQ(t.rulesText(), "Only example.com, example.org.");
+    t = type(Kind::Url, {false, false, "", "", "example.com"}); EQ(why(t, "www.example.com/a?b=c.org"), "ok"); EQ(why(t, "https://example.com:80"), "ok"); EQ(why(t, "example.com.bad.org/example.com"), "This has to be at example.com."); t.rules.domains = "a b,nope!"; OK(!t.badRules().empty());
+    t = type(Kind::Currency, {false, false, "$5", "1,000", ""}); EQ(why(t, "4.99"), "The smallest is $5."); EQ(why(t, "1000"), "ok"); EQ(why(t, "1000.01"), "The largest is 1,000."); EQ(why(t, "abc"), "This isn't a number.");
+    t = type(Kind::Percent, {false, false, "", "50", ""}); EQ(why(t, "50"), "ok"); EQ(why(t, "50.1"), "The largest is 50%."); EQ(t.rulesText(), "Largest: 50%.");
+    t = type(Kind::Whole, {false, false, "-3", "", ""}); EQ(why(t, "-4"), "The smallest is -3."); EQ(why(t, "2.5"), "This has to be a whole number.");
+    t = type(Kind::Date, {false, false, "1/1/2027", "12/31/2027", ""}); EQ(why(t, "12/31/2026"), "The earliest is 1/1/2027."); EQ(why(t, "12/31/2027 5:00 PM"), "ok"); EQ(why(t, "1/1/2028"), "The latest is 12/31/2027.");
+    t = type(Kind::Checkbox, {true, false, "1", "2", ""}); EQ(t.rules.least, ""); EQ(why(t, "no"), "This has to be checked."); EQ(why(t, "yes"), "ok");
+    t = type(Kind::MultiSelect, {false, false, "2", "2", ""}, {"A", "B", "C"}); EQ(why(t, "A"), "This needs at least 2 choices."); EQ(why(t, "C, A"), "ok"); EQ(why(t, "A, B, C"), "This can have 2 choices at most. It has 3."); EQ(why(t, "A, D"), "This isn't one of the options.");
+    t = type(Kind::Select, {true, false, "1", "", ""}, {"A"}); EQ(t.rules.least, ""); EQ(why(t, ""), "This needs an answer.");
+    t = type(Kind::Any, {false, false, "1", "9", ""}); EQ(why(t, "word"), "ok"); EQ(why(t, "10"), "The largest is 9.");
+    // Rules that make no sense
+    EQ(type(Kind::Whole, {false, false, "much", "", ""}).badRules(), "much isn't a number."); EQ(type(Kind::Whole, {false, false, "9", "1", ""}).badRules(), "The smallest is larger than the largest."); EQ(type(Kind::Date, {false, false, "", "soon", ""}).badRules(), "soon isn't a date."); OK(!type(Kind::Text, {false, false, "2.5", "", ""}).badRules().empty()); EQ(type(Kind::Phone, {false, false, "", "5", ""}).badRules(), "Phone numbers have 7 to 15 digits."); EQ(type(Kind::Text, {true, false, "1", "1", ""}).badRules(), "");
+    { ColumnType n = type(Kind::Currency, none); n.takeRules(type(Kind::Whole, {true, false, "1", "2", ""})); OK(n.rules == Rules({true, false, "1", "2", ""})); n = type(Kind::Text, none); n.takeRules(type(Kind::Whole, {true, false, "1", "2", ""})); OK(n.rules == Rules({true, false, "", "", ""})); }
+    // In the sheet: cells keep what they hold; empty ones count only in rows in use
+    w.setInput(a, 0, 0, "Bolt"); w.setInput(a, 0, 1, "5"); w.setInput(a, 1, 0, "Nut"); w.setInput(a, 2, 1, "500"); w.setInput(a, 4, 2, "x");
+    EQ(std::to_string(w.setColumnType(a, 1, type(Kind::Whole, {true, false, "", "100", ""}))), "3"); EQ(w.display(a, 2, 1), "500"); EQ(w.wrongAt(a, 2, 1).value_or("ok"), "The largest is 100."); EQ(w.wrongAt(a, 1, 1).value_or("ok"), "This needs an answer."); EQ(w.wrongAt(a, 3, 1).value_or("ok"), "ok"); EQ(w.wrongAt(a, 0, 1).value_or("ok"), "ok");
+    // Without a type, the column still acts as if it had none
+    EQ(std::to_string(w.setColumnType(a, 0, type(Kind::Any, {true, false, "", "", ""}))), "2"); OK(!w.typeAt(a, 0, 0) && w.sheet(a)->rulesAt(0, 0)); w.setInput(a, 5, 0, "12"); OK(w.valueAt(a, 5, 0).isNumber()); OK(w.sheet(a)->colType.count(0)); OK(columnKind(w, a, 0) == ColumnKind::Text);
+    // Undo, moved columns and the file
+    w.undo(); w.undo(); EQ(w.wrongAt(a, 4, 0).value_or("ok"), "ok"); w.redo(); EQ(w.wrongAt(a, 4, 0).value_or("ok"), "This needs an answer.");
+    w.insertLines(a, false, 0, 1); EQ(w.wrongAt(a, 2, 2).value_or("ok"), "The largest is 100."); w.undo();
+    OK(w.flush(&err)); EQ(err, "");
+    { Workbook v; const std::string c = p + "2"; fs::remove(c); OK(w.saveCopy(c, &err)); OK(v.open(c, &err)); OK(v.sheet(a)->colType == w.sheet(a)->colType); EQ(v.wrongAt(a, 2, 1).value_or("ok"), "The largest is 100."); v.setColumnType(a, 0, ColumnType()); OK(!v.sheet(a)->colType.count(0)); }
+}
+// Forms from 0.14 had rules of their own. They go to the columns, once.
+static void formRules() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
+    const std::string p = (dir / "oldforms.cells").string(); fs::remove(p);
+    std::string err;
+    int a, b;
+    {
+        Workbook w; OK(w.create(p, &err)); a = w.order()[0]; b = w.addSheet("Other");
+        for (int r = 0; r < 2; ++r) { w.setInput(a, r, 0, "Saw"); w.setInput(a, r, 1, "10"); w.setInput(b, r, 0, "x"); }
+        ColumnType t; t.kind = Kind::Email; w.setColumnType(a, 2, t); t = {}; t.kind = Kind::Checkbox; w.setColumnType(a, 3, t);
+        for (int s : {a, b}) w.setForms(s, {defaultForm(w, s)});
+        OK(w.flush(&err)); EQ(err, "");
+    }
+    sqlite3* db = nullptr; sqlite3_open(p.c_str(), &db);
+    auto put = [&](int s, int c, const char* extra) { const std::string q = "UPDATE form_item SET json='{" + std::string(extra) + ",' || substr(json, 2) WHERE sheet_id=" + std::to_string(s) + " AND col=" + std::to_string(c); OK(sqlite3_exec(db, q.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK && sqlite3_changes(db) == 1); };
+    sqlite3_exec(db, "ALTER TABLE column_type DROP COLUMN rules", nullptr, nullptr, nullptr);
+    put(a, 0, "\"required\":true,\"most\":\"5\""); put(a, 1, "\"least\":\"2\",\"most\":\"what\""); put(a, 2, "\"check\":false"); put(a, 3, "\"required\":true"); put(b, 0, "\"required\":true");
+    sqlite3_close(db);
+    auto text = [](Workbook& w, int s) { std::string o; for (auto& [c, t] : w.sheet(s)->colType) o += std::to_string(c) + " " + kindName(t.kind) + ": " + t.rulesText() + "|"; return o; };
+    const std::string all = "0 text: Required. At most 5 characters.|1 any: Smallest: 2.|2 email: Doesn't have to look like an email address.|3 checkbox: Has to be checked.|";
+    { Workbook w; OK(w.open(p, &err)); EQ(text(w, a), all); EQ(text(w, b), "0 any: Required.|"); }
+    { Workbook w; OK(w.open(p, &err)); EQ(text(w, a), all); ColumnType t; t.kind = Kind::Checkbox; w.setColumnType(a, 3, t); w.setColumnType(b, 0, ColumnType()); OK(w.flush(&err)); EQ(err, ""); }
+    { Workbook w; OK(w.open(p, &err)); EQ(text(w, a), all.substr(0, all.find("3 ")) + "3 checkbox: |"); EQ(text(w, b), ""); }  // turned off is off
+}
 static void forms() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
@@ -738,13 +800,15 @@ static void forms() {
     w.begin(); w.setInput(a, 3, 4, "=SUM(E1:E3)"); w.commit(); OK(!worksItOut(w, a, 4)); w.undo();
     // What can be wrong
     auto why = [&](FormItem q, const std::string& t) { return problem(w, a, q, {t, ""}).value_or("ok"); };
-    FormItem q; q.col = 0; EQ(why(q, ""), "ok"); q.required = true; EQ(why(q, "  "), "This needs an answer."); q.least = "2"; q.most = "3"; EQ(why(q, "a"), "This needs at least 2 characters."); EQ(why(q, "äöü"), "ok"); EQ(why(q, "abcd"), "This can have 3 characters at most. It has 4.");
-    q = {}; q.col = 2; q.least = "5"; q.most = "$1,000"; EQ(why(q, "abc"), "This isn't a number."); EQ(why(q, "4"), "The smallest is 5."); EQ(why(q, "1000.01"), "The largest is $1,000."); EQ(why(q, "1000"), "ok");
-    q = {}; q.col = 6; EQ(why(q, "nope"), "This doesn't look like an email address."); q.check = false; EQ(why(q, "nope"), "ok");
-    q = {}; q.col = 7; q.required = true; EQ(why(q, ""), "This has to be checked."); EQ(why(q, "FALSE"), "This has to be checked."); EQ(why(q, "TRUE"), "ok");
+    auto rule = [&](int c, Rules r) { ColumnType t = formType(w, a, c); t.rules = r; w.setColumnType(a, c, t); };
+    FormItem q; q.col = 0; EQ(why(q, ""), "ok"); { ColumnType t; t.kind = Kind::Text; t.rules = {true, false, "2", "3", ""}; w.setColumnType(a, 0, t); } EQ(why(q, "  "), "This needs an answer."); EQ(why(q, "a"), "This needs at least 2 characters."); EQ(why(q, "äöü"), "ok"); EQ(why(q, "abcd"), "This can have 3 characters at most. It has 4.");
+    q = {}; q.col = 2; rule(2, {false, false, "5", "$1,000", ""}); EQ(why(q, "abc"), "This isn't a number."); EQ(why(q, "4"), "The smallest is 5."); EQ(why(q, "1000.01"), "The largest is $1,000."); EQ(why(q, "1000"), "ok");
+    q = {}; q.col = 6; EQ(why(q, "nope"), "This doesn't look like an email address."); rule(6, {false, true, "", "", ""}); EQ(why(q, "nope"), "ok");
+    q = {}; q.col = 7; rule(7, {true, false, "", "", ""}); EQ(why(q, ""), "This has to be checked."); EQ(why(q, "FALSE"), "This has to be checked."); EQ(why(q, "TRUE"), "ok");
     q = {}; q.col = 1; q.only = {"Tool"}; EQ(why(q, "tool"), "ok"); EQ(why(q, "Paint"), "Paint can't be chosen here."); EQ(why(q, "New"), "This isn't one of the options."); q.only = {"gone"}; EQ(why(q, "Paint"), "ok");
-    q = {}; q.col = 5; q.least = "1/1/2027"; EQ(why(q, "12/31/2026"), "The earliest is 1/1/2027."); EQ(why(q, "today or so"), "This isn't a date.");
-    q = {}; q.col = 8; EQ(why(q, "Bo, Cy"), "There is no Cy in People."); EQ(why(q, "Ann, Jr"), "ok");
+    q = {}; q.col = 5; rule(5, {false, false, "1/1/2027", "", ""}); EQ(why(q, "12/31/2026"), "The earliest is 1/1/2027."); EQ(why(q, "today or so"), "This isn't a date.");
+    q = {}; q.col = 8; EQ(why(q, "Bo, Cy"), "There is no Cy in People."); EQ(why(q, "Ann, Jr"), "ok"); rule(8, {false, false, "2", "", ""}); EQ(why(q, "Ann, Jr"), "This needs at least 2 choices."); EQ(why(q, "Ann, Jr, Bo"), "ok");
+    for (int k = 0; k < 6; ++k) w.undo();
     // Conditions look at the answers before, and an answer that is out of sight doesn't count or get saved
     auto shows = [&](const Form& f, const Answers& x) { std::string o; for (char c : shownItems(w, a, f, x)) o += c ? '1' : '0'; return o; };
     Form g; g.items.resize(5); g.items[0].col = 1; g.items[1].section = true; g.items[1].when.conditions = {{1, Match::Is, "Paint"}}; g.items[2].col = 2; g.items[2].when.conditions = {{9, Match::NotEmpty, ""}}; g.items[3].col = 3; g.items[3].when.conditions = {{2, Match::Greater, "5"}}; g.items[4].col = 0;
@@ -754,7 +818,7 @@ static void forms() {
     g.items[3].beside = true; EQ(cols(g), " 1| 2+3 0"); EQ(std::to_string(g.move(4, 2, false)), "2"); EQ(cols(g), " 1| 0 2+3"); g.take(3); EQ(cols(g), " 1| 0 3"); EQ(std::to_string(g.move(0, 4, true)), "3"); EQ(cols(g), "| 0 3+1");
     EQ(std::to_string(g.move(3, 1, true)), "1"); EQ(cols(g), "| 1 0 3");  // nothing stands beside a heading
     // Saved, and following the columns
-    Form h = f; h.name = "Orders"; h.about = "<p>Say \"hi\"\n</p>"; h.cover = std::make_shared<const std::string>(std::string("\x89PNG\0x", 6)); h.renew = true; h.again = false; h.items[1].only = {"Paint", "Tool"}; h.items[1].start = "Paint"; h.items[1].list = true; h.items[2].beside = h.items[2].required = true; h.items[2].size = 2; h.items[2].least = "1";
+    Form h = f; h.name = "Orders"; h.about = "<p>Say \"hi\"\n</p>"; h.cover = std::make_shared<const std::string>(std::string("\x89PNG\0x", 6)); h.renew = true; h.again = false; h.items[1].only = {"Paint", "Tool"}; h.items[1].start = "Paint"; h.items[1].list = true; h.items[2].beside = true; h.items[2].size = 2;
     h.items[2].when.all = false; h.items[2].when.conditions = {{1, Match::AnyOf, "Paint\nTool"}}; h.items[2].when.sets = {{true, {{0, Match::Contains, "x"}, {1, Match::Is, "paint"}}}}; FormItem sec; sec.section = true; sec.title = "More"; sec.color = 0x2D7FF9; sec.side = true; h.items.insert(h.items.begin() + 4, sec);
     w.setForms(a, {h, g}); OK(w.flush(&err)); EQ(err, "");
     { Workbook v; const std::string c = (dir / "forms2.cells").string(); fs::remove(c); OK(w.saveCopy(c, &err)); OK(v.open(c, &err)); OK(v.sheet(a)->forms.size() == 2 && v.sheet(a)->forms == w.sheet(a)->forms); v.setForms(a, {}); OK(v.flush(&err)); EQ(err, ""); Workbook u; v.saveCopy(c + "x", &err); OK(u.open(c + "x", &err)); OK(u.sheet(a)->forms.empty()); }
@@ -807,7 +871,7 @@ static void excelBorders(const std::string& dir) {
 }
 
 int main(int argc, char**) {
-    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); forms(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
+    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) speed();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

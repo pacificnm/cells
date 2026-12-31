@@ -111,6 +111,11 @@ public:
     // A type to start from, with options for what the column holds now.
     ColumnType suggestType(int sheet, int col, Kind kind) const;
     int misfits(int sheet, int col, const ColumnType& t) const;  // cells that wouldn't fit
+    int ruleBreakers(int sheet, int col, const ColumnType& t) const;  // cells that fit but break one of its rules
+    // Why a column of this type shouldn't hold the value, which shows as `text`: it doesn't fit, or it breaks a rule.
+    std::optional<std::string> wrong(const ColumnType& t, const Value& v, const std::string& text) const;
+    std::optional<std::string> wrongAt(int sheet, int r, int c) const;
+    std::optional<std::string> breaksAt(int sheet, int r, int c) const;  // only the rules
     // The rows of a sheet by the text in its primary column. The first of several with one name counts.
     struct Names { std::vector<std::pair<std::string, int>> list; std::unordered_map<std::string, int> at; };  // at: small letters -> row
     std::shared_ptr<const Names> names(int sheet) const;

@@ -24,15 +24,12 @@ struct FormItem {  // a question, or the heading of a section, which has the que
     int col = 0;             // the question's column
     std::string title;       // empty: the column's own title
     std::string help;        // small text under it
-    bool required = false;
     bool beside = false;     // on the same line as the question before it
     int size = 1;            // of the line: 0 small, 1 medium, 2 large
     bool list = false;       // options are all in sight instead of in a drop-down
     std::vector<std::string> only;  // the options that can be chosen. Empty: all of them
     std::string start;       // filled in from the beginning
     bool locked = false;     // and can't be changed
-    bool check = true;       // whether an email address, web address or phone number has to look like one
-    std::string least, most; // the smallest and largest number or date, or how many characters
     bool filtered = false;   // links: only the rows that the other sheet's filter shows
     bool adding = false;     // links: people can add a row there, with that sheet's form
     int color = -1;          // sections: 0xRRGGBB behind it, or none

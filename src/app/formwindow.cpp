@@ -627,8 +627,10 @@ QWidget* FormWindow::card(int i, bool side) {
         if (!q.help.empty()) v->addWidget(words(qs(q.help), "muted"));
     } else {
         QWidget* in = input(i, field);
-        auto* title = words(qs(questionTitle(*wb_, sheet_, q)) + (q.required ? " *" : ""), "formQuestion");
-        if (q.required) title->setToolTip(tr("This needs an answer"));
+        const ColumnType t = formType(*wb_, sheet_, q.col);
+        const bool needed = t.rules.required;
+        auto* title = words(qs(questionTitle(*wb_, sheet_, q)) + (needed ? " *" : ""), "formQuestion");
+        if (needed) title->setToolTip(t.kind == Kind::Checkbox ? tr("This has to be checked") : tr("This needs an answer"));
         auto* help = q.help.empty() ? nullptr : words(qs(q.help), "muted");
         field.error = words({}, "formError");
         field.error->hide();
@@ -911,7 +913,8 @@ void FormWindow::fillColumns() {
         if (worksItOut(*wb_, sheet_, c)) { ++formulas; continue; }
         FormItem q;
         q.col = c;
-        auto* i = new QListWidgetItem(icon(kindIcon(formType(*wb_, sheet_, c).kind)), qs(questionTitle(*wb_, sheet_, q)), columns_);
+        auto* i = new QListWidgetItem(icon(kindIcon(formType(*wb_, sheet_, c).kind)), qs(questionTitle(*wb_, sheet_, q)) + (formType(*wb_, sheet_, c).rules.required ? " *" : ""), columns_);
+        if (formType(*wb_, sheet_, c).rules.required) i->setToolTip(tr("Required in the sheet, but this form doesn't ask for it. Rows from the form will be marked."));
         i->setData(Qt::UserRole, c);
         i->setToolTip(i->text().toHtmlEscaped());
     }
@@ -1051,7 +1054,7 @@ void FormWindow::editColumn(int c, bool add) {
         if (!s) return;
         const auto now = s->colType.find(c);
         const ColumnType t = d->type();
-        const bool same = now == s->colType.end() ? t.kind == Kind::Any : now->second == t;
+        const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
         change_([&] {
             wb_->setColumnTitle(sheet_, c, ss(d->title()));
             if (!same) wb_->setColumnType(sheet_, c, t, d->renamed());
@@ -1306,11 +1309,14 @@ void FormWindow::sideForItem(QVBoxLayout* v) {
         auto* b = new QToolButton;
         b->setObjectName("setColumn");
         b->setText(tr("Change..."));
-        b->setToolTip(tr("Change the column's title and type, in the sheet too"));
+        b->setToolTip(tr("Change the column's title, type and rules, in the sheet too"));
         connect(b, &QToolButton::clicked, this, [this, c = q.col] { editColumn(c, false); });
         row->addWidget(b);
         v->addLayout(row);
-        m.tick(t.kind == Kind::Checkbox ? tr("Has to be checked") : tr("Required"), "setRequired", q.required, [this](bool y) { item().required = y; });
+        const std::string rules = t.rulesText();
+        auto* say = words(rules.empty() ? tr("Any answer that fits the column is taken. Required and other rules belong to the column: use Change.") : tr("Rules of the column: %1").arg(qs(rules)), "muted");
+        say->setProperty("about", "rules");
+        v->addWidget(say);
 
         m.head(tr("Look"));
         if (t.picks() || t.kind == Kind::Link) m.pick(tr("Show as"), "setList", {tr("Drop-down"), tr("List")}, q.list, [this](int i) { item().list = i == 1; });
@@ -1322,8 +1328,8 @@ void FormWindow::sideForItem(QVBoxLayout* v) {
         auto* wrong = words({}, "formError");
         auto check = [this, wrong, col = q.col] {
             FormItem x = item();
-            x.required = false;
-            const auto p = problem(*wb_, sheet_, x, {x.start, {}});
+            const Answer a{x.start, {}};
+            const auto p = answerValue(*wb_, sheet_, x.col, a).isBlank() ? std::nullopt : problem(*wb_, sheet_, x, a);
             wrong->setText(p ? qs(*p) : QString());
             wrong->setVisible(bool(p));
         };
@@ -1376,21 +1382,6 @@ void FormWindow::sideForItem(QVBoxLayout* v) {
             auto* add = m.tick(tr("People can add rows there, with that sheet's form"), "setAdding", q.adding, [this](bool y) { item().adding = y; });
             add->setEnabled(t.target != sheet_);
             add->setToolTip(other);
-        }
-        if (t.kind == Kind::Email || t.kind == Kind::Url || t.kind == Kind::Phone)
-            m.tick(t.kind == Kind::Email ? tr("Has to look like an email address") : t.kind == Kind::Url ? tr("Has to look like a web address") : tr("Has to look like a phone number"), "setCheck", q.check, [this](bool y) { item().check = y; });
-        const bool number = t.numeric() || (t.kind == Kind::Any && columnKind(*wb_, sheet_, q.col) == ColumnKind::Number), date = t.kind == Kind::Date;
-        if (!t.picks() && t.kind != Kind::Checkbox && t.kind != Kind::Link) {
-            auto* limits = words({}, "formError");
-            auto look = [this, limits, t, number, date] {
-                auto wrong = [&](const std::string& s) { return !trim(s).empty() && !(number || date ? t.read(s) : parseInput(s).value).isNumber(); };
-                limits->setText(date ? tr("That limit isn't a date.") : tr("That limit isn't a number."));
-                limits->setVisible(wrong(item().least) || wrong(item().most));
-            };
-            m.text(date ? tr("Earliest") : number ? tr("Smallest") : tr("Fewest characters"), "setLeast", q.least, [this, look](const std::string& s) { item().least = s; look(); }, tr("No limit"));
-            m.text(date ? tr("Latest") : number ? tr("Largest") : tr("Most characters"), "setMost", q.most, [this, look](const std::string& s) { item().most = s; look(); }, tr("No limit"));
-            v->addWidget(limits);
-            look();
         }
     }
     m.head(tr("When it shows"));

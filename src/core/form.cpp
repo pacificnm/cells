@@ -61,9 +61,9 @@ ColumnType formType(const Workbook& wb, int id, int col) {
     ColumnType t;
     const Sheet* s = wb.sheet(id);
     if (!s) return t;
-    if (const auto i = s->colType.find(col); i != s->colType.end()) return i->second;
+    if (const auto i = s->colType.find(col); i != s->colType.end()) { if (i->second.kind != Kind::Any) return i->second; t.rules = i->second.rules; }
     const ColumnKind k = columnKind(wb, id, col);
-    if (k == ColumnKind::Date) t = wb.suggestType(id, col, Kind::Date);
+    if (k == ColumnKind::Date) { const Rules r = t.rules; t = wb.suggestType(id, col, Kind::Date); t.rules = r; }
     if (k == ColumnKind::Bool) t.kind = Kind::Checkbox;
     return t;
 }
@@ -156,41 +156,11 @@ std::optional<std::string> problem(const Workbook& wb, int id, const FormItem& q
     if (q.section) return {};
     const ColumnType t = formType(wb, id, q.col);
     const Value v = answerValue(wb, id, q.col, a);
-    if (v.isBlank() || (t.kind == Kind::Checkbox && v.isBool() && !v.boolean())) {
-        if (!q.required) return {};
-        return t.kind == Kind::Checkbox ? "This has to be checked." : "This needs an answer.";
-    }
-    if (!t.fits(v)) switch (t.kind) {
-        case Kind::Email: if (q.check) return "This doesn't look like an email address."; break;
-        case Kind::Url: if (q.check) return "This doesn't look like a web address."; break;
-        case Kind::Phone: if (q.check) return "This doesn't look like a phone number."; break;
-        case Kind::Date: return "This isn't a date.";
-        case Kind::Checkbox: return "This has to be yes or no.";
-        case Kind::Whole: return v.isNumber() ? "This has to be a whole number." : "This isn't a number.";
-        case Kind::Select: case Kind::MultiSelect: return "This isn't one of the options.";
-        default: return "This isn't a number.";
-    }
+    if (auto why = wb.wrong(t, v, a.text)) return why;  // the column's own rules
     if (t.picks() && !q.only.empty()) for (auto& p : t.parts(valueToText(v))) {
         auto is = [&](const std::string& o) { return lower(o) == lower(p); };
         const bool any = std::any_of(q.only.begin(), q.only.end(), [&](auto& o) { return t.option(o) >= 0; });
         if (any && std::none_of(q.only.begin(), q.only.end(), is)) return p + " can't be chosen here.";
-    }
-    if (t.kind == Kind::Link) for (auto& p : wb.linkParts(t, a.text)) if (p.row < 0) return "There is no " + p.name + " in " + wb.sheetName(t.target) + ".";
-    const bool number = t.numeric() || t.kind == Kind::Date || (t.kind == Kind::Any && columnKind(wb, id, q.col) == ColumnKind::Number);
-    if (number) {
-        auto limit = [&](const std::string& s) -> std::optional<double> { const Value x = t.read(s); return x.isNumber() ? std::optional(x.num()) : std::nullopt; };
-        const auto lo = limit(q.least), hi = limit(q.most);
-        const bool date = t.kind == Kind::Date;
-        if ((lo || hi) && !v.isNumber()) return "This isn't a number.";
-        if (lo && v.num() < *lo) return (date ? "The earliest is " : "The smallest is ") + q.least + ".";
-        // The last day counts to its end
-        if (hi && (date && *hi == std::floor(*hi) ? std::floor(v.num()) : v.num()) > *hi) return (date ? "The latest is " : "The largest is ") + q.most + ".";
-    } else if (!t.picks() && t.kind != Kind::Checkbox && t.kind != Kind::Link) {
-        const int n = int(toU32(a.text).size());
-        auto limit = [](const std::string& s) { const Value x = parseInput(s).value; return x.isNumber() ? int(std::clamp(x.num(), 0.0, 1e9)) : -1; };
-        const int lo = limit(q.least), hi = limit(q.most);
-        if (lo >= 0 && n < lo) return "This needs at least " + std::to_string(lo) + (lo == 1 ? " character." : " characters.");
-        if (hi >= 0 && n > hi) return "This can have " + std::to_string(hi) + (hi == 1 ? " character" : " characters") + " at most. It has " + std::to_string(n) + ".";
     }
     return {};
 }
@@ -212,7 +182,7 @@ int submitForm(Workbook& wb, int id, const Form& f, const Answers& answers) {
     if (row > s->nameRows) for (int c = 0, n = s->colCount(); c < n; ++c)
         if (const std::string look = wb.styleAt(id, row - 1, c).format; !look.empty() && look != wb.styleAt(id, row, c).format) wb.restyle(id, {row, c, row, c}, [&](Style& x) { x.format = look; });
     for (auto& p : puts) {
-        const bool typed = s->colType.count(p.col);
+        const bool typed = s->typeAt(row, p.col);
         if (!p.a.rich.empty() && p.t.kind == Kind::LongText) {
             Cell x = s->at(row, p.col);
             x.value = p.v;

@@ -1815,6 +1815,75 @@ private slots:
         QTRY_VERIFY(!label("stats")->isVisible());
         QVERIFY(!label("message")->isVisible());
     }
+    void columnRules() {
+        QApplication::clipboard()->setText("Bolt\t5\tann@example.com\nNut\t\tbob@other.org\nSaw\t700\t");
+        w->goTo("A1"); w->paste(false);
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        auto typeIn = [](QLineEdit* e, const char* t) { e->setFocus(); e->selectAll(); QTest::keyClicks(e, t); };
+        b.setColumnTitle(s, 0, "Item"); b.setColumnTitle(s, 1, "Count"); b.setColumnTitle(s, 2, "Contact"); g()->refresh();
+        w->editColumn(1);
+        auto* d = w->findChild<QDialog*>("columnDialog");
+        auto kind = [&](Kind k) { d->findChild<QComboBox*>("columnKind")->setCurrentIndex(int(k)); };
+        auto see = [&](const char* n) { return d->findChild<QWidget*>(n)->isVisible(); };
+        // Each type shows its own rules
+        kind(Kind::Checkbox); QVERIFY(see("columnRequired") && !see("columnLeast") && !see("columnStrict") && !see("columnDomains"));
+        kind(Kind::Url); QVERIFY(!see("columnLeast") && see("columnStrict") && see("columnDomains"));
+        kind(Kind::Phone); QVERIFY(see("columnLeast") && see("columnStrict") && !see("columnDomains"));
+        kind(Kind::Text); typeIn(d->findChild<QLineEdit*>("columnLeast"), "3");
+        kind(Kind::Whole); QCOMPARE(d->findChild<QLineEdit*>("columnLeast")->text(), QString());
+        kind(Kind::Text); QCOMPARE(d->findChild<QLineEdit*>("columnLeast")->text(), QString("3"));
+        kind(Kind::Whole);
+        d->findChild<QCheckBox*>("columnRequired")->setChecked(true);
+        QCOMPARE(d->findChild<QLabel*>("columnNote")->text(), QString("1 cell in a row in use is empty. It gets a red corner."));
+        typeIn(d->findChild<QLineEdit*>("columnMost"), "100");
+        QCOMPARE(d->findChild<QLabel*>("columnNote")->text(), QString("2 cells break a rule. They stay as they are, with a red corner."));
+        QTest::qWait(30);
+        if (const auto at = qEnvironmentVariable("CELLS_SHOTS"); !at.isEmpty()) d->grab().save(at + "/column-rules.png");
+        d->findChild<QPushButton*>("columnSave")->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(b.sheet(s)->colType.at(1).rules, Rules({true, false, "", "100", ""}));
+        w->editColumn(2);
+        d = w->findChild<QDialog*>("columnDialog");
+        kind(Kind::Email);
+        typeIn(d->findChild<QLineEdit*>("columnDomains"), "example.com");
+        d->findChild<QPushButton*>("columnSave")->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        w->activateWindow(); QTest::qWait(20); g()->setFocus();
+        // Red corners, also on an empty cell, and words that say why
+        auto red = [&](int r, int c) { const QRect q = g()->cellRect(r, c); const QColor at = g()->viewport()->grab(QRect(q.right() - 2, q.top() + 1, 1, 1)).toImage().pixelColor(0, 0); return at.red() > at.green() + 60 && at.red() > at.blue() + 60; };
+        w->goTo("E9");
+        QVERIFY(!red(0, 1) && red(1, 1) && red(2, 1) && !red(3, 1) && !red(0, 2) && red(1, 2) && !red(2, 2));
+        w->goTo("B2");
+        QCOMPARE(w->findChild<QLabel*>("message")->text(), QString("B2: This needs an answer."));
+        type("900");
+        QCOMPARE(b.display(s, 1, 1), std::string("900"));
+        QVERIFY(w->findChild<QLabel*>("message")->text().contains("100"));
+        w->goTo("B2");
+        type("9");
+        w->goTo("E9");
+        QVERIFY(!red(1, 1));
+        w->goTo("C2");
+        shot("rules-in-sheet");
+        // The form goes by the same rules
+        auto* f = w->openForm();
+        QVERIFY(QTest::qWaitForWindowActive(f));
+        QTest::keyClicks(inForm<QLineEdit>("answer0"), "Drill");
+        QTest::keyClicks(inForm<QLineEdit>("answer2"), "cy@other.org");
+        QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
+        QStringList said;
+        for (auto* l : f->findChildren<QLabel*>("formError")) if (l->isVisible()) said << l->text();
+        QCOMPARE(said, QStringList({"This needs an answer.", "This has to be at example.com."}));
+        QCOMPARE(b.sheet(s)->used().r1, 2);
+        formShot("rules-in-form");
+        QTest::keyClicks(inForm<QLineEdit>("answer1"), "12");
+        inForm<QLineEdit>("answer2")->setText("cy@example.com");
+        QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
+        QCOMPARE(b.display(s, 3, 1), std::string("12"));
+        f->reject();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        w->activateWindow(); QTest::qWait(20); g()->setFocus();
+    }
     void columnWindowFits() {
         QApplication::clipboard()->setText("Pay From\tDue\nAccount 1\tsoon\nAccount 2\tlater");
         w->goTo("A1"); w->paste(false);
@@ -1934,6 +2003,9 @@ private slots:
         run("write_cells", R"({"start":"D2","rows":[[0.5]]})"); QCOMPARE(shown(1, 3, jobs), QString("50.0%"));
         run("set_column", R"({"column":"A","type":"link","link_to":"Clients"})"); QVERIFY(!bad); QCOMPARE(wb.sheet(jobs)->colType.at(0).target, clients); wb.undo();
         QVERIFY(run("describe_workbook", "{}").contains("primary column: B")); QVERIFY(run("describe_workbook", "{}").contains("type link to the rows of sheet Clients"));
+        run("set_column", R"({"column":"C","required":true,"max":100})"); QVERIFY(!bad); QCOMPARE(wb.sheet(jobs)->colType.at(2).rules, Rules({true, false, "", "100", ""}));
+        QVERIFY(run("write_cells", R"({"start":"C2","rows":[["101"]]})").contains("C2: The largest is 100.")); wb.undo(); wb.undo();
+        run("set_column", R"({"column":"C","min":"lots"})"); QVERIFY(bad); run("set_column", R"({"column":"C","only_domains":"example.com"})"); QVERIFY(bad);
         run("set_column", R"({"column":"B","decimals":2})"); QVERIFY(bad);
         w->goTo("Projects!A8"); applyLook(2); shot("number-columns-dark"); applyLook(1);
     }
@@ -2179,10 +2251,23 @@ private slots:
         f->select(2); settle();
         inForm<QLineEdit>("setLabel")->setText("Price each");
         inForm<QLineEdit>("setHelp")->setText("Before tax");
-        inForm<QCheckBox>("setRequired")->click();
-        inForm<QLineEdit>("setMost")->setText("much");
-        QCOMPARE(inForm<QLabel>("formError")->text(), QString("That limit isn't a number."));
-        inForm<QLineEdit>("setMost")->setText("500");
+        // Its rules are the column's
+        inForm<QToolButton>("setColumn")->click();
+        {
+            auto* d = f->findChild<QDialog*>("columnDialog");
+            QVERIFY(d);
+            d->findChild<QCheckBox*>("columnRequired")->click();
+            { auto* e = d->findChild<QLineEdit*>("columnMost"); e->selectAll(); QTest::keyClicks(e, "much"); }
+            QVERIFY(!d->findChild<QPushButton*>("columnSave")->isEnabled());
+            QCOMPARE(d->findChild<QLabel*>("columnNote")->text(), QString("much isn't a number."));
+            { auto* e = d->findChild<QLineEdit*>("columnMost"); e->selectAll(); QTest::keyClicks(e, "500"); }
+            d->findChild<QPushButton*>("columnSave")->click();
+        }
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        settle();
+        QCOMPARE(b.sheet(s)->colType.at(2).rules, Rules({true, false, "", "500", ""}));
+        f->select(2); settle();
+        formShot("form-rules");
         f->select(0); settle();
         inForm<QComboBox>("setList")->setCurrentIndex(1); emit inForm<QComboBox>("setList")->activated(1);
         inForm<QCheckBox>("setOnly")->click();
@@ -2211,9 +2296,9 @@ private slots:
         f->select(2); settle();
         formShot("form-design");
         QVERIFY(b.sheet(s)->forms.size() == 1 && b.sheet(s)->forms[0] == f->form());
-        b.undo();  // all of it was one step
+        for (int k = 0; k < 3; ++k) b.undo();  // the form, the rules of the column in between, and the form again
         QCOMPARE(b.lastChange(), before);
-        b.redo();
+        for (int k = 0; k < 3; ++k) b.redo();
         // Filling it in: the section waits for the kind
         f->design(false); settle();
         QVERIFY(!f->designing() && inForm<QPushButton>("formSubmit")->text() == "Send order");
@@ -2289,8 +2374,9 @@ private slots:
         fits();
         QVERIFY(f->submit());
         QCOMPARE(shown(3, 0) + shown(3, 7), QString("RopeTRUE"));
-        QTest::qWait(5200); settle();
-        QVERIFY(inForm<QPushButton>("formSubmit"));
+        QTest::qWait(4000);
+        QTRY_VERIFY_WITH_TIMEOUT(inForm<QPushButton>("formSubmit"), 8000);  // 5 seconds, longer on a busy computer
+        settle();
         f->design(true); settle(); f->resize(1300, 780);
         for (int i : {-1, 5, 0}) { f->select(i); settle(); fits(); auto* a = inForm<QScrollArea>("formSide"); QVERIFY(a->widget()->minimumSizeHint().width() <= a->viewport()->width()); }
         f->select(5); formShot("form-design-dark");

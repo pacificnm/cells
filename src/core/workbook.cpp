@@ -701,6 +701,55 @@ int Workbook::misfits(int id, int col, const ColumnType& t) const {
     });
     return n;
 }
+static int choices(const Workbook& wb, const ColumnType& t, const std::string& text) {
+    return t.limits() != Limits::Choices || (t.rules.least.empty() && t.rules.most.empty()) ? 0 : int(t.kind == Kind::Link ? wb.linkParts(t, text).size() : t.parts(text).size());
+}
+int Workbook::ruleBreakers(int id, int col, const ColumnType& t) const {
+    const Sheet* s = sheet(id);
+    if (!s || t.rules.empty()) return 0;
+    int n = 0;
+    std::vector<bool> full(s->rowBound());
+    s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
+        if (x.value.isBlank()) return;
+        full[r] = true;
+        const std::string shown = display(id, r, col);
+        const Value v = x.formula ? x.value : t.convert(x.value, shown);
+        n += t.fits(v) && t.breaks(v, choices(*this, t, shown));
+    });
+    if (t.rules.required) s->each({s->nameRows, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int, const Cell& x) {
+        if (full[r] || (x.value.isBlank() && !x.formula)) return;
+        full[r] = true;
+        ++n;
+    });
+    return n;
+}
+std::optional<std::string> Workbook::wrong(const ColumnType& t, const Value& v, const std::string& text) const {
+    if (!t.fits(v)) switch (t.kind) {
+        case Kind::Email: return "This doesn't look like an email address.";
+        case Kind::Url: return "This doesn't look like a web address.";
+        case Kind::Phone: return "This doesn't look like a phone number.";
+        case Kind::Date: return "This isn't a date.";
+        case Kind::Checkbox: return "This has to be yes or no.";
+        case Kind::Whole: return v.isNumber() ? "This has to be a whole number." : "This isn't a number.";
+        case Kind::Select: case Kind::MultiSelect: return "This isn't one of the options.";
+        case Kind::Text: case Kind::LongText: case Kind::Link: return "This is an error.";
+        default: return "This isn't a number.";
+    }
+    if (t.kind == Kind::Link && sheet(t.target)) for (auto& p : linkParts(t, text)) if (p.row < 0) return "There is no " + p.name + " in " + sheetName(t.target) + ".";
+    return t.breaks(v, choices(*this, t, text));
+}
+std::optional<std::string> Workbook::breaksAt(int id, int r, int c) const {
+    const Sheet* s = sheet(id);
+    const ColumnType* t = s ? s->rulesAt(r, c) : nullptr;
+    if (!t) return {};
+    const Value& v = s->at(r, c).value;
+    if (v.isBlank() ? !t->rules.required || !s->rowUsed(r) : !t->fits(v)) return {};
+    return t->breaks(v, v.isBlank() ? 0 : choices(*this, *t, display(id, r, c)));
+}
+std::optional<std::string> Workbook::wrongAt(int id, int r, int c) const {
+    if (const ColumnType* t = typeAt(id, r, c); t && !valueAt(id, r, c).isBlank()) return wrong(*t, valueAt(id, r, c), display(id, r, c));
+    return breaksAt(id, r, c);
+}
 int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::string, std::string>& renamed) {
     if (!sheet(id) || col < 0 || col >= kMaxCols) return 0;
     t.tidy();
@@ -731,12 +780,12 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
         if (!(k->second == x.value) || x.rich) hit.emplace_back(r, k->second);
     });
     for (auto& [r, v] : hit) { Cell& x = s->edit(r, col); x.value = v; x.rich = nullptr; }
-    if (t.kind == Kind::Any) s->colType.erase(col); else s->colType[col] = t;
+    if (t == ColumnType()) s->colType.erase(col); else s->colType[col] = t;
     if (t.kind == Kind::Date || t.numeric()) restyle(id, {0, col, kMaxRows - 1, col}, [&](Style& x) { x.format = t.format; });
     if (!names.empty()) for (auto& c : s->view.colors) if (c.col == col) if (const auto n = names.find(c.value); n != names.end()) c.value = lower(n->second);
     if (!names.empty()) for (auto& f : s->forms) f.rename(col, names);
     commit();
-    return misfits(id, col, t);
+    return misfits(id, col, t) + ruleBreakers(id, col, t);
 }
 void Workbook::setFreeze(int id, int rows, int cols) {
     begin();

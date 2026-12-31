@@ -7,6 +7,7 @@
 #include "arrange.h"
 #include "eval.h"
 #include "format.h"
+#include "json.h"
 
 namespace cells {
 
@@ -248,6 +249,7 @@ Value ColumnType::read(const std::string& typed) const {
 bool ColumnType::fits(const Value& v) const {
     if (v.isBlank() || kind == Kind::Any) return true;
     if (v.isError()) return false;
+    if (looks() && rules.loose) return true;
     switch (kind) {
         case Kind::Date: return v.isNumber() && v.num() >= 1 && v.num() < 2958466;
         case Kind::Checkbox: return v.isBool();
@@ -264,6 +266,123 @@ bool ColumnType::fits(const Value& v) const {
         default: return !linkOf(kind, valueToText(v)).empty();
     }
 }
+
+// ---- rules ----
+
+Limits ColumnType::limits() const {
+    if (kind == Kind::Any || numeric()) return Limits::Numbers;
+    if (kind == Kind::Date) return Limits::Dates;
+    if (kind == Kind::Text || kind == Kind::LongText) return Limits::Characters;
+    if (kind == Kind::Phone) return Limits::Digits;
+    return kind == Kind::MultiSelect || (kind == Kind::Link && many) ? Limits::Choices : Limits::None;
+}
+std::optional<double> ColumnType::limit(const std::string& s) const {
+    const Limits l = limits();
+    if (l == Limits::None || trim(s).empty()) return {};
+    const Value v = l == Limits::Numbers || l == Limits::Dates ? read(trim(s)) : parseInput(trim(s)).value;
+    if (!v.isNumber() || (l == Limits::Dates && !fits(v))) return {};
+    if (l != Limits::Numbers && l != Limits::Dates && (v.num() < 0 || v.num() > 1e6 || v.num() != std::floor(v.num()))) return {};
+    return v.num();
+}
+static std::vector<std::string> splitDomains(const std::string& s) {
+    std::vector<std::string> out;
+    std::string at;
+    for (char c : s + ",") {
+        if (c != ',' && c != ';' && c != ' ' && c != '\n' && c != '\t') { at += c; continue; }
+        if (const size_t p = at.find("://"); p != at.npos) at.erase(0, p + 3);
+        while (!at.empty() && (at[0] == '@' || at[0] == '.' || at[0] == '*')) at.erase(0, 1);
+        while (!at.empty() && at.back() == '/') at.pop_back();
+        if (!at.empty() && out.size() < 100) out.push_back(lower(at));
+        at.clear();
+    }
+    return out;
+}
+std::string ColumnType::badRules() const {
+    const Limits l = limits();
+    const auto lo = limit(rules.least), hi = limit(rules.most);
+    for (auto& [s, n] : {std::pair(rules.least, lo), std::pair(rules.most, hi)}) if (!trim(s).empty() && !n)
+        return s + (l == Limits::Dates ? " isn't a date." : l == Limits::Numbers ? " isn't a number." : " isn't a whole number that can be used here.");
+    if (lo && hi && *lo > *hi) return l == Limits::Dates ? "The earliest date is after the latest." : l == Limits::Numbers ? "The smallest is larger than the largest." : "The fewest is more than the most.";
+    if (l == Limits::Digits && !rules.loose && ((hi && *hi < 7) || (lo && *lo > 15))) return "Phone numbers have 7 to 15 digits.";
+    for (auto& d : splitDomains(rules.domains)) if (linkOf(Kind::Email, "a@" + d).empty()) return d + " isn't a domain, such as example.com.";
+    return {};
+}
+static std::string many_(double n, const char* one, const char* more) { return std::to_string(int(n)) + " " + (n == 1 ? one : more); }
+std::string ColumnType::rulesText() const {
+    std::string o;
+    auto add = [&](const std::string& s) { o += (o.empty() ? "" : " ") + s + "."; };
+    if (rules.required) add(kind == Kind::Checkbox ? "Has to be checked" : "Required");
+    if (looks() && rules.loose) add(std::string("Doesn't have to look like ") + (kind == Kind::Email ? "an email address" : kind == Kind::Url ? "a web address" : "a phone number"));
+    const auto lo = limit(rules.least), hi = limit(rules.most);
+    auto typed = [&](const std::string& s) { const std::string t = trim(s); return kind == Kind::Percent && t.find('%') == t.npos ? t + "%" : t; };
+    switch (const Limits l = limits(); l) {
+        case Limits::None: break;
+        case Limits::Numbers: if (lo) add("Smallest: " + typed(rules.least)); if (hi) add("Largest: " + typed(rules.most)); break;
+        case Limits::Dates: if (lo) add("Earliest: " + typed(rules.least)); if (hi) add("Latest: " + typed(rules.most)); break;
+        default: {
+            const char *one = l == Limits::Characters ? "character" : l == Limits::Digits ? "digit" : "choice", *more = l == Limits::Characters ? "characters" : l == Limits::Digits ? "digits" : "choices";
+            if (lo && *lo > 0) add("At least " + many_(*lo, one, more));
+            if (hi) add("At most " + many_(*hi, one, more));
+        }
+    }
+    if (const auto d = splitDomains(rules.domains); !d.empty()) add("Only " + join(d));
+    return o;
+}
+std::string ColumnType::ruleSettings() const {
+    if (rules.empty()) return {};
+    std::string o = "{";
+    auto s = [&](const char* k, const std::string& v) { if (!v.empty()) o += (o.size() > 1 ? "," : "") + ("\"" + std::string(k) + "\":") + jsonString(v); };
+    s("required", rules.required ? "yes" : ""); s("loose", rules.loose ? "yes" : ""); s("least", rules.least); s("most", rules.most); s("domains", rules.domains);
+    return o + "}";
+}
+void ColumnType::setRules(std::map<std::string, std::string> m) { rules = {m["required"] == "yes", m["loose"] == "yes", m["least"], m["most"], m["domains"]}; }
+void ColumnType::takeRules(const ColumnType& from) {
+    rules = from.rules;
+    if (from.kind != kind) rules.loose = false;
+    if (from.limits() != limits() || (from.kind == Kind::Percent) != (kind == Kind::Percent)) rules.least.clear(), rules.most.clear();
+    if (kind != Kind::Email && kind != Kind::Url) rules.domains.clear();
+}
+std::optional<std::string> ColumnType::breaks(const Value& v, int choices) const {
+    if (rules.empty() || v.isError()) return {};
+    if (v.isBlank() || (v.isText() && trim(v.str()).empty()) || (kind == Kind::Checkbox && v.isBool() && !v.boolean())) {
+        if (!rules.required) return {};
+        return kind == Kind::Checkbox ? "This has to be checked." : "This needs an answer.";
+    }
+    const Limits l = limits();
+    const auto lo = limit(rules.least), hi = limit(rules.most);
+    auto typed = [&](const std::string& s) { const std::string t = trim(s); return kind == Kind::Percent && t.find('%') == t.npos ? t + "%" : t; };
+    if (l == Limits::Numbers || l == Limits::Dates) {
+        if (!v.isNumber()) return {};
+        const bool date = l == Limits::Dates;
+        if (lo && v.num() < *lo) return (date ? "The earliest is " : "The smallest is ") + typed(rules.least) + ".";
+        // The last day counts to its end
+        if (hi && (date && *hi == std::floor(*hi) ? std::floor(v.num()) : v.num()) > *hi) return (date ? "The latest is " : "The largest is ") + typed(rules.most) + ".";
+        return {};
+    }
+    const std::string text = valueToText(v);
+    if (l != Limits::None && (lo || hi)) {
+        double n = choices;
+        if (l == Limits::Characters) n = double(toU32(text).size());
+        if (l == Limits::Digits) {
+            std::string d, ext;
+            bool plus = false;
+            if (!splitPhone(text, d, plus, ext)) d = std::string(std::count_if(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; }), '0');
+            n = double(d.size());
+        }
+        const char *one = l == Limits::Characters ? "character" : l == Limits::Digits ? "digit" : "choice", *more = l == Limits::Characters ? "characters" : l == Limits::Digits ? "digits" : "choices";
+        if (lo && n < *lo) return "This needs at least " + many_(*lo, one, more) + ".";
+        if (hi && n > *hi) return "This can have " + many_(*hi, one, more) + " at most. It has " + std::to_string(int(n)) + ".";
+    }
+    if (const auto all = splitDomains(rules.domains); !all.empty() && (kind == Kind::Email || kind == Kind::Url)) {
+        std::string h = lower(linkOf(kind, text));
+        if (kind == Kind::Email) h.erase(0, std::min(h.size(), h.find('@') + 1));
+        else { h.erase(0, std::min(h.size(), h.find("://") + 3)); h = h.substr(0, h.find_first_of("/?#:")); }
+        const auto in = [&](const std::string& d) { return h == d || (h.size() > d.size() && h.compare(h.size() - d.size(), d.size(), d) == 0 && h[h.size() - d.size() - 1] == '.'); };
+        if (h.empty() || std::none_of(all.begin(), all.end(), in)) return "This has to be at " + join(all) + ".";
+    }
+    return {};
+}
+
 Value ColumnType::order(const Value& v) const {
     if (kind == Kind::Checkbox && v.isBlank()) return Value::boolean(false);
     if (picks() && v.isText()) if (const auto p = parts(v.str()); !p.empty()) if (const int i = option(p[0]); i >= 0) {
@@ -279,6 +398,12 @@ void ColumnType::tidy() {
     if (kind != Kind::Link) { target = 0; many = false; }
     if (numeric()) setLook(look()); else if (kind != Kind::Date && kind != Kind::Phone) format.clear();
     if (kind == Kind::Date && !isDateFormat(format)) format = "m/d/yyyy";
+    if (!looks()) rules.loose = false;
+    if (kind != Kind::Email && kind != Kind::Url) rules.domains.clear();
+    if (!rules.domains.empty()) rules.domains = join(splitDomains(rules.domains));
+    if (limits() == Limits::None) rules.least.clear(), rules.most.clear();
+    rules.least = trim(rules.least);
+    rules.most = trim(rules.most);
     std::vector<Option> all = std::move(options);
     options.clear();
     for (auto& o : all) {

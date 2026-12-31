@@ -1401,7 +1401,7 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
     if (area == 2 && g.c0 == g.c1) {
         const auto& types = wb_->sheet(grid_->sheet())->colType;
         const auto t = types.find(g.c0);
-        m.addAction(t == types.end() ? tr("Column type...") : tr("Column type: %1...").arg(kindTitle(t->second.kind)), this, [this, g] { editColumn(g.c0); });
+        m.addAction(t == types.end() || t->second.kind == Kind::Any ? tr("Column type...") : tr("Column type: %1...").arg(kindTitle(t->second.kind)), this, [this, g] { editColumn(g.c0); });
         const bool first = wb_->sheet(grid_->sheet())->primary == g.c0;
         auto* key = m.addAction(first ? tr("Primary column") : tr("Make this the primary column"), this, [this, g] {
             change([&] { wb_->setPrimary(grid_->sheet(), g.c0); });
@@ -1561,14 +1561,14 @@ void MainWindow::editColumn(int c) {
         const Sheet* s = wb_->sheet(id);
         if (!s) return;
         const auto now = s->colType.find(c);
-        const bool same = now == s->colType.end() ? t.kind == Kind::Any : now->second == t;
+        const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
         int left = 0;
         change([&] {
             wb_->setColumnTitle(id, c, ss(d->title()));
             if (!same) left = wb_->setColumnType(id, c, t, d->renamed());
             if (d->primary()) wb_->setPrimary(id, c);
         });
-        if (!same) say(left ? (left == 1 ? tr("1 cell doesn't fit and was left as it is") : tr("%1 cells don't fit and were left as they are").arg(left))
+        if (!same) say(left ? (left == 1 ? tr("1 cell doesn't fit or breaks a rule and was left as it is") : tr("%1 cells don't fit or break a rule and were left as they are").arg(left))
                             : t.kind == Kind::Any ? tr("Column %1 can hold anything again").arg(qs(columnLabel(*wb_, id, c))) : tr("Column %1 is now: %2").arg(qs(columnLabel(*wb_, id, c)), kindTitle(t.kind)));
     });
     d->open();
@@ -1707,6 +1707,7 @@ bool MainWindow::commitEdit(int dr, int dc) {
     if (changed && wb_->styleAt(id, r, c).wrap) grid_->autoFit(true, r, r, true);
     if (changed) { grid_->hold(r); refresh(); }
     grid_->select(next, c + dc);
+    if (changed) if (const auto why = wb_->wrongAt(id, r, c)) say(tr("%1: %2").arg(qs(cellName(r, c)), qs(*why)));
     return true;
 }
 void MainWindow::cancelEdit() {
@@ -1747,6 +1748,7 @@ void MainWindow::showSelection() {
     redo_->setEnabled(wb_->canRedo());
     message_->setText({});
     if (const auto k = wb_->filledBy(id, r, c)) say(tr("Filled in by the formula in %1").arg(qs(cellName(keyRow(*k), keyCol(*k)))));
+    else if (const auto why = wb_->wrongAt(id, r, c)) say(tr("%1: %2").arg(qs(cellName(r, c)), qs(*why)));
     statTimer_->start();
 }
 void MainWindow::showStats() {

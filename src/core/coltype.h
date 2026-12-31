@@ -2,6 +2,8 @@
 // column's cells are shown, edited and tidied up. Cells that don't fit it keep what they hold.
 #pragma once
 #include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,18 @@ struct NumberLook {
 };
 constexpr int kLinkColor = 0x5B7C99;  // tags for rows of another sheet
 
+// What the cells of a column have to be, besides fitting its type. A cell that breaks a rule keeps
+// what it holds and is marked; a form doesn't take the answer.
+struct Rules {
+    bool required = false;    // no empty cells in rows that are in use. Check boxes: has to be checked
+    bool loose = false;       // emails, web addresses and phone numbers don't have to look like one
+    std::string least, most;  // as typed; what they limit depends on the type. Empty: no limit
+    std::string domains;      // emails and web addresses: the only ones allowed, such as "example.com, example.org"
+    bool operator==(const Rules&) const = default;
+    bool empty() const { return *this == Rules(); }
+};
+enum class Limits : uint8_t { None, Numbers, Dates, Characters, Digits, Choices };  // what the smallest and largest are about
+
 constexpr const char* kPhoneFormats[] = {"(###) ###-####", "###-###-####", "###.###.####", ""};  // the last leaves numbers as typed
 struct ColumnType {
     Kind kind = Kind::Any;
@@ -41,6 +55,7 @@ struct ColumnType {
     std::vector<Option> options;  // in the order they sort
     int target = 0;               // for links: the sheet whose primary column has the names
     bool many = false;            // for links: several in one cell, with commas between them
+    Rules rules;
     bool operator==(const ColumnType&) const = default;
 
     bool picks() const { return kind == Kind::Select || kind == Kind::MultiSelect; }
@@ -50,6 +65,16 @@ struct ColumnType {
     void setLook(const NumberLook& l);   // into the format
     std::string settings() const;        // the format or the link, as saved in the file
     void setSettings(const std::string& s);
+    Limits limits() const;
+    bool looks() const { return kind == Kind::Email || kind == Kind::Url || kind == Kind::Phone; }  // the cells have to look like one
+    std::optional<double> limit(const std::string& s) const;  // rules.least or rules.most as a number, if it is one
+    std::string badRules() const;                             // what is wrong with the rules themselves; empty if nothing is
+    std::string rulesText() const;                            // the rules in words; empty if there are none
+    std::string ruleSettings() const;                         // as saved in the file
+    void setRules(std::map<std::string, std::string> saved);
+    void takeRules(const ColumnType& from);                   // those that mean the same here
+    // Why the value breaks a rule. `choices` is how many options or links the cell has.
+    std::optional<std::string> breaks(const Value& v, int choices) const;
     int option(const std::string& name) const;  // capitals don't matter; -1 if there is none
     int nextColor() const;
     void add(const std::string& name) { options.push_back({name, nextColor()}); }

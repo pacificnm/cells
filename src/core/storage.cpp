@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS column_option (
   name TEXT NOT NULL, color INTEGER NOT NULL,
   PRIMARY KEY (sheet_id, col, seq)) STRICT, WITHOUT ROWID;
 )";
+// Files from before 0.15 have no rules for columns. Forms had their own, in the json of a question.
+bool hasRules(sqlite3* db) { Stmt s(db, "SELECT rules FROM column_type LIMIT 0"); return s.s; }
 // Files from before 0.10 have no primary columns: it is the first one.
 bool hasPrimary(sqlite3* db) { Stmt s(db, "SELECT primary_col FROM tab LIMIT 0"); return s.s; }
 // Files from before 0.14 have no forms.
@@ -110,8 +112,8 @@ std::string itemJson(const FormItem& q) {
     const FormItem usual;
     auto s = [&](const char* k, const std::string& v) { if (!v.empty()) o += "\"" + std::string(k) + "\":" + jsonString(v) + ","; };
     auto b = [&](const char* k, bool v, bool was) { if (v != was) o += "\"" + std::string(k) + "\":" + (v ? "true" : "false") + ","; };
-    s("title", q.title); s("help", q.help); s("start", q.start); s("least", q.least); s("most", q.most);
-    b("required", q.required, usual.required); b("beside", q.beside, usual.beside); b("list", q.list, usual.list); b("locked", q.locked, usual.locked); b("check", q.check, usual.check);
+    s("title", q.title); s("help", q.help); s("start", q.start);
+    b("beside", q.beside, usual.beside); b("list", q.list, usual.list); b("locked", q.locked, usual.locked);
     b("filtered", q.filtered, usual.filtered); b("adding", q.adding, usual.adding); b("side", q.side, usual.side);
     o += "\"size\":" + std::to_string(q.size) + ",\"color\":" + std::to_string(q.color) + "}";
     return o;
@@ -236,6 +238,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
         }
         for (auto& [id, sh] : wb.sheets_) if (sh->view.empty()) sh->view.all = true;
     }
+    std::map<std::pair<int, int>, Rules> formRules;  // by sheet and column
     if (hasForms(db_)) {
         auto flag = [](std::map<std::string, std::string>& m, const char* k, bool& v) { if (const auto i = m.find(k); i != m.end()) v = i->second == "true"; };
         std::map<std::pair<int, int64_t>, size_t> at;  // sheet and seq of a form -> its place
@@ -267,11 +270,18 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             if (!f || f->items.size() >= size_t(kMaxFormItems) || (!x.section && (q.text(3) != "question" || q.null(4) || q.num(4) < 0 || q.num(4) >= kMaxCols))) continue;
             if (!x.section) x.col = int(q.num(4));
             auto m = parseFlatJson(q.text(5));
-            x.title = m["title"]; x.help = m["help"]; x.start = m["start"]; x.least = m["least"]; x.most = m["most"];
-            flag(m, "required", x.required); flag(m, "beside", x.beside); flag(m, "list", x.list); flag(m, "locked", x.locked); flag(m, "check", x.check);
+            x.title = m["title"]; x.help = m["help"]; x.start = m["start"];
+            flag(m, "beside", x.beside); flag(m, "list", x.list); flag(m, "locked", x.locked);
             flag(m, "filtered", x.filtered); flag(m, "adding", x.adding); flag(m, "side", x.side);
             if (m.count("size")) x.size = std::clamp(std::atoi(m["size"].c_str()), 0, 2);
             if (m.count("color")) x.color = std::clamp(std::atoi(m["color"].c_str()), -1, 0xFFFFFF);
+            if (!x.section && !hasRules(db_) && (m.count("required") || m.count("check") || !m["least"].empty() || !m["most"].empty())) {
+                Rules& r = formRules.try_emplace({int(q.num(0)), x.col}, Rules{false, true, {}, {}, {}}).first->second;
+                r.required = r.required || m["required"] == "true";
+                r.loose = r.loose && m["check"] == "false";
+                if (r.least.empty()) r.least = m["least"];
+                if (r.most.empty()) r.most = m["most"];
+            }
             places[{int(q.num(0)), q.num(1), q.num(2)}] = f->items.size();
             f->items.push_back(std::move(x));
         }
@@ -297,12 +307,14 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
         while (s.step()) if (const auto i = wb.sheets_.find(int(s.num(0))); i != wb.sheets_.end()) i->second->primary = int(std::clamp<int64_t>(s.num(1), 0, kMaxCols - 1));
     }
     if (hasTypes(db_)) {
-        Stmt s(db_, "SELECT sheet_id, col, kind, header_rows, format FROM column_type");
+        Stmt s(db_, hasRules(db_) ? "SELECT sheet_id, col, kind, header_rows, format, rules FROM column_type" : "SELECT sheet_id, col, kind, header_rows, format, NULL FROM column_type");
         while (s.step()) {
             const auto i = wb.sheets_.find(int(s.num(0)));
             const int64_t c = s.num(1);
             ColumnType t;
-            if (i == wb.sheets_.end() || c < 0 || c >= kMaxCols || !kindFromName(s.text(2), t.kind) || t.kind == Kind::Any) continue;
+            if (i == wb.sheets_.end() || c < 0 || c >= kMaxCols || !kindFromName(s.text(2), t.kind)) continue;
+            if (!s.null(5)) t.setRules(parseFlatJson(s.text(5)));
+            if (t.kind == Kind::Any && t.rules.empty()) continue;
             { int& n = old[i->first]; n = std::max(n, int(std::clamp<int64_t>(s.num(3), 0, 100))); }
             t.setSettings(s.text(4).substr(0, 255));
             i->second->colType[int(c)] = t;
@@ -374,7 +386,25 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
     // Style ids in memory follow their order in the file. If they don't match, write them again.
     bool same = true;
     for (size_t i = 0; i < styleOf.size(); ++i) same = same && styleOf[i] == int(i);
+    // Rules that questions of forms had belong to the columns now
+    std::vector<int> moved;
+    for (auto& [at, r] : formRules) {
+        Sheet& s = *wb.sheets_.at(at.first);
+        const auto i = s.colType.find(at.second);
+        ColumnType t = i == s.colType.end() ? ColumnType() : i->second;
+        if (t.kind == Kind::Any && !(r.least.empty() && r.most.empty())) {
+            const ColumnKind k = columnKind(wb, at.first, at.second);
+            if (k == ColumnKind::Date || k == ColumnKind::Text) t = wb.suggestType(at.first, at.second, k == ColumnKind::Date ? Kind::Date : Kind::Text);
+        }
+        t.rules = r;
+        t.tidy();
+        for (auto* l : {&t.rules.least, &t.rules.most}) if (!t.limit(*l)) l->clear();
+        if (t == ColumnType()) continue;
+        s.colType[at.second] = t;
+        moved.push_back(at.first);
+    }
     remember(wb);
+    for (int id : moved) { auto e = std::make_shared<Sheet>(*saved_.at(id)); e->primary = -1; saved_[id] = e; }  // so that the next save writes them
     if (!same) {
         savedStyles_ = 1;
         for (auto& [id, sh] : saved_) { auto e = std::make_shared<Sheet>(); e->id = id; e->name = sh->name; sh = e; }
@@ -523,14 +553,17 @@ bool Storage::write(const Job& j, std::string& error) {
         s.bind(1, sh->primary); s.bind(2, sh->id);
         if (!s.exec()) return fail();
     }
-    bool types = hasTypes(db_);
+    bool types = hasTypes(db_), rules = hasRules(db_);
     for (auto& sh : j.layouts) {
-        if (!types) { if (sh->colType.empty()) continue; if (!sql(db_, kTypes)) return fail(); types = true; }
+        if (!types) { if (sh->colType.empty() && !hasForms(db_)) continue; if (!sql(db_, kTypes)) return fail(); types = true; }
+        // From here on the rules that forms had don't count, so a file with forms gets the column even without rules
+        if (!rules && (std::any_of(sh->colType.begin(), sh->colType.end(), [](auto& t) { return !t.second.rules.empty(); }) || hasForms(db_))) { if (!sql(db_, "ALTER TABLE column_type ADD COLUMN rules TEXT")) return fail(); rules = true; }
         for (const char* t : {"DELETE FROM column_type WHERE sheet_id=?", "DELETE FROM column_option WHERE sheet_id=?"}) { Stmt d(db_, t); d.bind(1, sh->id); if (!d.exec()) return fail(); }
-        Stmt s(db_, "INSERT INTO column_type (sheet_id, col, kind, header_rows, format) VALUES (?, ?, ?, ?, ?)");
+        Stmt s(db_, rules ? "INSERT INTO column_type (sheet_id, col, kind, header_rows, format, rules) VALUES (?, ?, ?, ?, ?, ?)" : "INSERT INTO column_type (sheet_id, col, kind, header_rows, format) VALUES (?, ?, ?, ?, ?)");
         Stmt o(db_, "INSERT INTO column_option (sheet_id, col, seq, name, color) VALUES (?, ?, ?, ?, ?)");
         for (auto& [c, t] : sh->colType) {
             s.bind(1, sh->id); s.bind(2, c); s.bind(3, std::string(kindName(t.kind))); s.bind(4, sh->nameRows); s.bind(5, t.settings());
+            if (rules) if (const std::string r = t.ruleSettings(); !r.empty()) s.bind(6, r);
             if (!s.exec()) return fail();
             for (size_t k = 0; k < t.options.size(); ++k) {
                 o.bind(1, sh->id); o.bind(2, c); o.bind(3, int64_t(k)); o.bind(4, t.options[k].name); o.bind(5, t.options[k].color);

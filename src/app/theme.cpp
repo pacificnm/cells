@@ -135,6 +135,7 @@ RichEdit[formText="true"]:focus { border-color: @acc; }
 #formWindow QCheckBox::indicator:disabled, #formWindow QRadioButton::indicator:disabled { border-color: @line; }
 #optionRows { background: transparent; }
 #columnNote { color: @neg; }
+#columnRules { font-weight: 600; }
 QCalendarWidget QWidget#qt_calendar_navigationbar { background: @bar; }
 QCalendarWidget QToolButton { padding: 4px 8px; font-weight: 600; }
 QCalendarWidget QToolButton::menu-indicator { image: none; }

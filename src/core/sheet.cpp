@@ -44,7 +44,16 @@ Range Sheet::used() const {
 const ColumnType* Sheet::typeAt(int r, int c) const {
     if (colType.empty()) return nullptr;
     const auto i = colType.find(c);
-    return i != colType.end() && r >= nameRows ? &i->second : nullptr;
+    return i != colType.end() && r >= nameRows && i->second.kind != Kind::Any ? &i->second : nullptr;
+}
+const ColumnType* Sheet::rulesAt(int r, int c) const {
+    if (colType.empty()) return nullptr;
+    const auto i = colType.find(c);
+    return i != colType.end() && r >= nameRows && !i->second.rules.empty() ? &i->second : nullptr;
+}
+bool Sheet::rowUsed(int r) const {
+    for (int c = 0, n = colCount(); c < n; ++c) if (const Cell& x = at(r, c); !x.value.isBlank() || x.formula) return true;
+    return false;
 }
 int Sheet::styleAt(int r, int c) const {
     if (int s = at(r, c).style) return s;
