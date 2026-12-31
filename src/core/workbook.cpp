@@ -81,6 +81,7 @@ void Workbook::begin() {
     step_ = {};
     step_.orderBefore = order_;
     step_.scriptsBefore = scripts_;
+    step_.facesBefore = faces_;
 }
 Sheet* Workbook::touch(int id) {
     const auto i = sheets_.find(id);
@@ -98,7 +99,7 @@ void Workbook::commit() {
     bool layout = false;
     for (auto& [id, snap] : s.sheets) before[id] = snap.before;
     const bool structure = order_ != s.orderBefore;
-    const bool scripts = scripts_ != s.scriptsBefore;
+    const bool scripts = scripts_ != s.scriptsBefore, faces = !(faces_ == s.facesBefore);
     bool renamed = false, cells = false;
     for (auto& [id, snap] : s.sheets) {
         const Sheet* now = sheet(id);
@@ -107,12 +108,13 @@ void Workbook::commit() {
         renamed = renamed || now->name != snap.before->name;
         if (!cells) Sheet::diff(*snap.before, *now, [&](int, int, const Cell&, const Cell&) { cells = true; });
     }
-    if (!structure && !scripts && !layout && !renamed && !cells) return;
+    if (!structure && !scripts && !faces && !layout && !renamed && !cells) return;
     if (scripts) reloadScripts();
     settle(before, structure);
     for (auto& [id, snap] : s.sheets) if (const Sheet* now = sheet(id)) snap.after = std::make_shared<Sheet>(*now);
     s.orderAfter = order_;
     s.scriptsAfter = scripts_;
+    s.facesAfter = faces_;
     for (auto& [id, snap] : s.sheets) if (!s.focus || sheet(id)) s.focus = id;
     s.id = ++stepId_;
     undo_.push_back(std::move(s));
@@ -133,9 +135,10 @@ int Workbook::apply(const Step& s, bool forward) {
     const bool structure = s.orderBefore != s.orderAfter;
     order_ = forward ? s.orderAfter : s.orderBefore;
     if (s.scriptsBefore != s.scriptsAfter) { scripts_ = forward ? s.scriptsAfter : s.scriptsBefore; reloadScripts(); }
+    faces_ = forward ? s.facesAfter : s.facesBefore;
     settle(before, structure);
     save();
-    return s.focus && sheet(s.focus) ? s.focus : order_.front();
+    return s.focus && sheet(s.focus) ? s.focus : s.sheets.empty() && !structure ? 0 : order_.front();
 }
 int Workbook::undo() {
     if (undo_.empty()) return 0;
@@ -154,6 +157,7 @@ void Workbook::joinLast() {
     }
     s.orderAfter = std::move(last.orderAfter);
     s.scriptsAfter = std::move(last.scriptsAfter);
+    s.facesAfter = std::move(last.facesAfter);
     s.focus = last.focus;
     s.id = last.id;
 }
@@ -784,6 +788,7 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
     if (t.kind == Kind::Date || t.numeric()) restyle(id, {0, col, kMaxRows - 1, col}, [&](Style& x) { x.format = t.format; });
     if (!names.empty()) for (auto& c : s->view.colors) if (c.col == col) if (const auto n = names.find(c.value); n != names.end()) c.value = lower(n->second);
     if (!names.empty()) for (auto& f : s->forms) f.rename(col, names);
+    if (!names.empty()) for (auto& f : faces_) for (auto& p : f.pages) if (p.sheet == id) renameOptions(p.filter, col, names);
     commit();
     return misfits(id, col, t) + ruleBreakers(id, col, t);
 }
@@ -804,6 +809,13 @@ void Workbook::setForms(int id, std::vector<Form> forms) {
     if (Sheet* s = touch(id)) s->forms = std::move(forms);
     commit();
 }
+void Workbook::setInterfaces(Interfaces all) {
+    tidyInterfaces(all);
+    begin();
+    faces_ = std::move(all);
+    commit();
+}
+void Workbook::remapPages(int id, const std::function<int(int)>& fn) { for (auto& f : faces_) for (auto& p : f.pages) if (p.sheet == id) p.remap(fn); }
 void Workbook::setView(int id, View v) {
     auto fix = [](std::vector<Condition>& l) { std::erase_if(l, [](auto& c) { return c.col < 0 || c.col >= kMaxCols; }); };
     fix(v.conditions);
@@ -823,6 +835,7 @@ void Workbook::insertLines(int id, bool rows, int at, int count) {
     begin();
     unspill(id);
     touch(id)->shift(rows, at, count);
+    if (!rows) remapPages(id, [&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; });
     // Every formula that points past the change has to follow it.
     for (int sid : order_) {
         std::vector<std::tuple<int, int, ExprPtr>> hit;
@@ -1053,6 +1066,7 @@ void Workbook::moveCells(int from, const Range& g, int to, int r0, int c0) {
         const auto to = [&](int c) { return c >= g.c0 && c <= g.c1 ? (a == b ? c + dc : -1) : a == b && c >= dest.c0 && c <= dest.c1 ? -1 : c; };
         a->view.remap(to);
         remapForms(a->forms, to);
+        remapPages(from, to);
     }
     // References to cells that moved follow them.
     for (int sid : order_) {

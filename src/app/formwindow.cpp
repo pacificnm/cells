@@ -35,125 +35,12 @@
 #include "celleditors.h"
 #include "columndialog.h"
 #include "format.h"
+#include "parts.h"
 #include "richtext.h"
 #include "theme.h"
 #include "viewpanel.h"
 
 using namespace cells;
-
-// ---- small parts ----
-
-namespace {
-QLabel* words(const QString& t, const char* name = nullptr) {
-    auto* l = new QLabel(t);
-    l->setTextFormat(Qt::PlainText);
-    l->setWordWrap(true);
-    if (name) l->setObjectName(name);
-    return l;
-}
-void openAddress(const QString& to) {  // only web and email addresses are ever opened
-    const std::string s = ss(to);
-    std::string link = linkOf(Kind::Url, s);
-    if (link.empty() || lower(s).rfind("mailto:", 0) == 0) link = linkOf(Kind::Email, s);
-    if (!link.empty()) QDesktopServices::openUrl(QUrl(qs(link)));
-}
-QLabel* formatted(const std::string& rich, const QFont& font) {
-    QTextDocument d;
-    d.setDefaultFont(font);
-    fromRich(&d, rich);
-    auto* l = new QLabel(d.toHtml());
-    l->setTextFormat(Qt::RichText);
-    l->setWordWrap(true);
-    l->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
-    QObject::connect(l, &QLabel::linkActivated, l, openAddress);
-    return l;
-}
-struct Cover : QWidget {  // fills the width, and cuts off what is too tall
-    QPixmap px;
-    explicit Cover(const QImage& i) : px(QPixmap::fromImage(i)) { setObjectName("formCover"); setFixedHeight(150); }
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::SmoothPixmapTransform);
-        const QSizeF s = QSizeF(px.size()).scaled(size(), Qt::KeepAspectRatioByExpanding);
-        p.drawPixmap(QRectF((width() - s.width()) / 2, (height() - s.height()) / 2, s.width(), s.height()), px, QRectF(px.rect()));
-    }
-};
-QImage readPicture(QIODevice* d) {
-    QImageReader r(d);
-    r.setAutoTransform(true);
-    const QSize s = r.size();
-    if (!s.isValid() || s.width() > 12000 || s.height() > 12000) return {};
-    if (const auto f = r.format(); f != "png" && f != "jpeg" && f != "jpg") return {};
-    return r.read();
-}
-QImage picture(const Picture& p) {
-    if (!p) return {};
-    QByteArray b = QByteArray::fromRawData(p->data(), int(p->size()));
-    QBuffer d(&b);
-    d.open(QIODevice::ReadOnly);
-    return readPicture(&d);
-}
-QIcon dot(int color, qreal dpr) {
-    QPixmap px(QSize(14, 14) * dpr);
-    px.setDevicePixelRatio(dpr);
-    px.fill(Qt::transparent);
-    QPainter p(&px);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(QRgb(color)));
-    p.drawEllipse(QRectF(1.5, 1.5, 11, 11));
-    p.end();
-    return px;
-}
-QWidget* richTools(RichEdit* e) {
-    auto* top = new QWidget;
-    top->setObjectName("formTools");
-    auto* row = new QHBoxLayout(top);
-    row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(1);
-    struct Tool { const char* icon; QString tip; int what; };
-    const Tool all[] = {{"bold", QObject::tr("Bold (Ctrl+B)"), RichEdit::Bold}, {"italic", QObject::tr("Italic (Ctrl+I)"), RichEdit::Italic}, {"under", QObject::tr("Underline (Ctrl+U)"), RichEdit::Underline}, {"strike", QObject::tr("Strikethrough (Ctrl+Shift+X)"), RichEdit::Strike},
-        {"heading", QObject::tr("Heading"), RichEdit::Heading}, {"bullets", QObject::tr("Bulleted list"), RichEdit::Bullets}, {"numbers", QObject::tr("Numbered list"), RichEdit::Numbers}, {"klink", QObject::tr("Link (Ctrl+K)"), -1}};
-    auto link = [e] {
-        bool ok = false;
-        const QString t = QInputDialog::getText(e, QObject::tr("Link"), QObject::tr("Web or email address"), QLineEdit::Normal, e->link(), &ok).trimmed();
-        if (ok && (t.isEmpty() || !linkOf(Kind::Url, ss(t)).empty() || !linkOf(Kind::Email, ss(t)).empty())) e->setLink(t);
-    };
-    for (auto& t : all) {
-        auto* b = new QToolButton;
-        b->setIcon(icon(t.icon));
-        b->setIconSize({16, 16});
-        b->setToolTip(t.tip);
-        b->setAccessibleName(t.tip);
-        b->setFocusPolicy(Qt::NoFocus);
-        QObject::connect(b, &QToolButton::clicked, e, [e, link, w = t.what] { if (w < 0) link(); else e->toggle(RichEdit::What(w)); e->setFocus(); });
-        row->addWidget(b);
-    }
-    row->addStretch();
-    QObject::connect(e, &RichEdit::linkWanted, e, link);
-    return top;
-}
-RichEdit* richBox(const std::string& plain, const std::string& rich, const QFont& base, int height) {
-    auto* e = new RichEdit;
-    QFont f = base;
-    f.setPixelSize(14);
-    e->setFont(f);
-    e->document()->setDefaultFont(f);
-    e->document()->setDocumentMargin(8);
-    if (!rich.empty()) fromRich(e->document(), rich); else e->setPlainText(qs(plain));
-    e->document()->clearUndoRedoStacks();
-    e->setProperty("formText", true);
-    e->setTabChangesFocus(true);
-    e->setMinimumHeight(height);
-    e->setMaximumHeight(height);
-    return e;
-}
-void inert(QWidget* w) {  // a picture of itself, for the designer
-    w->setAttribute(Qt::WA_TransparentForMouseEvents);
-    w->setFocusPolicy(Qt::NoFocus);
-    for (auto* c : w->findChildren<QWidget*>()) c->setFocusPolicy(Qt::NoFocus);
-}
-}  // namespace
 
 PickBox::PickBox(const ColumnType& t, const std::string& text, const QString& hint) : type(t), text_(text), hint_(hint) {
     setObjectName("pickBox");
@@ -185,11 +72,11 @@ void PickBox::paintEvent(QPaintEvent*) {
     p.setRenderHint(QPainter::Antialiasing);
     p.setPen(hasFocus() ? th.acc : th.line);
     p.setBrush(isEnabled() ? th.bg : th.sect);
-    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5);
+    if (!plain) p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5);
     const auto all = tags(width(), nullptr);
     for (auto& t : all) drawTag(p, t.at, t.name, t.color);
     if (all.empty()) { p.setPen(th.mute); p.drawText(rect().adjusted(9, 0, -28, 0), Qt::AlignVCenter | Qt::AlignLeft, fontMetrics().elidedText(hint_, Qt::ElideRight, width() - 40)); }
-    p.drawPixmap(width() - 24, std::min(height() / 2, 17) - 8, ::icon("down").pixmap(QSize(16, 16), devicePixelRatioF()));
+    if (!plain) p.drawPixmap(width() - 24, std::min(height() / 2, 17) - 8, ::icon("down").pixmap(QSize(16, 16), devicePixelRatioF()));
 }
 void PickBox::keyPressEvent(QKeyEvent* e) {
     if ((e->key() == Qt::Key_Return && !(e->modifiers() & Qt::ControlModifier)) || e->key() == Qt::Key_Down) { click(); return; }
@@ -426,6 +313,10 @@ void FormWindow::startOver() {
     showBar();
     build();
     if (!designing_) for (auto& x : fields_) if (x.focus && x.focus->isEnabled() && shown_[x.item]) { x.focus->setFocus(); break; }
+}
+void FormWindow::prefill(const Answers& a) {
+    for (auto& q : f().items) if (const auto i = a.find(q.col); !q.section && !q.locked && i != a.end()) start_[q.col] = answers_[q.col] = i->second;
+    build();
 }
 bool FormWindow::typedAnything() const {
     auto filled = [](const Answers& a) { Answers o; for (auto& [c, x] : a) if (!x.text.empty()) o[c] = x; return o; };
@@ -1027,19 +918,7 @@ void FormWindow::menu() {
 }
 bool FormWindow::setPicture(bool cover, const QString& file) {
     Picture p;
-    if (!file.isEmpty()) {
-        QFile d(file);
-        QImage i;
-        if (d.open(QIODevice::ReadOnly)) i = readPicture(&d);
-        if (i.isNull()) return false;
-        const QSize most = cover ? QSize(1800, 1200) : QSize(400, 128);
-        if (i.width() > most.width() || i.height() > most.height()) i = i.scaled(most, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        QByteArray b;
-        QBuffer o(&b);
-        o.open(QIODevice::WriteOnly);
-        if (!(i.hasAlphaChannel() ? i.save(&o, "PNG") : i.save(&o, "JPG", 88)) || size_t(b.size()) > kMaxPicture) return false;
-        p = std::make_shared<const std::string>(b.constData(), b.size());
-    }
+    if (!file.isEmpty() && !(p = loadPicture(file, cover))) return false;
     (cover ? f().cover : f().logo) = p;
     touched();
     return true;
@@ -1156,52 +1035,6 @@ void FormWindow::buildSide() {
     // Wide enough for the longest line, whatever the font is
     sideScroll_->setFixedWidth(std::clamp(side_->minimumSizeHint().width() + sideScroll_->verticalScrollBar()->sizeHint().width() + 2, sideScroll_->minimumWidth(), 520));
 }
-namespace {
-struct Maker {  // puts labeled controls under each other
-    QVBoxLayout* v;
-    std::function<void()> touched;
-    void head(const QString& t) { v->addSpacing(8); v->addWidget(words(t, "formHead")); }
-    QLineEdit* text(const QString& label, const char* name, const std::string& now, std::function<void(const std::string&)> set, const QString& hint = {}) {
-        auto* l = words(label, "muted");
-        auto* e = new QLineEdit(qs(now));
-        e->setObjectName(name);
-        e->setAccessibleName(label);
-        e->setPlaceholderText(hint);
-        e->setMaxLength(2000);
-        v->addWidget(l);
-        v->addWidget(e);
-        QObject::connect(e, &QLineEdit::textChanged, e, [set, t = touched](const QString& s) { set(ss(s)); t(); });
-        return e;
-    }
-    QCheckBox* tick(const QString& label, const char* name, bool now, std::function<void(bool)> set) {
-        auto* b = new QCheckBox(label);
-        b->setObjectName(name);
-        b->setChecked(now);
-        v->addWidget(b);
-        QObject::connect(b, &QCheckBox::toggled, b, [set, t = touched](bool y) { set(y); t(); });
-        return b;
-    }
-    QComboBox* pick(const QString& label, const char* name, const QStringList& all, int now, std::function<void(int)> set) {
-        auto* b = new QComboBox;
-        b->setObjectName(name);
-        b->setAccessibleName(label);
-        b->addItems(all);
-        b->setCurrentIndex(now);
-        v->addWidget(words(label, "muted"));
-        v->addWidget(b);
-        QObject::connect(b, &QComboBox::activated, b, [set, t = touched](int i) { set(i); t(); });
-        return b;
-    }
-    QPushButton* press(const QString& label, const char* name, std::function<void()> fn) {
-        auto* b = new QPushButton(label);
-        b->setObjectName(name);
-        b->setAutoDefault(false);
-        v->addWidget(b);
-        QObject::connect(b, &QPushButton::clicked, b, [fn] { fn(); });
-        return b;
-    }
-};
-}  // namespace
 void FormWindow::sideForForm(QVBoxLayout* v) {
     Maker m{v, [this] { touched(); }};
     const Form x = f();

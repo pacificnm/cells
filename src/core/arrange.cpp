@@ -211,6 +211,21 @@ bool meets(const Workbook& wb, int id, const View& v, const std::map<int, Value>
     return test.empty() || test(nextRow(*s));
 }
 
+std::vector<int> matchingRows(const Workbook& wb, int id, const View& v) {
+    std::vector<int> rows;
+    const Sheet* s = wb.sheet(id);
+    if (!s) return rows;
+    const double today = std::floor(nowSerial());
+    TestSet test{v.all, {}, {}};
+    auto add = [&](TestSet& t, const std::vector<Condition>& l) { for (auto& c : l) if (c.complete()) t.tests.emplace_back(wb, *s, c, today); };
+    add(test, v.conditions);
+    for (auto& g : v.sets) { TestSet t{g.all, {}, {}}; add(t, g.conditions); if (!t.empty()) test.sets.push_back(std::move(t)); }
+    std::vector<char> full(std::max(0, s->rowBound() - s->nameRows));
+    s->each({s->nameRows, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int, const Cell& x) { if (!x.value.isBlank() || x.formula) full[r - s->nameRows] = 1; });
+    for (int i = 0; i < int(full.size()); ++i) if (full[i] && (test.empty() || test(s->nameRows + i))) rows.push_back(s->nameRows + i);
+    return rows;
+}
+
 // ---- arranging ----
 
 int Arrangement::lineOf(int r) const {

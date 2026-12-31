@@ -1,0 +1,198 @@
+#include "interface.h"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+#include "arrange.h"
+#include "eval.h"
+#include "format.h"
+#include "workbook.h"
+
+namespace cells {
+
+static const char* const kKindNames[kPageKinds] = {"overview", "calendar", "cards", "details"};
+const char* pageKindName(PageKind k) { return kKindNames[int(k)]; }
+bool pageKindFromName(const std::string& s, PageKind& out) {
+    for (int i = 0; i < kPageKinds; ++i) if (s == kKindNames[i]) { out = PageKind(i); return true; }
+    return false;
+}
+
+bool Page::operator==(const Page& o) const {
+    auto same = [](const Picture& a, const Picture& b) { return a == b || (a && b && *a == *b); };
+    return id == o.id && kind == o.kind && name == o.name && about == o.about && hidden == o.hidden && sheet == o.sheet && filter == o.filter && sortCol == o.sortCol && descending == o.descending &&
+           dateCol == o.dateCol && endCol == o.endCol && span == o.span && colorCol == o.colorCol && size == o.size && columns == o.columns && underCol == o.underCol && opens == o.opens &&
+           details == o.details && edits == o.edits && adds == o.adds && searches == o.searches && items == o.items && same(cover, o.cover) && same(logo, o.logo);
+}
+void Page::remap(const std::function<int(int)>& fn) {
+    filter.remap(fn);
+    for (int* c : {&sortCol, &dateCol, &endCol, &colorCol, &underCol}) if (*c >= 0) *c = fn(*c);
+    std::erase_if(items, [&](PageItem& x) { return x.type == PageItem::Field && (x.col = fn(x.col)) < 0; });
+}
+
+const Page* findPage(const Interfaces& all, int id, int* place) {
+    for (size_t i = 0; i < all.size(); ++i) for (auto& p : all[i].pages) if (p.id == id) { if (place) *place = int(i); return &p; }
+    return nullptr;
+}
+int freePageId(const Interfaces& all) { int n = 0; for (auto& f : all) for (auto& p : f.pages) n = std::max(n, p.id); return n + 1; }
+int freeInterfaceId(const Interfaces& all) { int n = 0; for (auto& f : all) n = std::max(n, f.id); return n + 1; }
+
+void tidyInterfaces(Interfaces& all) {
+    if (all.size() > size_t(kMaxInterfaces)) all.resize(kMaxInterfaces);
+    std::set<int> ids;
+    for (auto& f : all) {
+        if (f.pages.size() > size_t(kMaxPages)) f.pages.resize(kMaxPages);
+        if (trim(f.name).empty()) f.name = "Interface";
+        for (auto& p : f.pages) ids.insert(p.id);
+    }
+    for (auto& f : all) for (auto& p : f.pages) {
+        if (trim(p.name).empty()) p.name = "Page";
+        for (int* c : {&p.sortCol, &p.dateCol, &p.endCol, &p.colorCol, &p.underCol}) if (*c < -1 || *c >= kMaxCols) *c = -1;
+        p.size = std::clamp(p.size, 0, 2);
+        p.columns = std::clamp(p.columns, 1, kMaxPageColumns);
+        p.filter.groupBy.clear(); p.filter.colors.clear(); p.filter.summaries.clear();
+        if (p.filter.empty()) p.filter.all = true;
+        const bool over = p.kind == PageKind::Overview;
+        std::set<int> had;
+        std::erase_if(p.items, [&](const PageItem& x) {
+            if (over != (x.type >= PageItem::Group)) return true;
+            if (x.type == PageItem::Field) return x.col < 0 || x.col >= kMaxCols || !had.insert(x.col).second;
+            return x.type == PageItem::PageLink && !ids.count(x.page);
+        });
+        if (p.items.size() > size_t(kMaxPageItems)) p.items.resize(kMaxPageItems);
+        const Page* d = p.details ? findPage(all, p.details) : nullptr;
+        if (!d || d->kind != PageKind::Details || d->sheet != p.sheet) p.details = 0;
+    }
+}
+void renameOptions(View& v, int col, const std::map<std::string, std::string>& names) {
+    auto fix = [&](std::vector<Condition>& l) {
+        for (auto& c : l) if (c.col == col) {
+            std::string o;
+            for (size_t p = 0; p <= c.value.size();) {
+                const size_t e = std::min(c.value.find('\n', p), c.value.size());
+                const std::string x = c.value.substr(p, e - p);
+                const auto n = names.find(lower(trim(x)));
+                o += (p ? "\n" : "") + (n == names.end() ? x : n->second);
+                p = e + 1;
+            }
+            c.value = o;
+        }
+    };
+    fix(v.conditions);
+    for (auto& s : v.sets) fix(s.conditions);
+}
+
+std::vector<int> pageColumns(const Workbook& wb, int id) {
+    std::vector<int> out;
+    const Sheet* s = wb.sheet(id);
+    if (!s) return out;
+    for (int c = 0, n = columnsInUse(wb, id); c < n; ++c) {
+        const auto w = s->colSize.find(c);
+        if (c == s->primary || (w != s->colSize.end() && !w->second)) continue;
+        bool used = !columnTitle(wb, id, c).empty() || s->colType.count(c);
+        if (!used) s->each({s->nameRows, c, kMaxRows - 1, c}, [&](int, int, const Cell& x) { used = used || !x.value.isBlank(); });
+        if (used) out.push_back(c);
+    }
+    return out;
+}
+Page newPage(const Workbook& wb, PageKind kind, int id) {
+    Page p;
+    p.kind = kind;
+    const Sheet* s = wb.sheet(id);
+    if (kind == PageKind::Overview || !s) return p;
+    p.sheet = id;
+    const size_t most = kind == PageKind::Cards ? 5 : kind == PageKind::Calendar ? 0 : kMaxPageItems;
+    for (int c : pageColumns(wb, id)) {
+        const ColumnType t = formType(wb, id, c);
+        if (t.kind == Kind::Date && p.dateCol < 0 && kind == PageKind::Calendar) p.dateCol = c;
+        if (t.kind == Kind::Select && p.colorCol < 0 && kind != PageKind::Details) p.colorCol = c;
+        if (p.items.size() < most && !(kind == PageKind::Cards && t.kind == Kind::LongText)) { PageItem i; i.col = c; p.items.push_back(i); }
+    }
+    if (kind == PageKind::Calendar && p.dateCol < 0 && formType(wb, id, s->primary).kind == Kind::Date) p.dateCol = s->primary;
+    if (kind == PageKind::Details && p.items.size() > 7) p.columns = 2;
+    return p;
+}
+std::string rowName(const Workbook& wb, int id, int row) {
+    const Sheet* s = wb.sheet(id);
+    return s ? trim(wb.display(id, row, s->primary)) : std::string();
+}
+
+std::vector<int> pageRows(const Workbook& wb, const Page& p, const std::string& search) {
+    const Sheet* s = wb.sheet(p.sheet);
+    if (!s) return {};
+    std::vector<int> rows = matchingRows(wb, p.sheet, p.filter);
+    if (const std::string want = lower(trim(search)); !want.empty()) {
+        const int n = s->colCount();
+        std::erase_if(rows, [&](int r) {
+            for (int c = 0; c < n; ++c) if (!s->at(r, c).value.isBlank() && lower(wb.display(p.sheet, r, c)).find(want) != std::string::npos) return false;
+            return true;
+        });
+    }
+    if (p.sortCol >= 0) {
+        const auto t = s->colType.find(p.sortCol);
+        std::vector<std::pair<Value, int>> keys;
+        keys.reserve(rows.size());
+        for (int r : rows) { const Value& v = s->at(r, p.sortCol).value; keys.emplace_back(t == s->colType.end() ? v : t->second.order(v), r); }
+        std::stable_sort(keys.begin(), keys.end(), [&](auto& a, auto& b) {
+            if (a.first.isBlank() || b.first.isBlank()) return !a.first.isBlank() && b.first.isBlank();  // blanks last, either way
+            const int d = compareValues(a.first, b.first);
+            return p.descending ? d > 0 : d < 0;
+        });
+        for (size_t i = 0; i < keys.size(); ++i) rows[i] = keys[i].second;
+    }
+    return rows;
+}
+
+// ---- calendars ----
+
+static bool isDay(const Value& v) { return v.isNumber() && v.num() >= 61 && v.num() < 2958466; }  // March 1, 1900 to the end of 9999
+std::vector<DayEntry> dayEntries(const Workbook& wb, const Page& p, const std::vector<int>& rows) {
+    std::vector<DayEntry> out;
+    const Sheet* s = wb.sheet(p.sheet);
+    if (!s || p.dateCol < 0) return out;
+    for (int r : rows) {
+        const Value& a = s->at(r, p.dateCol).value;
+        if (!isDay(a)) continue;
+        DayEntry e;
+        e.row = r;
+        e.from = e.to = int(std::floor(a.num()));
+        if (const std::string& f = wb.formatAt(*s, r, p.dateCol); f.find('h') != f.npos) e.time = a.num() - e.from;
+        if (p.endCol >= 0) if (const Value& b = s->at(r, p.endCol).value; isDay(b)) e.to = std::max(e.from, int(std::floor(b.num())));
+        out.push_back(e);
+    }
+    return out;
+}
+bool canEdit(const Workbook& wb, int id, int row, int col) {
+    const Sheet* s = wb.sheet(id);
+    return s && row >= 0 && row < kMaxRows && col >= 0 && col < kMaxCols && !s->at(row, col).formula && !s->at(row, col).spilled;
+}
+bool canMove(const Workbook& wb, const Page& p, int row) {
+    const Sheet* s = wb.sheet(p.sheet);
+    if (!s || p.dateCol < 0 || !p.edits || !canEdit(wb, p.sheet, row, p.dateCol) || !isDay(s->at(row, p.dateCol).value)) return false;
+    return p.endCol < 0 || !isDay(s->at(row, p.endCol).value) || canEdit(wb, p.sheet, row, p.endCol);
+}
+void moveDays(Workbook& wb, const Page& p, int row, int days) {
+    if (!days || !canMove(wb, p, row)) return;
+    const std::set<int> cols = {p.dateCol, p.endCol < 0 ? p.dateCol : p.endCol};
+    for (int c : cols) if (const Value v = wb.valueAt(p.sheet, row, c); isDay(v) && !isDay(Value::number(v.num() + days))) return;
+    wb.begin();
+    for (int c : cols) {
+        Cell x = wb.sheet(p.sheet)->at(row, c);
+        if (!isDay(x.value)) continue;
+        x.value = Value::number(x.value.num() + days);
+        wb.setCell(p.sheet, row, c, x);
+    }
+    wb.commit();
+}
+void setField(Workbook& wb, int id, int row, int col, const Answer& a) {
+    if (!canEdit(wb, id, row, col)) return;
+    const ColumnType* t = wb.typeAt(id, row, col);
+    if (t && t->kind == Kind::LongText) {
+        Cell x = wb.sheet(id)->at(row, col);
+        x.value = a.text.empty() ? Value() : Value::text(a.text);
+        x.rich = a.rich.empty() ? nullptr : std::make_shared<const std::string>(a.rich);
+        wb.setCell(id, row, col, x);
+    } else wb.setInput(id, row, col, !a.text.empty() && a.text[0] == '=' ? "'" + a.text : a.text);
+}
+
+}  // namespace cells

@@ -99,6 +99,31 @@ CREATE TABLE IF NOT EXISTS form_rule (
   kind TEXT NOT NULL, parent INTEGER, col INTEGER, op TEXT, value TEXT,
   PRIMARY KEY (sheet_id, form, item, seq)) STRICT, WITHOUT ROWID;
 )";
+// Files from before 0.16 have no interfaces.
+bool hasFaces(sqlite3* db) { Stmt f(db, "SELECT name FROM interface LIMIT 0"), p(db, "SELECT cover FROM interface_page LIMIT 0"), i(db, "SELECT json FROM interface_item LIMIT 0"), r(db, "SELECT op FROM interface_rule LIMIT 0"); return f.s && p.s && i.s && r.s; }
+const char* const kFaces = R"(
+CREATE TABLE IF NOT EXISTS interface (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, name TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS interface_page (
+  id INTEGER PRIMARY KEY, interface_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+  kind TEXT NOT NULL, sheet_id INTEGER, json TEXT NOT NULL, cover BLOB, logo BLOB) STRICT;
+CREATE TABLE IF NOT EXISTS interface_item (
+  page_id INTEGER NOT NULL REFERENCES interface_page(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+  kind TEXT NOT NULL, col INTEGER, link INTEGER, json TEXT NOT NULL,
+  PRIMARY KEY (page_id, seq)) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS interface_rule (
+  page_id INTEGER NOT NULL REFERENCES interface_page(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+  kind TEXT NOT NULL, parent INTEGER, col INTEGER, op TEXT, value TEXT,
+  PRIMARY KEY (page_id, seq)) STRICT, WITHOUT ROWID;
+)";
+const char* const kItemNames[kItemTypes] = {"field", "section", "group", "text", "page", "link"};
+std::string pageJson(const Page& p) {
+    std::string o = "{\"name\":" + jsonString(p.name) + ",\"about\":" + jsonString(p.about);
+    auto n = [&](const char* k, int v) { o += ",\"" + std::string(k) + "\":" + std::to_string(v); };
+    auto b = [&](const char* k, bool v) { o += ",\"" + std::string(k) + "\":" + (v ? "true" : "false"); };
+    b("hidden", p.hidden); n("sort", p.sortCol); b("descending", p.descending); n("date", p.dateCol); n("end", p.endCol); n("span", int(p.span)); n("color", p.colorCol); n("size", p.size);
+    n("columns", p.columns); n("under", p.underCol); b("opens", p.opens); n("details", p.details); b("edits", p.edits); b("adds", p.adds); b("searches", p.searches);
+    return o + "}";
+}
 std::string formJson(const Form& f) {
     auto s = [](const char* k, const std::string& v) { return "\"" + std::string(k) + "\":" + jsonString(v) + ","; };
     auto b = [](const char* k, bool v) { return "\"" + std::string(k) + "\":" + (v ? "true" : "false") + ","; };
@@ -302,6 +327,66 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             else if (const auto g = sets.find({int(r.num(0)), r.num(1), r.num(2), r.num(5)}); g != sets.end()) x.when.sets[g->second].conditions.push_back(c);
         }
     }
+    if (hasFaces(db_)) {
+        std::map<int64_t, size_t> places;
+        Stmt s(db_, "SELECT id, name FROM interface ORDER BY seq, id");
+        while (s.step()) if (s.num(0) > 0 && s.num(0) < 1000000000 && wb.faces_.size() < size_t(kMaxInterfaces)) { places[s.num(0)] = wb.faces_.size(); wb.faces_.push_back({int(s.num(0)), s.text(1), {}}); }
+        std::map<int64_t, std::pair<size_t, size_t>> at;
+        Stmt q(db_, "SELECT id, interface_id, kind, sheet_id, json, cover, logo FROM interface_page ORDER BY interface_id, seq, id");
+        while (q.step()) {
+            const auto i = places.find(q.num(1));
+            Page p;
+            if (i == places.end() || q.num(0) < 1 || q.num(0) >= 1000000000 || !pageKindFromName(q.text(2), p.kind)) continue;
+            auto& to = wb.faces_[i->second].pages;
+            if (to.size() >= size_t(kMaxPages)) continue;
+            p.id = int(q.num(0));
+            p.sheet = int(std::clamp<int64_t>(q.num(3), 0, 1000001));
+            auto m = parseFlatJson(q.text(4));
+            auto num = [&](const char* k, int& v) { if (const auto x = m.find(k); x != m.end()) v = std::atoi(x->second.c_str()); };
+            auto flag = [&](const char* k, bool& v) { if (const auto x = m.find(k); x != m.end()) v = x->second == "true"; };
+            p.name = m["name"].substr(0, 1000); p.about = m["about"];
+            int span = 0;
+            flag("hidden", p.hidden); num("sort", p.sortCol); flag("descending", p.descending); num("date", p.dateCol); num("end", p.endCol); num("span", span); num("color", p.colorCol); num("size", p.size);
+            num("columns", p.columns); num("under", p.underCol); flag("opens", p.opens); num("details", p.details); flag("edits", p.edits); flag("adds", p.adds); flag("searches", p.searches);
+            p.span = Span(std::clamp(span, 0, kSpans - 1));
+            auto picture = [&](int c) -> Picture {
+                const int n = sqlite3_column_bytes(q.s, c);
+                const void* d = sqlite3_column_blob(q.s, c);
+                return d && n > 0 && size_t(n) <= kMaxPicture ? std::make_shared<const std::string>(static_cast<const char*>(d), n) : nullptr;
+            };
+            p.cover = picture(5); p.logo = picture(6);
+            at[q.num(0)] = {i->second, to.size()};
+            to.push_back(std::move(p));
+        }
+        auto pageAt = [&](int64_t id) -> Page* { const auto i = at.find(id); return i == at.end() ? nullptr : &wb.faces_[i->second.first].pages[i->second.second]; };
+        Stmt x(db_, "SELECT page_id, kind, col, link, json FROM interface_item ORDER BY page_id, seq");
+        while (x.step()) {
+            Page* p = pageAt(x.num(0));
+            const auto kind = std::find(kItemNames, kItemNames + kItemTypes, x.text(1));
+            if (!p || kind == kItemNames + kItemTypes || p->items.size() >= size_t(kMaxPageItems)) continue;
+            PageItem i;
+            i.type = PageItem::Type(kind - kItemNames);
+            i.col = int(std::clamp<int64_t>(x.num(2), -1, kMaxCols));
+            i.page = int(std::clamp<int64_t>(x.num(3), 0, 1000000000));
+            auto m = parseFlatJson(x.text(4));
+            i.title = m["title"]; i.text = m["text"]; i.url = m["url"]; i.side = m["side"] == "true";
+            p->items.push_back(std::move(i));
+        }
+        std::map<std::pair<int64_t, int64_t>, size_t> sets;
+        Stmt r(db_, "SELECT page_id, seq, kind, parent, col, op, value FROM interface_rule ORDER BY page_id, seq");
+        while (r.step()) {
+            Page* p = pageAt(r.num(0));
+            if (!p) continue;
+            const std::string kind = r.text(2), op = r.text(5);
+            if (kind == "any") { p->filter.all = false; continue; }
+            if (kind == "set") { sets[{r.num(0), r.num(1)}] = p->filter.sets.size(); p->filter.sets.push_back({op != "any", {}}); continue; }
+            Condition c{int(r.num(4)), Match::Is, r.text(6)};
+            if (kind != "condition" || r.num(4) < 0 || r.num(4) >= kMaxCols || !matchFromName(op, c.op)) continue;
+            if (r.null(3)) p->filter.conditions.push_back(c);
+            else if (const auto g = sets.find({r.num(0), r.num(3)}); g != sets.end()) p->filter.sets[g->second].conditions.push_back(c);
+        }
+        tidyInterfaces(wb.faces_);
+    }
     if (hasPrimary(db_)) {
         Stmt s(db_, "SELECT id, primary_col FROM tab WHERE primary_col IS NOT NULL");
         while (s.step()) if (const auto i = wb.sheets_.find(int(s.num(0))); i != wb.sheets_.end()) i->second->primary = int(std::clamp<int64_t>(s.num(1), 0, kMaxCols - 1));
@@ -417,6 +502,7 @@ void Storage::remember(const Workbook& wb) {
     for (auto& [id, s] : wb.sheets_) saved_[id] = std::make_shared<Sheet>(*s);
     savedOrder_ = wb.order_;
     savedScripts_ = wb.scripts_;
+    savedFaces_ = wb.faces_;
     savedStyles_ = wb.styles_.size();
 }
 
@@ -450,7 +536,11 @@ void Storage::save(const Workbook& wb) {
     }
     if (wb.scripts_ != savedScripts_) { j.scripts = true; j.scriptRows = wb.scripts_; }
     if (const std::string n = nameRows(wb); savedNames_ != n) j.names = n;
-    if (j.cells.empty() && j.layouts.empty() && !tabs && j.removed.empty() && j.styles.empty() && !j.scripts) return;
+    if (!(wb.faces_ == savedFaces_)) {
+        j.faces = wb.faces_;
+        for (auto& f : wb.faces_) for (auto& p : f.pages) if (const Page* was = findPage(savedFaces_, p.id); !was || !(*was == p)) j.pages.push_back(p.id);
+    }
+    if (!j.faces && j.cells.empty() && j.layouts.empty() && !tabs && j.removed.empty() && j.styles.empty() && !j.scripts) return;
     remember(wb);
     { std::lock_guard g(mu_); jobs_.push_back(std::move(j)); }
     wake_.notify_all();
@@ -631,6 +721,59 @@ bool Storage::write(const Job& j, std::string& error) {
                 for (auto& o : x.only) if (!put("option", -1, -1, {}, o)) return fail();
                 for (auto& c : x.when.conditions) if (!put("condition", -1, c.col, matchName(c.op), c.value)) return fail();
                 for (auto& g : x.when.sets) {
+                    const int parent = seq;
+                    if (!put("set", -1, -1, g.all ? "all" : "any", {})) return fail();
+                    for (auto& c : g.conditions) if (!put("condition", parent, c.col, matchName(c.op), c.value)) return fail();
+                }
+            }
+        }
+    }
+    if (j.faces) {
+        if (!hasFaces(db_) && !sql(db_, kFaces)) return fail();
+        if (!sql(db_, "DELETE FROM interface")) return fail();
+        Stmt f(db_, "INSERT INTO interface (id, seq, name) VALUES (?, ?, ?)");
+        Stmt place(db_, "UPDATE interface_page SET interface_id=?, seq=? WHERE id=?");
+        Stmt gone(db_, "DELETE FROM interface_page WHERE id=?");
+        Stmt s(db_, "INSERT INTO interface_page (id, interface_id, seq, kind, sheet_id, json, cover, logo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        Stmt q(db_, "INSERT INTO interface_item (page_id, seq, kind, col, link, json) VALUES (?, ?, ?, ?, ?, ?)");
+        Stmt r(db_, "INSERT INTO interface_rule (page_id, seq, kind, parent, col, op, value) VALUES (?, ?, ?, ?, ?, ?, ?)");
+        std::vector<int> old;
+        { Stmt l(db_, "SELECT id FROM interface_page"); while (l.step()) old.push_back(int(l.num(0))); }
+        for (int id : old) if (!findPage(*j.faces, id)) { gone.bind(1, id); if (!gone.exec()) return fail(); }
+        int n = 0;
+        for (auto& i : *j.faces) {
+            f.bind(1, i.id); f.bind(2, n++); f.bind(3, i.name);
+            if (!f.exec()) return fail();
+            for (int k = 0; k < int(i.pages.size()); ++k) {
+                const Page& p = i.pages[k];
+                if (std::find(j.pages.begin(), j.pages.end(), p.id) == j.pages.end()) { place.bind(1, i.id); place.bind(2, k); place.bind(3, p.id); if (!place.exec()) return fail(); continue; }
+                gone.bind(1, p.id);
+                if (!gone.exec()) return fail();
+                s.bind(1, p.id); s.bind(2, i.id); s.bind(3, k); s.bind(4, std::string(pageKindName(p.kind)));
+                if (p.sheet) s.bind(5, p.sheet);
+                s.bind(6, pageJson(p));
+                if (p.cover) sqlite3_bind_blob(s.s, 7, p.cover->data(), int(p.cover->size()), SQLITE_TRANSIENT);
+                if (p.logo) sqlite3_bind_blob(s.s, 8, p.logo->data(), int(p.logo->size()), SQLITE_TRANSIENT);
+                if (!s.exec()) return fail();
+                for (int m = 0; m < int(p.items.size()); ++m) {
+                    const PageItem& x = p.items[m];
+                    q.bind(1, p.id); q.bind(2, m); q.bind(3, std::string(kItemNames[x.type]));
+                    if (x.type == PageItem::Field) q.bind(4, x.col);
+                    if (x.type == PageItem::PageLink) q.bind(5, x.page);
+                    q.bind(6, "{\"title\":" + jsonString(x.title) + ",\"text\":" + jsonString(x.text) + ",\"url\":" + jsonString(x.url) + ",\"side\":" + (x.side ? "true}" : "false}"));
+                    if (!q.exec()) return fail();
+                }
+                int seq = 0;
+                auto put = [&](const char* kind, int parent, int col, const std::string& op, const std::string& value) {
+                    r.bind(1, p.id); r.bind(2, seq++); r.bind(3, std::string(kind));
+                    if (parent >= 0) r.bind(4, parent);
+                    if (col >= 0) r.bind(5, col);
+                    r.bind(6, op); r.bind(7, value);
+                    return r.exec();
+                };
+                if (!p.filter.all && !put("any", -1, -1, {}, {})) return fail();
+                for (auto& c : p.filter.conditions) if (!put("condition", -1, c.col, matchName(c.op), c.value)) return fail();
+                for (auto& g : p.filter.sets) {
                     const int parent = seq;
                     if (!put("set", -1, -1, g.all ? "all" : "any", {})) return fail();
                     for (auto& c : g.conditions) if (!put("condition", parent, c.col, matchName(c.op), c.value)) return fail();

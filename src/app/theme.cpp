@@ -54,7 +54,7 @@ void Theme::apply(int mode) {
     qApp->setPalette(p);
     QString css = R"(
 QMenuBar { background: @chrome; padding: 2px 6px; }
-QMenuBar::item { padding: 5px 9px; border-radius: 5px; background: transparent; }
+QMenuBar::item { padding: 5px 7px; border-radius: 5px; background: transparent; }
 QMenuBar::item:selected { background: @hover; }
 QMenu { background: @bar; border: 1px solid @line; padding: 5px; }
 QMenu::item { padding: 6px 26px 6px 26px; border-radius: 4px; }
@@ -126,13 +126,36 @@ QListWidget::item:selected { background: @tint; color: @acc; }
 #formDrop { background: @acc; }
 RichEdit[formText="true"] { background: @bg; border: 1px solid @line; border-radius: 5px; }
 RichEdit[formText="true"]:focus { border-color: @acc; }
-#formWindow QCheckBox::indicator, #formWindow QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @mute; background: @bg; }
-#formWindow QCheckBox::indicator { border-radius: 4px; }
+#formWindow QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator, #formWindow QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @mute; background: @bg; }
+#formWindow QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator { border-radius: 4px; }
 #formWindow QRadioButton::indicator { border-radius: 8px; }
-#formWindow QCheckBox::indicator:checked { background: @acc; border-color: @acc; image: url(:/check-@mode.png); }
+#formWindow QCheckBox::indicator:checked, #interfaceView QCheckBox::indicator:checked, #newPage QCheckBox::indicator:checked { background: @acc; border-color: @acc; image: url(:/check-@mode.png); }
 #formWindow QRadioButton::indicator:checked { border: 5px solid @acc; width: 6px; height: 6px; }
 #formWindow QCheckBox:focus, #formWindow QRadioButton:focus { color: @acc; }
 #formWindow QCheckBox::indicator:disabled, #formWindow QRadioButton::indicator:disabled { border-color: @line; }
+#facesLeft { background: @chrome; border-right: 1px solid @line; }
+#facePages { background: transparent; border: 0; outline: 0; }
+#facePages::item { padding: 6px 4px; border-radius: 5px; }
+#facePages::item:hover { background: @hover; }
+#facePages::item:selected { background: @tint; color: @acc; }
+#facePage, #recordPage { background: @bg; }
+#facePageTitle, #calendarTitle { font-weight: 700; }
+#facePageTitle { font-size: 18px; }
+#calendarTitle { font-size: 15px; padding-right: 6px; }
+#overviewTitle { font-size: 28px; font-weight: 700; }
+#nameSide { background: @bg; border-right: 1px solid @line; }
+#nameList { background: transparent; border: 0; }
+#recordSide { background: @bar; border-left: 1px solid @line; }
+#recordScroll, #recordIn, #cardsView { background: transparent; }
+#recordLabel { color: @mute; }
+QLabel#recordTitle { font-size: 20px; font-weight: 700; }
+QLineEdit#recordTitle { font-size: 20px; font-weight: 700; background: transparent; border: 1px solid transparent; padding: 3px 4px; margin-left: -5px; }
+QLineEdit#recordTitle:hover { border-color: @line; }
+QLineEdit#recordTitle:focus { border-color: @acc; background: @bg; }
+#faceSide { background: @bar; border-left: 1px solid @line; }
+#faceItems { background: @bg; border: 1px solid @line; border-radius: 6px; }
+#faceItems::item { padding: 5px 6px; }
+#itemWords { background: @bg; border: 1px solid @line; border-radius: 5px; }
 #optionRows { background: transparent; }
 #columnNote { color: @neg; }
 #columnRules { font-weight: 600; }

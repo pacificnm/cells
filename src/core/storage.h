@@ -41,6 +41,8 @@ private:
         std::vector<int> removed;
         std::vector<std::pair<int, std::string>> styles;
         std::optional<std::string> names;
+        std::optional<Interfaces> faces;
+        std::vector<int> pages;  // ids of the pages in there that changed
         bool scripts = false;
         std::vector<Script> scriptRows;
     };
@@ -60,6 +62,7 @@ private:
     std::unordered_map<int, std::shared_ptr<const Sheet>> saved_;
     std::vector<int> savedOrder_;
     std::vector<Script> savedScripts_;
+    Interfaces savedFaces_;
     std::optional<std::string> savedNames_;  // nothing: the file is from before 0.11
     size_t savedStyles_ = 1;
 };

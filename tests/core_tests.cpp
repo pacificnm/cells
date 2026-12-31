@@ -870,8 +870,59 @@ static void excelBorders(const std::string& dir) {
     EQ(bordersToText(w.styleAt(s, 1, 3).borders), "0,-1;0,-1;0,-1;0,-1;4,2056132;1"); EQ(bordersToText(w.styleAt(s, 3, 3).borders), "0,-1;0,-1;0,-1;0,-1;13,-1;3"); OK(!w.styleAt(s, 5, 3).borders.any());
 }
 
+static void interfaces() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
+    const std::string p = (dir / "faces.cells").string(); fs::remove(p);
+    std::string err;
+    Workbook w; OK(w.create(p, &err));
+    const int a = w.order()[0], b = w.addSheet("Other");
+    const char* names[] = {"Task", "Status", "Start", "End", "Hours", "Double", "Notes"};
+    for (int c = 0; c < 7; ++c) w.setColumnTitle(a, c, names[c]);
+    const char* rows[][7] = {{"Paint", "Open", "1/30/2027", "2/2/2027", "3", "=E1*2", "Two coats"}, {"Sand", "Done", "1/5/2027 9:30", "1/1/2027", "10", "=E2*2", ""}, {"Wax", "Open", "", "", "", "", "paint first"}, {"Oil", "", "1/5/2027", "", "1", "=E4*2", ""}};
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 7; ++c) if (*rows[r][c]) w.setInput(a, r, c, rows[r][c]);
+    ColumnType t; t.kind = Kind::Select; t.add("Open"); t.add("Done"); w.setColumnType(a, 1, t);
+    t = {}; t.kind = Kind::Date; t.format = "m/d/yyyy h:mm"; w.setColumnType(a, 2, t); t.format = "m/d/yyyy"; w.setColumnType(a, 3, t);
+    t = {}; t.kind = Kind::LongText; w.setColumnType(a, 6, t);
+    w.setSize(a, false, 4, 4, 0);  // hidden columns aren't offered
+    auto list = [](const std::vector<int>& v) { std::string o; for (int x : v) o += std::to_string(x) + " "; return o; };
+    EQ(list(pageColumns(w, a)), "1 2 3 5 6 "); EQ(list(pageColumns(w, b)), "");
+    Page cal = newPage(w, PageKind::Calendar, a), cards = newPage(w, PageKind::Cards, a), over = newPage(w, PageKind::Overview, a), det = newPage(w, PageKind::Details, a);
+    EQ(std::to_string(cal.dateCol) + std::to_string(cal.colorCol), "21"); EQ(std::to_string(cards.items.size()) + std::to_string(det.items.size()) + std::to_string(over.items.size()) + std::to_string(over.sheet), "4500");
+    // Rows, sorted and searched
+    EQ(list(pageRows(w, cards)), "0 1 2 3 "); EQ(list(pageRows(w, cards, " PAINT")), "0 2 "); EQ(list(pageRows(w, cards, "nothing")), "");
+    cards.sortCol = 4; EQ(list(pageRows(w, cards)), "3 0 1 2 "); cards.descending = true; EQ(list(pageRows(w, cards)), "1 0 3 2 "); cards.sortCol = 1; cards.descending = false; EQ(list(pageRows(w, cards)), "0 2 1 3 ");
+    cards.filter.conditions = {{1, Match::Is, "Open"}}; EQ(list(pageRows(w, cards)), "0 2 "); EQ(rowName(w, a, 1), "Sand");
+    // Days
+    auto days = [&] { std::string o; for (auto& e : dayEntries(w, cal, pageRows(w, cal))) o += std::to_string(e.row) + ":" + std::to_string(e.to - e.from) + (e.time > 0 ? "t" : "") + " "; return o; };
+    EQ(days(), "0:0 1:0t 3:0 "); cal.endCol = 3; EQ(days(), "0:3 1:0t 3:0 ");
+    OK(canMove(w, cal, 0) && !canMove(w, cal, 2)); moveDays(w, cal, 0, 5); EQ(w.display(a, 0, 3), "2/7/2027"); w.undo(); EQ(w.display(a, 0, 3), "2/2/2027"); moveDays(w, cal, 1, -4); EQ(w.display(a, 1, 2), "1/1/2027 9:30"); w.undo();
+    cal.edits = false; OK(!canMove(w, cal, 0)); cal.edits = true;
+    w.setInput(a, 3, 2, "=DATE(2027,1,5)"); OK(!canMove(w, cal, 3)); moveDays(w, cal, 3, 1); EQ(w.inputText(a, 3, 2), "=DATE(2027, 1, 5)");
+    // Typing in a field
+    OK(!canEdit(w, a, 0, 5)); setField(w, a, 0, 5, {"9", ""}); EQ(w.inputText(a, 0, 5), "=E1*2"); setField(w, a, 0, 0, {"=1+1", ""}); EQ(w.display(a, 0, 0), "=1+1"); EQ(w.inputText(a, 0, 0), "'=1+1"); setField(w, a, 0, 0, {w.inputText(a, 0, 0), ""}); EQ(w.display(a, 0, 0), "=1+1");
+    setField(w, a, 0, 6, {"Big", "<p><b>Big</b></p>"}); OK(w.sheet(a)->at(0, 6).rich != nullptr); setField(w, a, 0, 6, {"", ""}); OK(w.valueAt(a, 0, 6).isBlank());
+    // Kept in the workbook, with undo
+    cal.id = 1; cal.name = "Plan"; cal.about = "<p>A \"plan\"</p>"; cal.span = Span::Week; cal.details = 4; cards.id = 2; cards.name = "Cards"; cards.details = 1; cards.filter.all = false; cards.filter.sets = {{true, {{0, Match::Contains, "a\nb"}}}};
+    over.id = 3; over.cover = std::make_shared<const std::string>("pretend\0picture", 15); over.items = {{PageItem::Group, 0, 0, "Pages", "", "", true}, {PageItem::PageLink, 0, 1, "", "See", "", false}, {PageItem::PageLink, 0, 99, "", "", "", false}, {PageItem::WebLink, 0, 0, "Site", "", "example.com", false}, {PageItem::Field, 1, 0, "", "", "", false}};
+    det.id = 4; det.underCol = 1; det.items.push_back({PageItem::Section, 0, 0, "More", "", "", false});
+    w.setInterfaces({{1, "Home", {over, cal}}, {2, "", {cards, det}}});
+    const Interfaces all = w.interfaces();
+    EQ(all[1].name, "Interface"); EQ(std::to_string(all[0].pages[0].items.size()), "3"); EQ(std::to_string(all[1].pages[0].details) + std::to_string(all[0].pages[1].details), "04"); EQ(std::to_string(freePageId(all)), "5");
+    EQ(std::to_string(w.undo()), "0"); OK(w.interfaces().empty()); w.redo(); OK(w.interfaces() == all);
+    auto same = [&] { Workbook v; const std::string c = p + "2"; fs::remove(c); OK(w.saveCopy(c, &err)); OK(v.open(c, &err)); return v.interfaces() == w.interfaces(); };
+    OK(same());
+    // Columns that move, options with new names, pages that go
+    w.insertLines(a, false, 1, 1); { const Page& c = w.interfaces()[0].pages[1]; EQ(std::to_string(c.dateCol) + std::to_string(c.endCol) + std::to_string(c.colorCol), "342"); EQ(std::to_string(w.interfaces()[1].pages[0].filter.conditions[0].col), "2"); } OK(same()); w.undo(); OK(w.interfaces() == all);
+    w.deleteLines(a, false, 2, 1); EQ(std::to_string(w.interfaces()[0].pages[1].dateCol), "-1"); EQ(std::to_string(w.interfaces()[1].pages[1].items.size()), "5"); OK(same()); w.undo(); OK(same());
+    t = w.sheet(a)->colType.at(1); t.options[0].name = "To do"; w.setColumnType(a, 1, t, {{"Open", "To do"}}); EQ(w.interfaces()[1].pages[0].filter.conditions[0].value, "To do");
+    { Interfaces x = w.interfaces(); std::swap(x[0], x[1]); std::swap(x[0].pages[0], x[0].pages[1]); x[1].pages.pop_back(); w.setInterfaces(x); } EQ(std::to_string(w.interfaces()[1].pages[0].items.size()), "2"); OK(same()); OK(w.flush(&err)); EQ(err, "");
+    // The sheet can go; the pages stay, with nothing to show
+    w.removeSheet(a); OK(pageRows(w, cards).empty() && pageColumns(w, a).empty() && dayEntries(w, cal, {0}).empty()); OK(same()); w.undo(); EQ(std::to_string(pageRows(w, w.interfaces()[0].pages[1]).size()), "2");
+}
+
 int main(int argc, char**) {
-    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
+    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) speed();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

@@ -32,6 +32,7 @@ public:
     void setValue(const std::string& t);
     const std::string& value() const { return text_; }
     cells::ColumnType type;  // with the options there are
+    bool plain = false;      // only the tags, to read
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int w) const override;
     QSize sizeHint() const override { return {200, heightForWidth(200)}; }
@@ -64,6 +65,7 @@ public:
     const cells::Answers& answers() const { return answers_; }
     bool submit();
     void startOver();
+    void prefill(const cells::Answers& a);  // for the questions that are on the form
     void printTo(QPrinter* p) const;
     QString printable() const;  // the questions and answers, as HTML
 

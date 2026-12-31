@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.14.
+kept in one SQLite file. Version 0.16.
 
 ## What works
 
@@ -18,6 +18,7 @@ kept in one SQLite file. Version 0.14.
   Mistral, OpenRouter, Ollama, LM Studio or anything else that speaks OpenAI's chat format
 - Filters built from conditions, and rows grouped by up to three columns
 - Forms: a page of questions for each sheet, that adds a row when it is filled in
+- Interfaces: pages made from your sheets, as an overview, a calendar, cards or details
 - Borders as in Excel: 13 line styles, colors, diagonals, and drawing them with the mouse
 - Fonts, colors, alignment, wrapping, number and date formats
 - Copy, cut, paste, paste values, fill, sort, find and replace, freeze, resize, hide
@@ -27,12 +28,12 @@ kept in one SQLite file. Version 0.14.
 - Importing Excel workbooks (.xlsx, .xlsm, .xltx, .xltm), with the names in the first row as column titles
 - Light and dark looks
 
-Not here yet: linked records, attachments and other Airtable features, charts, merged cells, conditional formatting,
+Not here yet: attachments and other Airtable features, charts, merged cells, conditional formatting,
 saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.15.0_amd64.deb
+    sudo apt install ./cells_0.16.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -207,6 +208,23 @@ right end of another to put them side by side, up to four on a line.
 A sheet can have up to 50 forms. Right-click the + to choose one. Nothing typed into a form becomes a formula. A row added to
 another sheet from inside a form stays, even if the form is then closed. Forms can't be shared as web links, because Cells
 has no server: they are filled in by whoever has the workbook open.
+
+## Interfaces
+
+**Interfaces** in the menu bar shows pages made from your sheets. An interface is a named set of pages, and a workbook can
+have several. **Edit**, at the bottom left, opens the settings of the page and lets you add pages. Right-click a page to
+rename, move, copy or delete it. There are four kinds of page:
+
+- **Overview**: a front page with a title, words, a cover picture, a logo, and links to other pages and to websites, in groups.
+- **Calendar**: rows on the days in a date column, for a month, two weeks, a week, three days or a day. With a second date
+  column a row covers several days. Drag a row to another day, or use the + on a day to add one there.
+- **Cards**: each row is a card with the columns you choose, colored by a single select column.
+- **Details**: a list of rows, with everything about the one you pick beside it, in sections and up to three columns.
+
+Every page of rows has its own filter, order and fields, and doesn't touch the filter of the sheet. Clicking a card or a row
+in a calendar opens it at the side, where it can be changed unless the page is set to only show. Changes go straight to
+the sheet, and Undo works for them and for the pages themselves. What is typed in a page is never a formula, and columns
+that a formula works out can only be read. Pages can't be shared as web links, because Cells has no server.
 
 ## Importing from Excel
 

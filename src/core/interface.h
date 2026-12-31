@@ -1,0 +1,98 @@
+// Interfaces: pages that show a sheet's rows in other ways than a grid. A page keeps no cells of its own.
+#pragma once
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "form.h"
+#include "view.h"
+
+namespace cells {
+
+constexpr int kMaxInterfaces = 50, kMaxPages = 50;  // pages in one interface
+constexpr int kMaxPageItems = 1000, kMaxPageColumns = 3;
+
+enum class PageKind : uint8_t { Overview, Calendar, Cards, Details };
+constexpr int kPageKinds = 4;
+const char* pageKindName(PageKind k);  // as saved in the file
+bool pageKindFromName(const std::string& s, PageKind& out);
+
+enum class Span : uint8_t { Month, TwoWeeks, Week, ThreeDays, Day };  // what a calendar shows at a time
+constexpr int kSpans = 5;
+
+struct PageItem {
+    // Field and Section are for pages with rows. Group, Words, PageLink and WebLink are for overviews; a group has the
+    // links after it.
+    enum Type : uint8_t { Field, Section, Group, Words, PageLink, WebLink };
+    Type type = Field;
+    int col = 0;         // of a field
+    int page = 0;        // of a link to a page
+    std::string title;   // links to pages: empty, they use the page's name
+    std::string text;    // small text under it
+    std::string url;
+    bool side = false;   // groups: in the column at the right
+    bool operator==(const PageItem&) const = default;
+};
+constexpr int kItemTypes = 6;
+
+struct Page {
+    int id = 0;
+    PageKind kind = PageKind::Overview;
+    std::string name;
+    std::string about;     // formatted text; see coltype.h
+    bool hidden = false;   // only seen while editing
+    int sheet = 0;         // whose rows it shows; not for overviews
+    View filter;           // only its conditions are used
+    int sortCol = -1;
+    bool descending = false;
+    int dateCol = -1, endCol = -1;  // calendars
+    Span span = Span::Month;
+    int colorCol = -1;     // a single select column
+    int size = 1;          // of cards: 0 small, 1 medium, 2 large
+    int columns = 1;       // of fields, in details
+    int underCol = -1;     // details: shown under the name in the list
+    bool opens = true;     // a click on a row shows its details
+    int details = 0;       // laid out as on this page. 0: every column
+    bool edits = true, adds = true, searches = true;  // what people can do
+    Picture cover, logo;   // overviews
+    std::vector<PageItem> items;
+    bool operator==(const Page& o) const;
+    void remap(const std::function<int(int)>& fn);  // new numbers for columns; -1: it is gone
+};
+struct Interface {
+    int id = 0;
+    std::string name;
+    std::vector<Page> pages;
+    bool operator==(const Interface&) const = default;
+};
+using Interfaces = std::vector<Interface>;
+
+const Page* findPage(const Interfaces& all, int id, int* place = nullptr);  // place: of its interface
+int freePageId(const Interfaces& all);
+int freeInterfaceId(const Interfaces& all);
+void tidyInterfaces(Interfaces& all);  // limits, names, and links to pages that are gone
+void renameOptions(View& v, int col, const std::map<std::string, std::string>& names);
+
+// A page with a layout that suits the sheet: the first date column for a calendar, and so on.
+Page newPage(const Workbook& wb, PageKind kind, int sheet);
+std::vector<int> pageColumns(const Workbook& wb, int sheet);  // in use and not hidden, without the primary one
+std::string rowName(const Workbook& wb, int sheet, int row);  // what its primary column shows
+// The rows a page shows, in order. With `search`, only those with the text in some column.
+std::vector<int> pageRows(const Workbook& wb, const Page& p, const std::string& search = {});
+
+// Calendars. Days are Excel's day numbers.
+struct DayEntry {
+    int row = 0;
+    int from = 0, to = 0;
+    double time = -1;  // of the start, as part of a day; -1: none
+};
+std::vector<DayEntry> dayEntries(const Workbook& wb, const Page& p, const std::vector<int>& rows);  // rows without a date are left out
+// Whether a row can be moved to another day, and doing it. The end moves along.
+bool canMove(const Workbook& wb, const Page& p, int row);
+void moveDays(Workbook& wb, const Page& p, int row, int days);
+
+bool canEdit(const Workbook& wb, int sheet, int row, int col);  // no formula works it out
+// Puts what someone typed in a cell. It is never a formula.
+void setField(Workbook& wb, int sheet, int row, int col, const Answer& a);
+
+}  // namespace cells

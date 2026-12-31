@@ -12,6 +12,7 @@ class AiPanel;
 class FormulaEdit;
 class FormWindow;
 class FunctionsPanel;
+class InterfaceView;
 class GridView;
 class CellPopup;
 class ViewPanel;
@@ -63,6 +64,10 @@ public:
     void numberStyle(const std::string& format, int decimals);  // a format, or more or fewer decimals
     void editColumn(int col);  // its type, options and title
     FormWindow* openForm(bool design = false, int which = 0);  // the form of the open sheet
+    FormWindow* openFormOf(int sheet, const cells::Answers& start = {}, bool design = false, int which = 0);
+    InterfaceView* interfaces() const { return faces_; }
+    void showInterfaces(bool on, int page = 0);  // instead of the sheets
+    bool inInterfaces() const;
     void clearRules(bool filters, bool groups);
     void allowScripts();
 
@@ -125,6 +130,7 @@ private:
     void importDialog();
     void saveAsDialog();
     void recentMenu(QMenu* m);
+    void interfacesMenu(QMenu* m);
     void approve();
     bool approved() const;
     void pasteFormat();
@@ -155,6 +161,9 @@ private:
     StripLabel *state_, *stats_, *message_, *shown_;  // beside the menus
     QMenuBar* menus_;
     ViewPanel* viewPanel_;
+    InterfaceView* faces_;
+    std::vector<QWidget*> sheetParts_;   // hidden while an interface shows
+    std::vector<QAction*> sheetActs_;    // and what can't be done then
     QToolButton *filterButton_, *groupButton_;
     QToolButton *cancel_, *accept_, *zoomButton_;
     QFontComboBox* font_;

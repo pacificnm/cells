@@ -44,6 +44,9 @@ struct Arrangement {
 // Rows in `keep` show even if they don't match, and open the closed groups they are in.
 Arrangement arrange(const Workbook& wb, int sheet, const std::set<int>& keep, std::set<std::string>& closed);
 
+// The rows that hold something and match the conditions of this view, top to bottom.
+std::vector<int> matchingRows(const Workbook& wb, int sheet, const View& v);
+
 // Whether a row with these values, by column, would match the conditions of a view of this sheet.
 bool meets(const Workbook& wb, int sheet, const View& v, const std::map<int, Value>& row);
 

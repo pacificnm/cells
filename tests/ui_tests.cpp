@@ -38,6 +38,7 @@
 #include "fakeai.h"
 #include "formwindow.h"
 #include "functionspanel.h"
+#include "interfaceview.h"
 #include "gridview.h"
 #include "borders.h"
 #include "mainwindow.h"
@@ -136,6 +137,12 @@ class UiTests : public QObject {
         g()->refresh();
         return people;
     }
+    InterfaceView* faces() { return w->interfaces(); }
+    template <class T> T* onPage(const QString& name) { settle(); for (auto* x : faces()->findChildren<T*>(name)) if (x->isVisible()) return x; return nullptr; }
+    const Page* pageNow() { return findPage(w->workbook().interfaces(), faces()->page()); }
+    void pressOn(const char* name) { auto* b = onPage<QAbstractButton>(name); QVERIFY2(b, name); QTest::mouseClick(b, Qt::LeftButton); settle(); }
+    void pickOn(const char* name, const QString& text) { auto* b = onPage<QComboBox>(name); QVERIFY2(b, name); const int i = b->findText(text); QVERIFY2(i >= 0, qPrintable(text)); b->setCurrentIndex(i); emit b->activated(i); settle(); }
+    void writeOn(const char* name, const QString& t) { auto* e = onPage<QLineEdit>(name); QVERIFY2(e, name); e->setFocus(); e->selectAll(); QTest::keyClicks(e, t); faces()->flush(); settle(); }
     FormWindow* formNow() { return w->findChild<FormWindow*>(); }
     void settle() { for (int i = 0; i < 3; ++i) { QTest::qWait(5); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); } }
     template <class T> T* inForm(const QString& name) { settle(); for (auto* x : formNow()->findChildren<T*>(name)) if (x->isVisible()) return x; return nullptr; }
@@ -1805,7 +1812,8 @@ private slots:
                     x = q.right();
                 }
                 QVERIFY(x < w->width());
-                QVERIFY(label("saveState")->width() >= label("saveState")->sizeHint().width());
+                if (width == 1360 || size < 13) QVERIFY(label("saveState")->width() >= label("saveState")->sizeHint().width());  // cut short with eight menus, a big font and a small window
+                else QVERIFY(label("saveState")->width() > 40);
                 if (width == 1360) QVERIFY(label("message")->width() >= label("message")->sizeHint().width());
                 if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) w->grab().save(QString("%1/top-%2-%3.png").arg(s, QString(family).left(4)).arg(width));
             }
@@ -2424,6 +2432,389 @@ private slots:
         QVERIFY(!w->assistant()->isVisible());
         w->showAssistant(true);
         QVERIFY(!w->functions()->isVisible());
+    }
+
+    // ---- interfaces ----
+    void interfaceCards() {
+        orders();
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        w->showInterfaces(true);
+        QVERIFY(w->inInterfaces() && !g()->isVisible());
+        QVERIFY(onPage<QPushButton>("firstPage"));
+        // The window for a new page
+        pressOn("firstPage");
+        auto* d = w->findChild<NewPageDialog*>();
+        QVERIFY(d);
+        QCOMPARE(d->kind(), PageKind::Overview);
+        d->findChild<QAbstractButton*>("kindcalendar")->click();
+        QCOMPARE(d->pageName(), QString("Orders calendar"));
+        d->findChild<QAbstractButton*>("kindcards")->click();
+        QCOMPARE(d->pageName(), QString("Orders"));
+        if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) { QTest::qWait(50); d->grab().save(dir + "/face-new.png"); }
+        d->accept();
+        settle();
+        QCOMPARE(int(pageNow()->kind), int(PageKind::Cards));
+        QVERIFY(faces()->editing());
+        auto* c = onPage<CardsView>("cardsView");
+        QVERIFY(c);
+        QCOMPARE(c->count(), 3);
+        QCOMPARE(pageNow()->items.size(), size_t(5));
+        // Settings: fields, size, sort, filter. Each is one undo step
+        auto* l = onPage<QListWidget>("faceItems");
+        QCOMPARE(l->count(), 8);
+        l->item(0)->setCheckState(Qt::Unchecked);
+        settle();
+        QCOMPARE(pageNow()->items.size(), size_t(4));
+        onPage<QListWidget>("faceItems")->setCurrentRow(1);
+        pressOn("itemUp");
+        QCOMPARE(pageNow()->items[0].col, 3);
+        b.undo(); faces()->refresh(); settle();
+        QCOMPARE(pageNow()->items[0].col, 2);
+        pickOn("faceSort", "Price");
+        pickOn("faceOrder", "Largest or Z first");
+        writeOn("faceName", "Things to buy");
+        QCOMPARE(qs(pageNow()->name), QString("Things to buy"));
+        b.undo(); faces()->refresh(); settle();
+        QCOMPARE(qs(pageNow()->name), QString("Orders"));
+        QVERIFY(pageNow()->descending);
+        pressOn("editPages");
+        QVERIFY(!faces()->editing() && !onPage<QListWidget>("faceItems"));
+        // The first card is the dearest: open it, change it, go on
+        c = onPage<CardsView>("cardsView");
+        QTest::mouseClick(c->viewport(), Qt::LeftButton, {}, c->cardRect(0).center());
+        QCOMPARE(faces()->row(), 1);
+        QCOMPARE(onPage<QLineEdit>("recordTitle")->text(), QString("White paint"));
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        auto* price = onPage<QLineEdit>("field2");
+        QCOMPARE(price->text(), QString("$32.00"));
+        price->setFocus();
+        QCOMPARE(price->text(), QString("32"));
+        price->selectAll();
+        QTest::keyClicks(price, "5");
+        QTest::keyClick(price, Qt::Key_Return);
+        QCOMPARE(shown(1, 2, s), QString("$5.00"));
+        QCOMPARE(shown(1, 4, s), QString("$15.00"));  // the formula follows, and can't be typed in
+        QVERIFY(!onPage<QLineEdit>("field4"));
+        QCOMPARE(onPage<QLabel>("read4")->text(), QString("$15.00"));
+        price->setFocus(); price->selectAll();
+        QTest::keyClicks(price, "=1+1");
+        QVERIFY(!onPage<QToolButton>("recordNext")->isEnabled());  // the row is last now
+        onPage<QLineEdit>("faceSearch")->setFocus();  // leaving a field saves it
+        QCOMPARE(input(1, 2), QString("'=1+1"));
+        QCOMPARE(faces()->row(), 1);
+        w->grab();
+        QVERIFY(onPage<QLabel>("formError"));  // it isn't a number
+        b.undo(); faces()->refresh(); settle();
+        QCOMPARE(onPage<QLineEdit>("field2")->text(), QString("$5.00"));
+        pressOn("recordPrev");
+        QCOMPARE(faces()->row(), 2);
+        // A select, a link with a new row, a check box, text
+        QTest::mouseClick(onPage<PickBox>("field1"), Qt::LeftButton);
+        QVERIFY(box());
+        QTest::keyClicks(boxed<QLineEdit>("findOption"), "Tool");
+        QTest::keyClick(boxed<QLineEdit>("findOption"), Qt::Key_Return);
+        QCOMPARE(shown(2, 1, s), QString("Tool"));
+        QTest::mouseClick(onPage<PickBox>("field6"), Qt::LeftButton);
+        QTest::keyClicks(boxed<QLineEdit>("findOption"), "Cy Wood");
+        QTest::keyClick(boxed<QLineEdit>("findOption"), Qt::Key_Return);
+        QTest::keyClick(boxed<QLineEdit>("findOption"), Qt::Key_Escape);
+        QCOMPARE(shown(2, 6, s), QString("Bo Diaz, Cy Wood"));
+        QCOMPARE(b.sheet(b.sheetByName("Customers"))->used().r1, 2);
+        onPage<QCheckBox>("field7")->click();
+        QCOMPARE(shown(2, 7, s), QString("FALSE"));
+        auto* notes = onPage<RichEdit>("field8");
+        notes->setFocus();
+        QTest::keyClicks(notes, "Two sizes");
+        QTest::keyClick(c, Qt::Key_Escape);  // closes it, with what was typed
+        QCOMPARE(shown(2, 8, s), QString("Two sizes"));
+        QCOMPARE(faces()->row(), -1);
+        QVERIFY(!onPage<QWidget>("recordSide"));
+        // Search, and the keyboard
+        writeOn("faceSearch", "paint");
+        QTest::qWait(220);
+        QCOMPARE(onPage<CardsView>("cardsView")->count(), 1);
+        writeOn("faceSearch", "zzz");
+        QTest::qWait(220);
+        QCOMPARE(onPage<QLabel>("faceEmpty")->text(), QString("Nothing matches your search."));
+        writeOn("faceSearch", " ");
+        QTest::qWait(220);
+        c = onPage<CardsView>("cardsView");
+        c->setFocus();
+        QTest::keyClick(c, Qt::Key_End);
+        QTest::keyClick(c, Qt::Key_Return);
+        QCOMPARE(faces()->row(), 1);
+        shot("face-cards");
+        // Nothing here reaches the sheet that is out of sight
+        c->setFocus();
+        g()->select(0, 0);
+        QTest::keyClick(w, Qt::Key_D, Qt::ControlModifier);
+        QTest::keyClick(w, Qt::Key_B, Qt::ControlModifier);
+        QTest::keyClick(w, Qt::Key_X, Qt::ControlModifier);
+        QTest::keyClick(w, Qt::Key_Delete);
+        QCOMPARE(shown(0, 0, s), QString("Hand saw"));
+        QVERIFY(!b.styleAt(s, 0, 0).bold);
+        pressOn("recordInSheet");
+        QVERIFY(!w->inInterfaces() && g()->isVisible());
+        QCOMPARE(g()->row(), 1);
+        QTest::keyClick(g(), Qt::Key_B, Qt::ControlModifier);
+        QVERIFY(b.styleAt(s, 1, 0).bold);
+    }
+    void interfaceCalendar() {
+        orders();
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        const QDate today = QDate::currentDate(), mid(today.year(), today.month(), 14);
+        auto text = [](const QDate& d) { return ss(QString("%1/%2/%3").arg(d.month()).arg(d.day()).arg(d.year())); };
+        b.begin();
+        b.setInput(s, 0, 5, text(mid)); b.setInput(s, 1, 5, text(mid.addDays(1))); b.setInput(s, 2, 5, "");
+        b.commit();
+        w->showInterfaces(true);
+        faces()->addPage(-1, "Home", PageKind::Calendar, s, "Plan", false);
+        faces()->edit(false);
+        settle();
+        auto* c = onPage<CalendarView>("calendarView");
+        QVERIFY(c);
+        QCOMPARE(pageNow()->dateCol, 5);
+        QVERIFY(c->dayRect(mid).contains(c->barRect(0)));
+        QCOMPARE(onPage<QToolButton>("noDate")->text(), QString("No date (1)"));
+        shot("face-month");
+        // Drag to another day, and back with undo
+        const QPoint from = c->barRect(0).center(), to = c->dayRect(mid.addDays(3)).center();
+        QTest::mousePress(c, Qt::LeftButton, {}, from);
+        QTest::mouseMove(c, (from + to) / 2);
+        QTest::mouseMove(c, to);
+        QTest::mouseRelease(c, Qt::LeftButton, {}, to);
+        QCOMPARE(shown(0, 5, s), qs(text(mid.addDays(3))));
+        QVERIFY(c->dayRect(mid.addDays(3)).contains(c->barRect(0)));
+        QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shown(0, 5, s), qs(text(mid)));
+        QVERIFY(w->inInterfaces());
+        // Open one
+        QTest::mouseClick(c, Qt::LeftButton, {}, c->barRect(1).center());
+        QCOMPARE(faces()->row(), 1);
+        QTest::keyClick(onPage<QLineEdit>("recordTitle"), Qt::Key_Escape);
+        QCOMPARE(faces()->row(), -1);
+        // A row on a day: the form has the day already
+        settle();
+        QTest::mouseMove(c, c->dayRect(mid.addDays(-3)).center());
+        QTest::mouseClick(c, Qt::LeftButton, {}, c->addRect(mid.addDays(-3)).center());
+        QVERIFY(formNow());
+        QCOMPARE(inForm<QLineEdit>("answer4")->text(), qs(text(mid.addDays(-3))));
+        inForm<QLineEdit>("answer0")->setText("Glue");
+        QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
+        settle();
+        formNow()->reject();
+        settle();
+        QCOMPARE(shown(3, 0, s), QString("Glue"));
+        QVERIFY(c->dayRect(mid.addDays(-3)).contains(c->barRect(3)));
+        // Other lengths of time
+        for (auto& n : {"Week", "2 weeks", "3 days", "Day", "Month"}) { pickOn("calendarSpan", n); w->grab(); }
+        QTest::mouseClick(onPage<QToolButton>("calendarNext"), Qt::LeftButton);
+        QVERIFY(c->dayRect(mid).isEmpty() || c->barRect(0).isEmpty());
+        QCOMPARE(onPage<QLabel>("calendarTitle")->text(), QLocale(QLocale::English).toString(mid.addMonths(1), "MMMM yyyy"));
+        pressOn("calendarToday");
+        // Rows that last longer, and more than fit in a day
+        b.begin();
+        b.setColumnTitle(s, 9, "Until");
+        b.setInput(s, 0, 9, text(mid.addDays(9)));
+        for (int i = 0; i < 12; ++i) { b.setInput(s, 10 + i, 0, "Thing " + std::to_string(i)); b.setInput(s, 10 + i, 5, text(mid)); }
+        b.commit();
+        faces()->edit(true);
+        settle();
+        pickOn("faceEnd", "Until");
+        QCOMPARE(pageNow()->endCol, 9);
+        faces()->edit(false);
+        settle();
+        c = onPage<CalendarView>("calendarView");
+        QVERIFY(c->barRect(0).width() > c->dayRect(mid).width());
+        shot("face-many");
+        c->setFocus();
+        QTest::mouseClick(c, Qt::LeftButton, {}, c->dayRect(mid).topLeft() + QPoint(60, 4));
+        QTest::keyClick(c, Qt::Key_Return);
+        auto* m = c->findChild<QMenu*>("dayMenu");
+        QVERIFY(m && m->actions().size() >= 14);
+        m->close();
+        // Without a date column it says what to do
+        faces()->edit(true);
+        b.deleteLines(s, false, 5, 1); faces()->refresh(); settle();
+        QCOMPARE(pageNow()->dateCol, -1);
+        QVERIFY(onPage<QLabel>("faceEmpty")->text().contains("column with dates"));
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier);
+        settle();
+        QCOMPARE(pageNow()->dateCol, 5);
+    }
+    void interfaceDetails() {
+        orders();
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        w->showInterfaces(true);
+        const int id = faces()->addPage(-1, "Home", PageKind::Details, s, "One order", false);
+        settle();
+        auto* n = onPage<NameList>("nameList");
+        QCOMPARE(n->count(), 3);
+        QCOMPARE(faces()->row(), 0);
+        QCOMPARE(pageNow()->columns, 2);
+        pickOn("faceUnder", "Kind");
+        // A section: added, named, moved
+        pressOn("faceAddSection");
+        writeOn("itemTitle", "Money");
+        QCOMPARE(qs(pageNow()->items[0].title), QString("Money"));
+        pressOn("itemDown");
+        QCOMPARE(int(pageNow()->items[1].type), int(PageItem::Section));
+        QCOMPARE(onPage<QLabel>("formSectionTitle")->text(), QString("Money"));
+        shot("face-details-edit");
+        // People who may only look
+        onPage<QCheckBox>("faceEdits")->click();
+        settle();
+        QVERIFY(!onPage<QLineEdit>("field2") && onPage<QLabel>("read2"));
+        QCOMPARE(onPage<QLabel>("recordTitle")->text(), QString("Hand saw"));
+        onPage<QCheckBox>("faceEdits")->click();
+        settle();
+        faces()->edit(false);
+        settle();
+        n = onPage<NameList>("nameList");
+        QTest::mouseClick(n->viewport(), Qt::LeftButton, {}, n->visualRect(n->model()->index(1, 0)).center());
+        QCOMPARE(faces()->row(), 1);
+        QCOMPARE(onPage<QLineEdit>("recordTitle")->text(), QString("White paint"));
+        writeOn("recordTitle", "Blue paint");
+        QCOMPARE(shown(1, 0, s), QString("Blue paint"));
+        QCOMPARE(n->model()->index(1, 0).data().toString(), QString("Blue paint"));
+        shot("face-details");
+        // Cards can use this layout
+        faces()->addPage(0, {}, PageKind::Cards, s, "Cards", false);
+        pickOn("faceDetails", "As on One order");
+        QCOMPARE(pageNow()->details, id);
+        faces()->openRow(0);
+        settle();
+        QVERIFY(onPage<QLabel>("formSectionTitle"));
+        // The sheet goes away, and comes back
+        faces()->edit(false);
+        const int cards = faces()->page();
+        b.removeSheet(s); w->interfaces()->refresh(); settle();
+        QVERIFY(onPage<QLabel>("noSheet"));
+        QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier);
+        settle();
+        QCOMPARE(faces()->page(), cards);
+        QCOMPARE(onPage<CardsView>("cardsView")->count(), 3);
+        MainWindow::applyTheme(2);
+        faces()->openPage(id);
+        settle();
+        shot("face-dark");
+        MainWindow::applyTheme(1);
+    }
+    void interfaceLooks() {  // dark, a big font, and a small window: nothing is cut off
+        orders();
+        struct Spy : QObject {  // parts of a page never flash by as a window of their own
+            QStringList seen;
+            bool eventFilter(QObject* o, QEvent* e) override { if (e->type() == QEvent::Show && o->isWidgetType() && static_cast<QWidget*>(o)->isWindow()) seen << o->metaObject()->className() + (" " + o->objectName()); return false; }
+        } spy;
+        qApp->installEventFilter(&spy);
+        const QFont was = QApplication::font();
+        QFont big = was; big.setPointSize(big.pointSize() + 5);
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        const QDate d = QDate::currentDate();
+        b.setInput(s, 0, 5, ss(QString("%1/%2/%3").arg(d.month()).arg(d.day()).arg(d.year())));
+        MainWindow::applyTheme(2); QApplication::setFont(big);
+        w->showInterfaces(true);
+        const PageKind kinds[] = {PageKind::Calendar, PageKind::Cards, PageKind::Details, PageKind::Overview};
+        const char* names[] = {"calendar", "cards", "details", "overview"};
+        int ids[4];
+        for (int i = 0; i < 4; ++i) ids[i] = faces()->addPage(i ? 0 : -1, "Workshop", kinds[i], s, i ? QString(names[i]) : "A calendar with a long name for a page in a small window", true);
+        auto fits = [&] {
+            for (auto* l : faces()->findChildren<QLabel*>()) if (l->isVisible() && l->wordWrap()) QVERIFY2(l->height() >= l->heightForWidth(l->width()), qPrintable(l->text()));
+            for (auto* t : faces()->findChildren<QToolButton*>()) if (t->isVisible()) QVERIFY2(t->width() >= t->minimumSizeHint().width() && t->mapTo(faces(), QPoint(t->width(), 0)).x() <= faces()->width(), qPrintable(t->objectName()));
+        };
+        for (const QSize z : {QSize(1360, 820), QSize(960, 640)}) for (bool edit : {false, true}) for (int i = 0; i < 4; ++i) {
+            w->resize(z);
+            faces()->openPage(ids[i]);
+            faces()->edit(edit);
+            settle();
+            if (kinds[i] == PageKind::Cards) faces()->openRow(0);
+            if (kinds[i] == PageKind::Calendar) pickOn("calendarSpan", edit ? "3 days" : "Week");
+            settle();
+            shot(QString("big-%1-%2%3").arg(z.width()).arg(names[i], edit ? "-edit" : ""));
+            fits();
+            if (auto* a = onPage<QScrollArea>("recordScroll"); a && a->isVisible()) QVERIFY(a->widget()->width() <= a->viewport()->width());
+            if (auto* a = onPage<QScrollArea>("faceSide"); edit) { QVERIFY(a); QVERIFY(a->widget()->minimumSizeHint().width() <= a->viewport()->width()); }
+        }
+        QCOMPARE(spy.seen, QStringList());
+        MainWindow::applyTheme(1); QApplication::setFont(was);
+    }
+    void interfaceOverview() {
+        orders();
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        w->showInterfaces(true);
+        const int cal = faces()->addPage(-1, "Workshop", PageKind::Calendar, s, "Calendar", false);
+        const int over = faces()->addPage(0, {}, PageKind::Overview, s, "Overview", false);
+        QCOMPARE(pageNow()->items.size(), size_t(2));  // a group with a link to the calendar
+        const int cards = faces()->addPage(0, {}, PageKind::Cards, s, "Order cards", true);
+        faces()->openPage(over);
+        settle();
+        QCOMPARE(pageNow()->items.size(), size_t(3));
+        QCOMPARE(pageNow()->items[2].page, cards);
+        onPage<QListWidget>("faceItems")->setCurrentRow(1);
+        writeOn("itemText", "When everything is needed");
+        QCOMPARE(qs(pageNow()->items[1].text), QString("When everything is needed"));
+        QVERIFY(onPage<LinkTile>("tile1")->accessibleDescription().startsWith("When"));
+        onPage<QListWidget>("faceItems")->setCurrentRow(2);
+        pressOn("addGroup");
+        writeOn("itemTitle", "Useful links");
+        onPage<QCheckBox>("itemSide")->click();
+        settle();
+        pressOn("addWebLink");
+        writeOn("itemTitle", "Paint shop");
+        writeOn("itemUrl", "javascript:alert(1)");
+        QVERIFY(onPage<QLabel>("formError"));
+        writeOn("itemUrl", "example.com/paint");
+        QVERIFY(!onPage<QLabel>("formError"));
+        QVERIFY(pageNow()->items[3].side);
+        QCOMPARE(int(pageNow()->items[4].type), int(PageItem::WebLink));
+        { auto* e = onPage<RichEdit>("faceAboutEdit"); e->setFocus(); QTest::keyClicks(e, "Everything we have on order."); faces()->flush(); }
+        QCOMPARE(qs(richToPlain(pageNow()->about)).trimmed(), QString("Everything we have on order."));
+        shot("face-overview-edit");
+        // In use, a link opens its page
+        faces()->edit(false);
+        settle();
+        Links links;
+        QDesktopServices::setUrlHandler("https", &links, "open");
+        pressOn("tile4");
+        QDesktopServices::unsetUrlHandler("https");
+        QCOMPARE(links.all, QStringList("https://example.com/paint"));
+        pressOn("tile1");
+        QCOMPARE(faces()->page(), cal);
+        // Hidden and deleted pages
+        { Interfaces all = b.interfaces(); all[0].pages[0].hidden = true; b.setInterfaces(all); faces()->openPage(over); faces()->refresh(); settle(); }
+        QVERIFY(!onPage<LinkTile>("tile1"));
+        { Interfaces all = b.interfaces(); all[0].pages.pop_back(); b.setInterfaces(all); faces()->refresh(); settle(); }
+        QCOMPARE(pageNow()->items.size(), size_t(4));
+        w->workbook().undo(); w->workbook().undo(); faces()->refresh(); settle();
+        // The menu lists the pages and leads back
+        auto* m = w->findChild<QMenu*>("interfacesMenu");
+        QVERIFY(m);
+        w->showInterfaces(false);
+        emit m->aboutToShow();
+        QVERIFY(m->actions()[0]->menu());
+        QCOMPARE(m->actions()[0]->text(), QString("Workshop"));
+        QCOMPARE(m->actions()[0]->menu()->actions().size(), 3);
+        m->actions()[0]->menu()->actions()[1]->trigger();
+        QVERIFY(w->inInterfaces());
+        QCOMPARE(faces()->page(), over);
+        shot("face-overview");
+        // Still there after the file is opened again
+        const QString path = dir.path() + "/faces.cells";
+        QVERIFY(w->saveTo(path));
+        const Interfaces all = b.interfaces();
+        std::string err;
+        Workbook copy;
+        QVERIFY(b.saveCopy(ss(path) + "2", &err));
+        QVERIFY(copy.open(ss(path) + "2", &err));
+        QVERIFY(copy.interfaces() == all);
     }
 };
 

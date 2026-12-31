@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "interface.h"
 #include "script.h"
 #include "sheet.h"
 
@@ -84,6 +85,8 @@ public:
     void setFreeze(int sheet, int rows, int cols);
     void setView(int sheet, View v);  // filters and groups
     void setForms(int sheet, std::vector<Form> forms);
+    const Interfaces& interfaces() const { return faces_; }
+    void setInterfaces(Interfaces all);
     void insertLines(int sheet, bool rows, int at, int count);
     void deleteLines(int sheet, bool rows, int at, int count);
     void sortRange(int sheet, const Range& g, int byCol, bool ascending);
@@ -99,7 +102,7 @@ public:
     bool canRedo() const { return !redo_.empty(); }
     // The cell whose formula fills this one, if another cell's does.
     std::optional<CellKey> filledBy(int sheet, int r, int c) const;
-    int undo();  // returns the sheet it changed, or 0
+    int undo();  // returns the sheet it changed, or 0 if it changed none
     int redo();
     uint64_t lastChange() const { return undo_.empty() ? 0 : undo_.back().id; }  // names the step undo() would take back
     void joinLast();  // makes one undo step of the last two
@@ -151,6 +154,7 @@ private:
         std::unordered_map<int, Snap> sheets;
         std::vector<int> orderBefore, orderAfter;
         std::vector<Script> scriptsBefore, scriptsAfter;
+        Interfaces facesBefore, facesAfter;
         int focus = 0;
         uint64_t id = 0;
     };
@@ -161,6 +165,7 @@ private:
     struct RangeHash { size_t operator()(const RangeKey& k) const; };
     struct RangeNode { RangeKey key; std::unordered_set<CellKey> users; };
 
+    void remapPages(int sheet, const std::function<int(int)>& fn);  // columns of the sheet got new numbers
     Sheet* touch(int id);  // the live sheet, remembered for undo
     void fitTypes();  // changed cells follow the type of their column
     void followNames();  // links follow a row whose name changed
@@ -188,6 +193,7 @@ private:
     std::vector<Style> styles_;
     std::unordered_map<std::string, int> styleIds_;
     std::vector<Script> scripts_, library_;
+    Interfaces faces_;
     bool allowed_ = true;
 
     mutable std::unordered_map<int, std::shared_ptr<const Names>> names_;  // worked out when needed
