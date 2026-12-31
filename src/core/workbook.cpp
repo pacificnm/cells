@@ -542,7 +542,7 @@ std::shared_ptr<const Workbook::Names> Workbook::names(int id) const {
     auto& have = names_[id];
     if (have) return have;
     auto n = std::make_shared<Names>();
-    if (const Sheet* s = sheet(id)) s->each({guessHeader(*this, id), s->primary, kMaxRows - 1, s->primary}, [&](int r, int, const Cell& x) {
+    if (const Sheet* s = sheet(id)) s->each({s->nameRows, s->primary, kMaxRows - 1, s->primary}, [&](int r, int, const Cell& x) {
         if (x.value.isBlank() || x.value.isError()) return;
         std::string t = nameAt(*s, r);
         if (!t.empty() && n->at.try_emplace(lower(t), r).second) n->list.emplace_back(std::move(t), r);
@@ -607,9 +607,8 @@ void Workbook::followNames() {
         if (!look) continue;
         Names old;
         std::unordered_set<std::string> here;
-        const int header = guessHeader(*this, id);
-        was.each({header, was.primary, kMaxRows - 1, was.primary}, [&](int r, int, const Cell& x) { if (std::string n = x.value.isError() ? "" : nameAt(was, r); !n.empty() && old.at.try_emplace(lower(n), r).second) old.list.emplace_back(n, r); });
-        now->each({header, now->primary, kMaxRows - 1, now->primary}, [&](int r, int, const Cell&) { here.insert(lower(nameAt(*now, r))); });
+        was.each({was.nameRows, was.primary, kMaxRows - 1, was.primary}, [&](int r, int, const Cell& x) { if (std::string n = x.value.isError() ? "" : nameAt(was, r); !n.empty() && old.at.try_emplace(lower(n), r).second) old.list.emplace_back(n, r); });
+        now->each({now->nameRows, now->primary, kMaxRows - 1, now->primary}, [&](int r, int, const Cell&) { here.insert(lower(nameAt(*now, r))); });
         // A row has a new name if the old one is gone and the new one wasn't there. Rows that only moved have neither.
         std::unordered_map<std::string, std::string> to;
         for (auto& [n, r] : old.list) {
@@ -624,7 +623,7 @@ void Workbook::followNames() {
             const Sheet& s = *sheets_.at(sid);
             const ColumnType t = s.colType.at(col);
             std::vector<std::pair<int, Value>> hit;
-            s.each({t.header, col, kMaxRows - 1, col}, [&, col = col, sid = sid](int r, int, const Cell& x) {
+            s.each({s.nameRows, col, kMaxRows - 1, col}, [&, col = col, sid = sid](int r, int, const Cell& x) {
                 if (x.formula || x.spilled || x.value.isBlank() || x.value.isError()) return;
                 std::vector<std::string> all;
                 bool any = false;
@@ -643,7 +642,7 @@ void Workbook::followNames() {
 }
 int Workbook::addRow(int id, const std::string& name) {
     const Sheet* s = sheet(id);
-    const int r = s ? std::max(s->used().r1 + 1, guessHeader(*this, id)) : -1;
+    const int r = s ? std::max(s->used().r1 + 1, s->nameRows) : -1;
     if (r < 0 || r >= kMaxRows) return -1;
     setInput(id, r, s->primary, name[0] == '=' || name[0] == '\'' ? "'" + name : name);
     return r;
@@ -656,16 +655,15 @@ void Workbook::setPrimary(int id, int col) {
     commit();
 }
 
-ColumnType Workbook::suggestType(int id, int col, Kind kind, int header) const {
+ColumnType Workbook::suggestType(int id, int col, Kind kind) const {
     ColumnType t;
     t.kind = kind;
-    t.header = header;
     if (kind == Kind::Phone) t.format = kPhoneFormats[0];
     if (const Sheet* s = sheet(id)) {
-        if (kind == Kind::Date) s->each({header, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) { if (t.format.empty() && x.value.isNumber() && isDateFormat(formatAt(*s, r, col))) t.format = formatAt(*s, r, col); });
+        if (kind == Kind::Date) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) { if (t.format.empty() && x.value.isNumber() && isDateFormat(formatAt(*s, r, col))) t.format = formatAt(*s, r, col); });
         if (t.numeric()) {  // from how the first number looks now
             bool found = false;
-            s->each({header, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) { if (!found && x.value.isNumber()) { found = true; t.format = formatAt(*s, r, col); } });
+            s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) { if (!found && x.value.isNumber()) { found = true; t.format = formatAt(*s, r, col); } });
             if (kind != Kind::Currency && t.format.find('%') == t.format.npos && kind == Kind::Percent) t.format.clear();
             if (kind == Kind::Currency && t.format.find_first_of("\"$[\xC2\xE2") == t.format.npos) t.format.clear();
             if (kind == Kind::Decimal && t.format.find('.') == t.format.npos) t.format = t.format.find("#,") == t.format.npos ? "" : "#,##0.00";
@@ -675,7 +673,7 @@ ColumnType Workbook::suggestType(int id, int col, Kind kind, int header) const {
             for (int o : order_) if (o != id && (t.target == id || (sheet(t.target)->used().r1 < 0 && sheet(o)->used().r1 >= 0))) t.target = o;
         }
         std::unordered_set<std::string> seen;
-        if (t.picks()) s->each({header, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
+        if (t.picks()) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
             if (x.value.isBlank() || x.value.isError() || t.options.size() >= 200) return;
             const std::string shown = display(id, r, col);
             if (seen.insert(shown).second) for (auto& p : t.parts(shown)) if (p.size() <= 200 && t.option(p) < 0) t.add(p);
@@ -687,7 +685,7 @@ ColumnType Workbook::suggestType(int id, int col, Kind kind, int header) const {
 int Workbook::misfits(int id, int col, const ColumnType& t) const {
     int n = 0;
     std::unordered_map<std::string, bool> known;
-    if (const Sheet* s = sheet(id)) s->each({t.header, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
+    if (const Sheet* s = sheet(id)) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
         if (x.value.isBlank()) return;
         const std::string shown = display(id, r, col);
         if (t.kind == Kind::Link) {
@@ -716,7 +714,7 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
     for (auto& [a, b] : renamed) names[lower(trim(a))] = trim(b);
     std::vector<std::pair<int, Value>> hit;
     std::unordered_map<std::string, Value> known;
-    if (t.kind != Kind::Any) s->each({t.header, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
+    if (t.kind != Kind::Any) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
         if (x.formula || x.spilled || x.value.isBlank()) return;
         std::string shown = display(id, r, col);
         if (!t.picks()) { if (Value v = t.kind == Kind::Link ? linkValue(t, x.value, shown) : t.convert(x.value, shown); !(v == x.value) || (x.rich && t.kind != Kind::LongText)) hit.emplace_back(r, v); return; }
@@ -751,7 +749,6 @@ void Workbook::setView(int id, View v) {
     for (auto& s : v.sets) fix(s.conditions);
     std::erase_if(v.groupBy, [](auto& g) { return g.col < 0 || g.col >= kMaxCols; });
     if (v.groupBy.size() > kMaxGroupBy) v.groupBy.resize(kMaxGroupBy);
-    v.header = std::clamp(v.header, 0, 100);
     std::erase_if(v.colors, [](auto& c) { return c.col < 0 || c.col >= kMaxCols; });
     if (v.empty()) { View none; none.colors = std::move(v.colors); v = std::move(none); }
     begin();
@@ -776,6 +773,78 @@ void Workbook::insertLines(int id, bool rows, int at, int count) {
         for (auto& [r, c, n] : hit) s->edit(r, c).formula = n;
     }
     commit();
+}
+void Workbook::setNameRows(int id, int rows) {
+    begin();
+    if (Sheet* s = touch(id)) s->nameRows = std::clamp(rows, 0, 100);
+    commit();
+}
+bool Workbook::rowToTitles(int id, int row, std::string* why, int* kept) {
+    auto no = [&](const std::string& m) { if (why) *why = m; return false; };
+    const Sheet* s = sheet(id);
+    const bool open = depth_ == 1 && step_.sheets.empty() && order_ == step_.orderBefore && scripts_ == step_.scriptsBefore;
+    if (!s || row < 0 || row >= kMaxRows || (depth_ && !open)) return no("That row can't become titles now.");
+    // Checking the answers takes whole steps, so an open one that is still empty waits
+    if (open) depth_ = 0;
+    struct Again { Workbook* w; ~Again() { if (w) w->begin(); } } again{open ? this : nullptr};
+    const std::string name = "Row " + std::to_string(row + 1);
+    std::map<int, std::string> titles;
+    int other = 0, from = row;
+    std::string bad;
+    s->each({row, 0, row, kMaxCols - 1}, [&](int r, int c, const Cell& x) {
+        if (x.value.isBlank() && !x.formula) return;
+        const std::string t = trim(display(id, r, c));
+        if (bad.empty() && (x.formula || x.spilled)) bad = cellName(r, c) + " holds a formula, and a title can't. Type the name itself there first.";
+        else if (bad.empty() && toU32(t).size() > 200) bad = "The text in " + cellName(r, c) + " is too long for a title.";
+        if (t.empty()) return;
+        if (const auto had = s->colTitle.find(c); had == s->colTitle.end()) titles[c] = t; else other += lower(had->second) != lower(t);
+    });
+    if (!bad.empty()) return no(bad);
+    if (titles.empty() && !other && row >= s->nameRows) return no(name + " is empty.");
+    // Empty rows above the names go too
+    bool above = false;
+    s->each({0, 0, row - 1, kMaxCols - 1}, [&](int, int, const Cell& x) { above = above || !x.value.isBlank() || x.formula; });
+    if (!above) from = 0;
+    const int count = row - from + 1;
+
+    // Formulas have to give the same answers without the row. Those that change by themselves can't tell
+    struct Was { int sheet, row, col; Value value; };
+    auto place = [&](int sid, int r, int c) { return (sid == id ? "" : quoteSheet(sheetName(sid)) + "!") + cellName(r, c); };
+    std::vector<Was> all;
+    for (int sid : order_) sheet(sid)->each({0, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int c, const Cell& x) {
+        if (!x.formula || !bad.empty()) return;
+        bool steady = true;
+        visit(x.formula, [&](const Expr& e) {
+            steady = steady && !(e.kind == K::Call && isUnsteady(e.text));
+            if ((e.kind != K::Ref && e.kind != K::Range) || e.wholeCols || (e.sheet ? e.sheet : sid) != id) return;
+            const Range g = e.range();
+            if (g.r0 >= from && g.r1 <= row) bad = place(sid, r, c);
+        });
+        if (steady) all.push_back({sid, r, c, x.value});
+    });
+    if (!bad.empty()) return no(name + " has to stay, because the formula in " + bad + " uses it.");
+    if (!volatile_.empty()) {
+        recalcVolatile();
+        std::erase_if(all, [&](const Was& w) { return !(valueAt(w.sheet, w.row, w.col) == w.value); });
+    }
+
+    auto redo = redo_;
+    begin();
+    deleteLines(id, true, from, count);
+    Sheet* e = touch(id);
+    for (auto& [c, t] : titles) setColumnTitle(id, c, t);
+    e->nameRows = 0;
+    if (e->freezeRows > from) e->freezeRows = std::max(from, e->freezeRows - count);  // titles always stay in view
+    commit();
+    for (auto& w : all) {
+        const int r = w.sheet == id && w.row > row ? w.row - count : w.row;
+        if (valueAt(w.sheet, r, w.col) == w.value) continue;
+        undo();
+        redo_ = std::move(redo);
+        return no(name + " has to stay, because the formula in " + place(w.sheet, w.row, w.col) + " would give another answer without it.");
+    }
+    if (kept) *kept = other;
+    return true;
 }
 void Workbook::deleteLines(int id, bool rows, int at, int count) { insertLines(id, rows, at, -count); }
 

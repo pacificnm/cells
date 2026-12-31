@@ -19,6 +19,7 @@ struct ImportReport {
     std::vector<std::pair<std::string, int>> missing;  // functions Cells doesn't have, and how many formulas used each
     std::vector<std::string> left;  // what Cells has no place for, such as "2 charts"
     std::vector<std::string> notes; // whole sentences
+    std::vector<std::string> titled; // sheets whose row of names became the column titles
 
     bool clean() const { return !fixedCount && !differsCount && left.empty() && notes.empty(); }
     std::string text(const Workbook& wb) const;  // everything above, to read or copy
@@ -26,6 +27,7 @@ struct ImportReport {
 
 bool isExcelFile(const std::string& path);  // by its name, including kinds that can't be imported
 // `wb` has to be new, with no file yet. On failure it is left unusable and *error says why.
-bool importExcel(const std::string& path, Workbook& wb, ImportReport& report, std::string* error);
+// With `titles`, a row of names at the top of a sheet becomes its column titles.
+bool importExcel(const std::string& path, Workbook& wb, ImportReport& report, std::string* error, bool titles = true);
 
 }  // namespace cells

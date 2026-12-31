@@ -71,6 +71,11 @@ public:
     void setSize(int sheet, bool rows, int from, int to, int px);  // px < 0 resets
     void setLineStyle(int sheet, bool rows, int from, int to, int style);  // for cells with no style of their own
     void setColumnTitle(int sheet, int col, const std::string& title);  // empty takes it away
+    // Makes a row the titles of its columns and takes it out of the sheet, with any empty rows above it. Columns that have
+    // a title keep it; `kept` counts those where it says something else. Changes nothing and says why if a formula needs
+    // the row. A step of its own: nothing else may have changed since begin().
+    bool rowToTitles(int sheet, int row, std::string* why = nullptr, int* kept = nullptr);
+    void setNameRows(int sheet, int rows);  // see Sheet::nameRows
     // Turns what the column holds into this type where it can, and leaves the rest. Returns how many
     // cells don't fit. `renamed` has new names for options, by their old ones.
     int setColumnType(int sheet, int col, ColumnType t, const std::map<std::string, std::string>& renamed = {});
@@ -103,7 +108,7 @@ public:
     std::string display(int sheet, int r, int c, bool* red = nullptr) const;
     const ColumnType* typeAt(int sheet, int r, int c) const { const Sheet* s = this->sheet(sheet); return s ? s->typeAt(r, c) : nullptr; }
     // A type to start from, with options for what the column holds now.
-    ColumnType suggestType(int sheet, int col, Kind kind, int header) const;
+    ColumnType suggestType(int sheet, int col, Kind kind) const;
     int misfits(int sheet, int col, const ColumnType& t) const;  // cells that wouldn't fit
     // The rows of a sheet by the text in its primary column. The first of several with one name counts.
     struct Names { std::vector<std::pair<std::string, int>> list; std::unordered_map<std::string, int> at; };  // at: small letters -> row

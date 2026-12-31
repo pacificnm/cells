@@ -7,6 +7,7 @@
 #include <set>
 #include <unordered_set>
 
+#include "arrange.h"
 #include "eval.h"
 #include "format.h"
 #include "xml.h"
@@ -118,6 +119,7 @@ struct Importer {
     struct Block { int sheet; Range area; std::map<std::pair<int, int>, Value> values; };
     std::vector<Block> blocks;                     // formulas that fill several cells, with what Excel showed
     std::vector<std::pair<CellKey, Value>> shown;  // formulas, with the value Excel had
+    std::map<int, int> marked;                     // by sheet: the row that a table or filter buttons say holds names
     int merged = 0, links = 0, condSheets = 0, checks = 0, filters = 0, locked = 0, sparks = 0;
 
     Importer(Workbook& w, ImportReport& r) : wb(w), rep(r) {}
@@ -372,7 +374,7 @@ struct Importer {
                 t.totals = x.whole("totalsRowCount", 0);
             } else if (x.name == "tableColumn") t.cols.push_back(lower(unescape(x.str("name"))));
         }
-        if (!name.empty() && t.head >= 0 && t.totals >= 0) tables[name] = t;
+        if (!name.empty() && t.head >= 0 && t.totals >= 0) { tables[name] = t; if (t.head == 1) marked.try_emplace(sheet, t.all.r0); }
     }
 
     // ---- formulas ----
@@ -651,7 +653,7 @@ struct Importer {
             else if (n == "hyperlink") ++links;
             else if (n == "conditionalFormatting") cond = true;
             else if (n == "dataValidation") valid = true;
-            else if (n == "autoFilter") ++filters;
+            else if (n == "autoFilter") { ++filters; if (auto g = range(x.str("ref"))) marked[id] = g->r0; }
             else if (n == "sheetProtection") locked += x.flag("sheet");
             else if (n == "sparklineGroup") ++sparks;
         }
@@ -892,7 +894,22 @@ struct Importer {
         if (macros) rep.left.push_back("Macros");
     }
 
-    bool run(const std::string& path) {
+    // Names at the top of a sheet go in the column headers. Where it could as well be data, the person decides later.
+    void nameColumns() {
+        for (int id : wb.order()) {
+            const auto m = marked.find(id);
+            const int top = wb.sheet(id)->used().r0;
+            const NamesGuess g = guessNames(wb, id, m != marked.end() && m->second == top);
+            if (!g.rows) continue;
+            if (!g.sure) { wb.setNameRows(id, g.rows); continue; }
+            std::string why;
+            if (!wb.rowToTitles(id, top, &why)) { rep.notes.push_back(wb.sheetName(id) + ": the names in row " + std::to_string(top + 1) + " didn't become column titles. " + why); continue; }
+            rep.titled.push_back(wb.sheetName(id));
+            for (auto* l : {&rep.fixed, &rep.differs}) for (auto& i : *l) if (i.sheet == id) i.row -= g.rows;
+        }
+    }
+
+    bool run(const std::string& path, bool titles) {
         if (!zip.open(path, &error)) {
             const std::string& d = zip.raw();
             if (d.compare(0, 4, "\xD0\xCF\x11\xE0") == 0) {
@@ -912,6 +929,7 @@ struct Importer {
         checkBlocks();
         check();
         leftovers();
+        if (titles) nameColumns();
         rep.saved = trusted;
         for (auto& [f, n] : missing) rep.missing.emplace_back(f, n);
         std::stable_sort(rep.missing.begin(), rep.missing.end(), [](auto& a, auto& b) { return a.second > b.second; });
@@ -929,10 +947,10 @@ bool isExcelFile(const std::string& path) {
     return false;
 }
 
-bool importExcel(const std::string& path, Workbook& wb, ImportReport& rep, std::string* error) {
+bool importExcel(const std::string& path, Workbook& wb, ImportReport& rep, std::string* error, bool titles) {
     rep = {};
     Importer im(wb, rep);
-    if (im.run(path)) return true;
+    if (im.run(path, titles)) return true;
     if (error) *error = im.error;
     return false;
 }
@@ -956,6 +974,11 @@ std::string ImportReport::text(const Workbook& wb) const {
     }
     if (differsCount) { o += "Formulas with a different answer than in Excel:\n"; list(differs, differsCount); o += "\n"; }
     if (!left.empty()) { o += "Not brought over:\n"; for (auto& l : left) o += "  " + l + "\n"; o += "\n"; }
+    if (!titled.empty()) {
+        o += "The row of names at the top became the column titles, and the rows below moved up, in: ";
+        for (size_t i = 0; i < titled.size(); ++i) o += (i ? ", " : "") + titled[i];
+        o += ".\n";
+    }
     for (auto& n : notes) o += n + "\n";
     while (!o.empty() && o.back() == '\n') o.pop_back();
     return o;

@@ -309,7 +309,7 @@ void GridView::drawGroups(QPainter& p, int from, int W, int H) {
         };
         auto [name, fresh] = names.try_emplace(g->col);
         if (fresh) {
-            const std::string t = cells::columnTitle(*wb_, sheet_, g->col, arr_.header);
+            const std::string t = cells::columnTitle(*wb_, sheet_, g->col);
             name->second = t.empty() ? tr("Column %1").arg(qs(cells::colName(g->col))) : qs(t);
         }
         const QColor quiet = blend(th.ink, blend(QColor(QRgb(g->color)), th.bg, strength), 0.76);  // readable on any color
@@ -660,13 +660,13 @@ bool GridView::drawTyped(QPainter& p, const Cell& x, const cells::ColumnType& t,
 QRect GridView::typeIcon(int c) const {
     if (!sh() || !sh()->colType.count(c) || cols_.size(c) < 46 * zoom_) return {};
     const int z = int(14 * std::max(0.8, zoom_));
-    return {xOf(c) + int(6 * zoom_), sh()->colTitle.empty() ? headH() / 2 - z / 2 : int(headH() * 0.25) - z / 2, z, z};
+    return {xOf(c) + int(6 * zoom_), headH() / 2 - z / 2, z, z};
 }
 
 QRect GridView::primaryIcon(int c) const {  // only in sheets used as tables
     if (!sh() || c != sh()->primary || cols_.size(c) < 62 * zoom_ || (!c && sh()->colType.empty() && !wb_->linkedTo(sheet_))) return {};
     const int z = int(13 * std::max(0.8, zoom_));
-    return {xOf(c) + cols_.size(c) - z - int(6 * zoom_), sh()->colTitle.empty() ? headH() / 2 - z / 2 : int(headH() * 0.25) - z / 2, z, z};
+    return {xOf(c) + cols_.size(c) - z - int(6 * zoom_), headH() / 2 - z / 2, z, z};
 }
 
 void GridView::drawBorders(QPainter& p, int r0, int c0, int r1, int c1, bool fr, bool fc) {
@@ -832,8 +832,6 @@ void GridView::paintEvent(QPaintEvent*) {
     f.setPixelSize(std::max(8, int(12 * zoom_)));
     QFont fb = f;
     fb.setBold(true);
-    QFont small = f;
-    small.setPixelSize(std::max(7, int(10 * zoom_)));
     auto head = [&](const QRect& q, const QString& t, bool on, bool all) {
         p.fillRect(q, all ? th.acc : on ? th.tint : th.chrome);
         p.setPen(all ? th.accInk : on ? th.acc : th.mute);
@@ -873,12 +871,14 @@ void GridView::paintEvent(QPaintEvent*) {
                 };
                 if (t == s->colTitle.end()) { head(q, qs(cells::colName(k)), on, wholeC && on); mark(q, k); sign(); continue; }
                 head(q, {}, on, wholeC && on);
-                p.setPen(wholeC && on ? th.accInk : on ? th.acc : th.mute);
-                p.setFont(small);
-                p.drawText(QRect(q.left(), int(hh * 0.08), q.width(), int(hh * 0.34)), Qt::AlignCenter, qs(cells::colName(k)));
-                if (!(wholeC && on)) p.setPen(on ? th.acc : th.ink);
+                p.setPen(wholeC && on ? th.accInk : on ? th.acc : th.ink);
                 p.setFont(fb);
-                const QRect in = QRect(q.left(), int(hh * 0.42), q.width(), int(hh * 0.5)).adjusted(5, 0, -5, 0);
+                const QRect a = typeIcon(k), z = primaryIcon(k);
+                QRect in = q.adjusted(5, 0, -5, 0);
+                if (!a.isEmpty()) in.setLeft(a.right() + 4);
+                if (!z.isEmpty()) in.setRight(z.left() - 4);
+                // In the middle of the column if it fits there, or else in the middle of what the icons leave
+                if (const int side = std::max(in.left() - q.left(), q.right() - in.right()), w = p.fontMetrics().horizontalAdvance(qs(t->second)); w <= q.width() - 2 * side) in = q.adjusted(side, 0, -side, 0);
                 p.drawText(in, Qt::AlignCenter, p.fontMetrics().elidedText(qs(t->second), Qt::ElideRight, in.width()));
                 mark(q, k);
                 sign();
@@ -1411,7 +1411,7 @@ void GridView::autoFit(bool rows, int from, int to, bool growOnly) {
         QFont f = font();
         f.setPixelSize(12);
         f.setBold(true);
-        for (auto t = s->colTitle.lower_bound(from); t != s->colTitle.end() && t->first <= to; ++t) { int& n = need[t->first]; n = std::max(n, QFontMetrics(f).horizontalAdvance(qs(t->second)) + 18); }
+        for (auto t = s->colTitle.lower_bound(from); t != s->colTitle.end() && t->first <= to; ++t) { int& n = need[t->first]; n = std::max(n, QFontMetrics(f).horizontalAdvance(qs(t->second)) + 18 + (s->colType.count(t->first) ? 20 : 0) + (primaryIcon(t->first).isEmpty() ? 0 : 20)); }
     }
     zoom_ = z;
     wb_->begin();

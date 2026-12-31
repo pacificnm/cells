@@ -41,7 +41,6 @@ struct GroupColor {  // chosen by the person; other groups get theirs on their o
 };
 
 struct View {
-    int header = 0;   // rows on top that always show, such as a row of names
     bool all = true;  // every condition has to match, or any of them
     std::vector<Condition> conditions;
     std::vector<ConditionSet> sets;

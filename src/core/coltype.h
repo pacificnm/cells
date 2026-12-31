@@ -37,7 +37,6 @@ constexpr int kLinkColor = 0x5B7C99;  // tags for rows of another sheet
 constexpr const char* kPhoneFormats[] = {"(###) ###-####", "###-###-####", "###.###.####", ""};  // the last leaves numbers as typed
 struct ColumnType {
     Kind kind = Kind::Any;
-    int header = 0;               // rows on top that hold names, not data
     std::string format;           // for dates, phone numbers and numbers
     std::vector<Option> options;  // in the order they sort
     int target = 0;               // for links: the sheet whose primary column has the names

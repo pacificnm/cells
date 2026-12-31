@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.10.
+kept in one SQLite file. Version 0.11.
 
 ## What works
 
@@ -12,7 +12,8 @@ kept in one SQLite file. Version 0.10.
 - Column types: single and multiple select with colors, long text with formatting, dates with a calendar,
   checkboxes, phone numbers, email addresses, web addresses, currency, percentages, whole and decimal
   numbers, and links to the rows of another sheet
-- Column titles of your own next to the letters (double-click a column header)
+- Column titles of your own in place of the letters (double-click a column header). Row 1 is a row like any other, and
+  any row of names can become the titles (right-click its number)
 - An assistant that answers questions about the workbook and makes changes, with Claude, OpenAI, Gemini,
   Mistral, OpenRouter, Ollama, LM Studio or anything else that speaks OpenAI's chat format
 - Filters built from conditions, and rows grouped by up to three columns
@@ -22,7 +23,7 @@ kept in one SQLite file. Version 0.10.
 - Rows inserted above or below the ones you select
 - Undo and redo for everything, across the whole workbook
 - Every change is saved as you make it
-- Importing Excel workbooks (.xlsx, .xlsm, .xltx, .xltm)
+- Importing Excel workbooks (.xlsx, .xlsm, .xltx, .xltm), with the names in the first row as column titles
 - Light and dark looks
 
 Not here yet: linked records, attachments and other Airtable features, charts, merged cells, conditional formatting,
@@ -30,7 +31,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.10.1_amd64.deb
+    sudo apt install ./cells_0.11.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and

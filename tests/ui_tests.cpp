@@ -79,6 +79,9 @@ class UiTests : public QObject {
             "Wax floor\tDone\tCy\t2\t12/30/2026\nFix door\tOpen\tAnn\t4\t1/8/2027\nCall plumber\tWaiting\tCy\t0.5\t1/4/2027\nOil hinges\tOpen\tBo\t1\t1/6/2027");
         w->goTo("A1");
         w->paste(false);
+        // As in a file from before 0.11, where the names in row 1 stay on top
+        w->workbook().setNameRows(sheet(), 1);
+        g()->refresh();
     }
     void pick(const QString& text) {  // from the menu of the selected cell
         bool found = false;
@@ -129,7 +132,7 @@ class UiTests : public QObject {
     CellPopup* box() { for (auto* b : w->findChildren<CellPopup*>()) if (b->isVisible()) return b; return nullptr; }
     template <class T> T* boxed(const char* name) { auto* b = box(); return b ? b->findChild<T*>(name) : nullptr; }
     bool boxOpen() { return box(); }
-    ColumnType typed(Kind k, int c) { return w->workbook().suggestType(sheet(), c, k, 1); }
+    ColumnType typed(Kind k, int c) { return w->workbook().suggestType(sheet(), c, k); }
     void applyLook(int mode) { MainWindow::applyTheme(mode); }
 
 private slots:
@@ -338,13 +341,77 @@ private slots:
         for (int c : {1, 2}) { QVERIFY(open(c)); QTest::keyClick(g()->titleEditor(), Qt::Key_Delete); QTest::keyClick(g()->titleEditor(), Qt::Key_Return); }
         QCOMPARE(g()->cellRect(0, 0).top(), top);  // no titles, small headers
     }
+    void namesBecomeTitles() {
+        Workbook& wb = w->workbook();
+        QApplication::clipboard()->setText("Payee\tOwner\tAmount\tActive\nGitHub\tAlex\t7.28\tyes\nRent\tSam\t900\tyes\nWater\tAlex\t41.5\tno\nPhone\tSam\t30\tyes");
+        w->goTo("A1"); w->paste(false);
+        put("F1", "=SUM(C:C)");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        put("F2", "=SUM(C:C)");
+        auto* bar = w->findChild<QFrame*>("namesNotice");
+        QVERIFY(!bar->isVisible());  // a first row is a row like any other
+        // From the menu of the row
+        auto rowMenu = [&](int r) {
+            bool found = false;
+            QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(10, g()->cellRect(r, 0).center().y()));
+            QTimer::singleShot(100, this, [&] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; for (auto* a : m->actions()) if (a->objectName() == "rowToTitles") { found = true; a->trigger(); break; } m->close(); });
+            emit g()->menuRequested(vp()->mapToGlobal(QPoint(10, g()->cellRect(r, 0).center().y())), 1);
+            return found;
+        };
+        QVERIFY(rowMenu(0));
+        QCOMPARE(wb.sheet(sheet())->colTitle.at(0), std::string("Payee")); QCOMPARE(shown(0, 0), "GitHub"); QCOMPARE(input(0, 5), "=SUM(C:C)"); QCOMPARE(shown(0, 5), "978.78");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shown(0, 0), "Payee"); QVERIFY(wb.sheet(sheet())->colTitle.empty());
+        // A sheet from an older version asks, once
+        wb.setNameRows(sheet(), 1); wb.setColumnType(sheet(), 1, typed(Kind::Select, 1)); wb.setColumnType(sheet(), 2, [] { ColumnType t; t.kind = Kind::Currency; t.setLook({"$", 2}); return t; }()); wb.setColumnType(sheet(), 3, typed(Kind::Checkbox, 3));
+        for (int c = 0; c < 4; ++c) wb.setColumnTitle(sheet(), c, wb.display(sheet(), 0, c));
+        View v; v.groupBy = {{1, false}}; wb.setView(sheet(), v);
+        w->goTo("A2"); w->clearRules(true, false); g()->refresh();
+        QVERIFY(bar->isVisible()); QCOMPARE(lines(), "1 [Alex 2] 2 4 [Sam 2] 3 5");
+        shot("names-ask");
+        w->activateWindow();
+        QTest::mouseClick(w->findChild<QPushButton*>("keepNames"), Qt::LeftButton);
+        QVERIFY(!bar->isVisible()); QVERIFY(lines().contains("[Owner 1] 1"));
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(bar->isVisible());
+        QTest::mouseClick(w->findChild<QPushButton*>("useNames"), Qt::LeftButton);
+        QVERIFY(!bar->isVisible()); QCOMPARE(lines(), "[Alex 2] 1 3 [Sam 2] 2 4"); QCOMPARE(shown(0, 0), "GitHub"); QCOMPARE(topButton("groupButton")->text(), "Grouped by Owner");
+        const int narrow[] = {90, 74, 78, 70};
+        for (int c = 0; c < 4; ++c) wb.setSize(sheet(), false, c, c, narrow[c]);
+        g()->refresh();
+        shot("names-titles");
+        // A formula that needs the row keeps it there
+        w->clearRules(false, true);
+        put("G1", "=A2");
+        bool said = false;
+        QTimer::singleShot(400, this, [&] { if (auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) { said = m->text().contains("holds a formula"); m->accept(); } });
+        rowMenu(0);
+        QVERIFY(said); said = false; QCOMPARE(shown(0, 0), "GitHub");
+        w->activateWindow(); QTest::qWait(50); g()->setFocus();
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(input(0, 6), "");
+        put("G3", "=A2");
+        QTimer::singleShot(400, this, [&] { if (auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) { said = m->text().contains("formula in G3"); m->accept(); } });
+        rowMenu(1);
+        QVERIFY(said); QCOMPARE(shown(0, 0), "GitHub");
+    }
+    void importNames() {
+        auto* i = MainWindow::openWorkbook(QStringLiteral(CELLS_TEST_DATA "/names.xlsx"));
+        QCOMPARE(i, w.data());
+        if (auto* d = w->findChild<QDialog*>("importReport")) d->accept();
+        QCOMPARE(shown(0, 0), "GitHub"); QCOMPARE(w->workbook().sheet(sheet())->colTitle.at(2), std::string("Next Due"));
+        QVERIFY(!w->findChild<QFrame*>("namesNotice")->isVisible());
+        shot("import-names");
+        w->goTo("Words!A1"); QVERIFY(w->findChild<QFrame*>("namesNotice")->isVisible());
+        w->goTo("Bills!A1"); QVERIFY(!w->findChild<QFrame*>("namesNotice")->isVisible());
+    }
     void filterRows() {
         tasks();
         w->goTo("B3");
         QTest::mouseClick(topButton("filterButton"), Qt::LeftButton);
         QVERIFY(w->viewPanel()->isVisible());
         press("addCondition");
-        QCOMPARE(part<QComboBox>("column-1.0")->currentText(), "Status  (B)");  // the column of the selected cell
+        QCOMPARE(part<QComboBox>("column-1.0")->currentText(), "Status");  // the column of the selected cell
         QCOMPARE(lines(), "all");  // nothing to look for yet
         choose("op-1.0", "is");
         write("value-1.0", "open");
@@ -381,14 +448,13 @@ private slots:
             auto* b = part<QComboBox>("column-1.0");
             b->showPopup(); QTest::qWait(30);
             QTest::mouseClick(b->view()->viewport(), Qt::LeftButton, {}, b->view()->visualRect(b->model()->index(2, 0)).center());
-            QCOMPARE(b->currentText(), "Owner  (C)"); QVERIFY(w->viewPanel()->isVisible());
+            QCOMPARE(b->currentText(), "Owner"); QVERIFY(w->viewPanel()->isVisible());
             auto* values = part<QPushButton>("value-1.0");
             QTimer::singleShot(50, [values] { auto* l = values->findChild<QListWidget*>("choices"); const QRect q = l->visualItemRect(l->item(1)); QTest::mouseClick(l->viewport(), Qt::LeftButton, {}, QPoint(q.left() + 16, q.center().y())); QTimer::singleShot(30, [values] { values->menu()->close(); }); });
             QTest::mouseClick(values, Qt::LeftButton);
             QCOMPARE(lines(), "1 3 4 9"); QVERIFY(w->viewPanel()->isVisible());
             QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier); QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier);
-            QCOMPARE(lines(), "1 3 5 6 8"); QCOMPARE(part<QComboBox>("column-1.0")->currentText(), "Status  (B)");
-            choose("headerRows", "2"); QCOMPARE(lines(), "1 2 3 5 6 8"); choose("headerRows", "1"); QCOMPARE(lines(), "1 3 5 6 8");
+            QCOMPARE(lines(), "1 3 5 6 8"); QCOMPARE(part<QComboBox>("column-1.0")->currentText(), "Status");
         }
         QTest::keyClick(w->viewPanel(), Qt::Key_Escape);
         QVERIFY(!w->viewPanel()->isVisible() && g()->hasFocus());
@@ -454,7 +520,7 @@ private slots:
         QTemporaryDir d; const QString file = d.filePath("tasks.cells");
         QVERIFY(w->saveTo(file)); QVERIFY(w->workbook().flush());
         { Workbook b; std::string e; const QString copy = d.filePath("copy.cells"); QVERIFY(w->workbook().saveCopy(ss(copy), &e)); QPointer<MainWindow> o = MainWindow::openWorkbook(copy); QVERIFY(o); QVERIFY(o->grid()->arranged()); QCOMPARE(o->grid()->arrangement().matching, 4); QCOMPARE(o->findChild<QToolButton*>("filterButton")->text(), "Filtered by Status"); o->close(); }
-        w->activateWindow(); g()->setFocus();
+        w->activateWindow(); QTest::qWait(50); g()->setFocus();
         w->workbook().addSheet("Two"); w->goTo("Two"); QCOMPARE(lines(), "all"); w->goTo("Sheet1!A1"); QCOMPARE(lines(), "1 3 6 8 10");
     }
     void groupRows() {
@@ -567,7 +633,7 @@ private slots:
         for (int i = 0; i < 700; ++i) {
             switch (rnd(12)) {
                 case 0: {
-                    View v; v.header = rnd(3); v.all = rnd(2);
+                    View v; w->workbook().setNameRows(sheet(), rnd(3)); v.all = rnd(2);
                     for (int k = rnd(3); k > 0; --k) v.conditions.push_back({rnd(6), ops[rnd(7)], values[rnd(7)]});
                     if (rnd(4) == 0) v.sets.push_back({rnd(2) == 0, {{rnd(6), ops[rnd(7)], values[rnd(7)]}}});
                     for (int k = rnd(4); k > 0; --k) v.groupBy.push_back({rnd(6), rnd(2) == 0});
@@ -605,7 +671,7 @@ private slots:
         b.commit();
         QElapsedTimer t;
         t.start();
-        b.setView(sheet(), {0, true, {{2, Match::Greater, "100"}}, {}, {{1, false}}});
+        b.setView(sheet(), {true, {{2, Match::Greater, "100"}}, {}, {{1, false}}});
         g()->refresh();
         qInfo() << "ms to filter and group 50,000 rows:" << t.elapsed();
         QCOMPARE(g()->arrangement().groups.size(), size_t(500));
@@ -881,10 +947,21 @@ private slots:
         st->grab().save(qEnvironmentVariable("CELLS_SHOTS") + "/border-styles.png");
         st->close(); m->close();
     }
-    void sortKeepsHeader() {
+    void sortWithNames() {
         QApplication::clipboard()->setText("Name\tQty\nPear\t3\nApple\t1\nFig\t2");
         w->goTo("A1");
         w->paste(false);
+        w->goTo("B2");
+        w->sort(true);  // the first row moves like the others: numbers come before words
+        QCOMPARE(shown(0, 0) + shown(3, 0), "AppleName");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(w->workbook().rowToTitles(sheet(), 0)); g()->refresh();
+        w->goTo("B1");
+        w->sort(true);
+        QCOMPARE(shown(0, 0) + shown(2, 0), "ApplePear");
+        QCOMPARE(w->workbook().sheet(sheet())->colTitle.at(0), std::string("Name"));
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        w->workbook().setNameRows(sheet(), 1);  // names from an older version stay on top
         w->goTo("B2");
         w->sort(true);
         QCOMPARE(shown(0, 0), "Name");
@@ -1375,6 +1452,7 @@ private slots:
             "Pine Yoga\tIn progress\tWeb, Design\t1/20/2027\t\t5550147712\tpine@yoga.example\tpineyoga.example\t\nHarbor Bikes\tNew\t\t2/2/2027\t\t5550149054\tride@harbor.example\tharborbikes.example\t");
         w->goTo("A1");
         w->paste(false);
+        w->workbook().setNameRows(sheet(), 1);
         // The window for the type, from the column's menu
         w->editColumn(1);
         auto* d = w->findChild<QDialog*>("columnDialog");
@@ -1383,7 +1461,6 @@ private slots:
         QCOMPARE(kind->count(), kKindCount);
         kind->setCurrentIndex(int(Kind::Select));
         QCOMPARE(d->findChild<QLineEdit*>("option0")->text(), QString("In progress"));
-        QCOMPARE(d->findChild<QComboBox*>("typeHeader")->currentText(), QString("1"));
         QVERIFY(d->findChild<QLineEdit*>("option3") && !d->findChild<QLineEdit*>("option4"));
         QTest::mouseClick(d->findChild<QAbstractButton*>("optionUp3"), Qt::LeftButton);
         QTest::qWait(20);
@@ -1614,10 +1691,10 @@ private slots:
         wb.renameSheet(jobs, "Projects", nullptr);
         QApplication::clipboard()->setText("Project\tClient\tBudget\tMargin\tHours\tRating\nMenu redesign\tRiver Cafe\t4800\t0.32\t64\t4.75\nNew website\tOak Dental\t12500\t0.41\t180\t4.5\n"
             "Poster refund\tBluebird Books\t-350\t-0.08\t3\t3.25\nClass cards\tPine Yoga\t950\t0.27\t12\t5\nShop signs\tRiver Cafe, Harbor Bikes\t2300\t0.18\t38\t4");
-        w->goTo("A1"); w->paste(false);
+        w->goTo("A1"); w->paste(false); wb.setNameRows(jobs, 1);
         const int clients = wb.addSheet("Clients");
         QApplication::clipboard()->setText("No\tClient\tCity\n101\tRiver Cafe\tAustin\n102\tOak Dental\tBoston\n103\tBluebird Books\tDenver\n104\tPine Yoga\tAustin\n105\tHarbor Bikes\tSeattle");
-        w->goTo("Clients!A1"); w->paste(false);
+        w->goTo("Clients!A1"); w->paste(false); wb.setNameRows(clients, 1);
         QCOMPARE(sheet(), clients);
         wb.setPrimary(clients, 1);
         w->goTo("Projects!A1");
@@ -1655,7 +1732,7 @@ private slots:
         // A link to the other sheet
         d = open(1, Kind::Link);
         QCOMPARE(d->findChild<QComboBox*>("linkSheet")->currentText(), QString("Clients"));
-        QVERIFY(d->findChild<QLabel*>("linkNames")->text().contains("column B, Client, with 5 names"));
+        QVERIFY(d->findChild<QLabel*>("linkNames")->text().contains("primary column is Client, with 5 names"));
         d->findChild<QCheckBox*>("severalLinks")->setChecked(true);
         grab(d, "link-type");
         save(d);
@@ -1753,6 +1830,10 @@ private slots:
         r = run("set_column", R"j({"column":"A","type":"select","options":["Done","Open"]})j");
         QVERIFY2(!bad && r.startsWith("Done. 2 cells don't fit"), qPrintable(r));
         QVERIFY(run("describe_workbook", "{}").contains("A: State, type select with options Done / Open"));
+        run("change_rows_or_columns", R"j({"action":"delete","kind":"rows","at":1,"count":2})j");
+        run("use_row_as_titles", R"j({"row":1})j"); QVERIFY(!bad); QCOMPARE(w->workbook().sheet(sheet())->colTitle.at(1), std::string("Owner")); QCOMPARE(w->workbook().sheet(sheet())->colTitle.at(0), std::string("State"));
+        run("use_row_as_titles", R"j({"row":900})j"); QVERIFY(bad);
+        w->workbook().undo(); w->workbook().undo(); g()->refresh();
         run("set_column", R"j({"column":"A","type":"nope"})j");
         QVERIFY(bad);
         run("set_column", R"j({"column":"A","type":"any"})j");

@@ -41,10 +41,10 @@ private:
     cells::ColumnType had_;
     std::vector<Row> rows_;
     QLineEdit* title_;
-    QComboBox *kind_, *date_, *phone_, *header_, *symbol_, *negative_, *target_;
+    QComboBox *kind_, *date_, *phone_, *symbol_, *negative_, *target_;
     QSpinBox* decimals_;
     QCheckBox *time_, *commas_, *many_, *primary_;
-    QWidget *optionPart_, *datePart_, *phonePart_, *rowsPart_, *numberPart_, *moneyPart_, *linkPart_;
+    QWidget *optionPart_, *datePart_, *phonePart_, *numberPart_, *moneyPart_, *linkPart_;
     QScrollArea* scroll_;
     QLabel *about_, *note_, *sample_, *names_;
     QPushButton* save_;

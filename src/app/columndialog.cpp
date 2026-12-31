@@ -43,8 +43,8 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     setObjectName("columnDialog");
     const Sheet* s = wb.sheet(sheet);
     const auto now = s->colType.find(col);
-    if (now != s->colType.end()) had_ = now->second; else had_.header = guessHeader(wb, sheet);
-    setWindowTitle(tr("Column %1").arg(qs(colName(col))));
+    if (now != s->colType.end()) had_ = now->second;
+    setWindowTitle(tr("Column %1").arg(qs(columnLabel(wb, sheet, col))));
     setMinimumWidth(430);
     auto* v = new QVBoxLayout(this);
     v->setContentsMargins(18, 16, 18, 14);
@@ -54,7 +54,6 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     title_ = new QLineEdit(t == s->colTitle.end() ? QString() : qs(t->second));
     title_->setObjectName("columnTitle");
     title_->setMaxLength(200);
-    if (had_.header > 0) title_->setPlaceholderText(qs(wb.display(sheet, had_.header - 1, col)).simplified());
     label(v, tr("&Title"), title_);
     v->addWidget(title_);
     kind_ = new QComboBox;
@@ -175,20 +174,6 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     lv->addWidget(many_);
     v->addWidget(linkPart_);
 
-    rowsPart_ = new QWidget;
-    auto* rh = new QHBoxLayout(rowsPart_);
-    rh->setContentsMargins(0, 6, 0, 0);
-    header_ = new QComboBox;
-    header_->setObjectName("typeHeader");
-    for (int i = 0; i <= std::max(10, had_.header); ++i) header_->addItem(QString::number(i), i);
-    header_->setCurrentIndex(had_.header);
-    header_->setFixedWidth(64);
-    auto* hl = new QLabel(tr("&Rows at the top that hold names, not data"));
-    hl->setObjectName("muted");
-    hl->setBuddy(header_);
-    rh->addWidget(hl, 1);
-    rh->addWidget(header_);
-    v->addWidget(rowsPart_);
     primary_ = new QCheckBox(tr("&Primary column: it names each row when another sheet links here"));
     primary_->setObjectName("primaryColumn");
     primary_->setChecked(s->primary == col);
@@ -210,25 +195,20 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     connect(box, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     for (auto& o : had_.options) rows_.push_back({o.name, o.name, o.color});
-    auto start = [&](Kind k) { return had_.kind == k ? had_.format : wb_.suggestType(sheet_, col_, k, had_.header).format; };
+    auto start = [&](Kind k) { return had_.kind == k ? had_.format : wb_.suggestType(sheet_, col_, k).format; };
     std::string f = start(Kind::Date);
     if (const size_t at = f.find(" h"); at != f.npos) { time_->setChecked(true); f.erase(at); }
     if (date_->findData(qs(f)) < 0) date_->addItem(qs(formatValue(Value::number(today), f)), qs(f));
     date_->setCurrentIndex(date_->findData(qs(f)));
     phone_->setCurrentIndex(std::max(0, phone_->findData(qs(start(Kind::Phone)))));
     connect(kind_, &QComboBox::currentIndexChanged, this, &ColumnDialog::changed);
-    connect(header_, &QComboBox::activated, this, [this] {
-        if (had_.picks()) { check(); return; }
-        if (type().picks()) rows_.clear();  // the names on top were read as options, or the other way round
-        changed();
-    });
     if (had_.numeric()) showLook(had_.look());
     if (had_.kind == Kind::Link) { target_->setCurrentIndex(std::max(0, target_->findData(had_.target))); many_->setChecked(had_.many); }
-    else target_->setCurrentIndex(std::max(0, target_->findData(wb_.suggestType(sheet_, col_, Kind::Link, had_.header).target)));
+    else target_->setCurrentIndex(std::max(0, target_->findData(wb_.suggestType(sheet_, col_, Kind::Link).target)));
     connect(kind_, &QComboBox::currentIndexChanged, this, [this] {
         ColumnType t = had_;
         t.kind = Kind(kind_->currentData().toInt());
-        if (t.numeric()) showLook(t.kind == had_.kind ? had_.look() : wb_.suggestType(sheet_, col_, t.kind, header_->currentData().toInt()).look());
+        if (t.numeric()) showLook(t.kind == had_.kind ? had_.look() : wb_.suggestType(sheet_, col_, t.kind).look());
     });
     connect(symbol_, &QComboBox::editTextChanged, this, &ColumnDialog::check);
     connect(negative_, &QComboBox::currentIndexChanged, this, &ColumnDialog::check);
@@ -253,7 +233,6 @@ QString ColumnDialog::title() const { return title_->text(); }
 ColumnType ColumnDialog::type() const {
     ColumnType t;
     t.kind = Kind(kind_->currentData().toInt());
-    t.header = header_->currentData().toInt();
     if (t.kind == Kind::Date) t.format = ss(date_->currentData().toString()) + (time_->isChecked() ? " h:mm AM/PM" : "");
     if (t.kind == Kind::Phone) t.format = ss(phone_->currentData().toString());
     if (t.numeric()) t.setLook({ss(symbol_->currentText()), decimals_->value(), Negative(std::max(0, negative_->currentIndex())), commas_->isChecked()});
@@ -296,9 +275,8 @@ void ColumnDialog::changed() {
     moneyPart_->setVisible(k == Kind::Currency);
     for (auto* w : numberPart_->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) if (auto* l = qobject_cast<QLabel*>(w); w == decimals_ || (l && l->buddy() == decimals_)) w->setVisible(k != Kind::Whole);
     linkPart_->setVisible(k == Kind::Link);
-    rowsPart_->setVisible(k != Kind::Any);
     if (t.picks() && rows_.empty()) {
-        for (auto& o : wb_.suggestType(sheet_, col_, k, t.header).options) rows_.push_back({o.name, o.name, o.color});
+        for (auto& o : wb_.suggestType(sheet_, col_, k).options) rows_.push_back({o.name, o.name, o.color});
         if (rows_.empty()) rows_.push_back({{}, {}, kGroupColors[0]});
     }
     rebuild();
@@ -407,8 +385,8 @@ void ColumnDialog::check() {
     if (t.kind == Kind::Link) {
         const Sheet* s = wb_.sheet(t.target);
         const auto rows = s ? wb_.names(t.target)->list.size() : 0;
-        const std::string title = s ? columnTitle(wb_, t.target, s->primary, guessHeader(wb_, t.target)) : std::string();
-        const QString col = !s ? QString() : title.empty() ? tr("column %1").arg(qs(colName(s->primary))) : tr("column %1, %2").arg(qs(colName(s->primary)), qs(title));
+        const std::string title = s ? columnTitle(wb_, t.target, s->primary) : std::string();
+        const QString col = !s ? QString() : title.empty() ? tr("column %1").arg(qs(colName(s->primary))) : qs(title);
         names_->setText(!s ? tr("Choose a sheet to link to.") : tr("Its primary column is %1, with %2 names. To use another one, right-click that column in %3.").arg(col).arg(rows).arg(qs(wb_.sheetName(t.target))));
     }
     int left = 0;

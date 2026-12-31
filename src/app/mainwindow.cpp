@@ -197,6 +197,25 @@ MainWindow::MainWindow() {
     connect(on, &QPushButton::clicked, this, &MainWindow::allowScripts);
     notice_->hide();
 
+    // For sheets whose first rows may be names: files from before 0.11, and some Excel files
+    namesNotice_ = new QFrame;
+    namesNotice_->setObjectName("namesNotice");
+    auto* tr2 = new QHBoxLayout(namesNotice_);
+    tr2->setContentsMargins(14, 7, 10, 7);
+    namesText_ = new QLabel;
+    namesText_->setWordWrap(true);
+    auto* keepRow = new QPushButton(tr("Keep as a row"));
+    keepRow->setObjectName("keepNames");
+    auto* toTitles = new QPushButton(tr("Use as column titles"));
+    toTitles->setObjectName("useNames");
+    toTitles->setProperty("primary", true);
+    tr2->addWidget(namesText_, 1);
+    tr2->addWidget(keepRow);
+    tr2->addWidget(toTitles);
+    connect(keepRow, &QPushButton::clicked, this, [this] { change([&] { wb_->setNameRows(grid_->sheet(), 0); }); grid_->setFocus(); });
+    connect(toTitles, &QPushButton::clicked, this, [this] { useAsTitles(wb_->sheet(grid_->sheet())->nameRows - 1); grid_->setFocus(); });
+    namesNotice_->hide();
+
     auto* tabRow = new QWidget;
     tabRow->setObjectName("tabRow");
     tabRow->setAttribute(Qt::WA_StyledBackground);
@@ -220,6 +239,7 @@ MainWindow::MainWindow() {
     auto* lv = new QVBoxLayout(left);
     lv->setContentsMargins(0, 0, 0, 0);
     lv->setSpacing(0);
+    lv->addWidget(namesNotice_);
     lv->addWidget(grid_, 1);
     lv->addWidget(tabRow);
     split_ = new QSplitter;
@@ -806,6 +826,7 @@ void MainWindow::buildMenus() {
     fmt->addAction(wrap_ = toggle("wrap", tr("&Wrap text"), "", &Style::wrap));
     fmt->addSeparator();
     fmt->addAction(act("", tr("Column &title"), {}, [this] { if (commitEdit()) grid_->editTitle(grid_->col()); }));
+    fmt->addAction(act("", tr("&Use this row as column titles"), {}, [this] { if (commitEdit()) useAsTitles(grid_->row()); }));
     fmt->addAction(act("", tr("Column t&ype..."), {}, [this] { editColumn(grid_->col()); }));
     auto* nf = fmt->addMenu(tr("&Number format"));
     for (auto& [n, f] : kFormats) nf->addAction(tr(n), this, [this, f = f] { numberStyle(f, 0); });
@@ -1011,7 +1032,7 @@ void MainWindow::numberStyle(const std::string& format, int decimals) {
     t.setLook(l);
     if (!(t == *now)) { change([&] { wb_->setColumnType(id, c, t); }); return; }
     showSelection();
-    say(tr("Column %1 is a %2 column. Right-click its letter and choose Column type to change how it looks").arg(qs(colName(c)), kindTitle(t.kind).toLower()));
+    say(tr("Column %1 is a %2 column. Right-click its header and choose Column type to change how it looks").arg(qs(columnLabel(*wb_, id, c)), kindTitle(t.kind).toLower()));
 }
 void MainWindow::undo(bool redo) {
     if (!commitEdit()) return;
@@ -1024,6 +1045,23 @@ void MainWindow::undo(bool redo) {
     grid_->release();
     refresh();
     if (id && wb_->sheet(id)) goToSheet(id);
+}
+void MainWindow::showNames() {
+    const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
+    if (s && s->nameRows) namesText_->setText(tr("Row %1 looks like the names of the columns. Use them as the column titles? The row then goes away, and the rows below move up.").arg(s->nameRows));
+    namesNotice_->setVisible(s && s->nameRows);
+}
+void MainWindow::useAsTitles(int row) {
+    if (!commitEdit()) return;
+    std::string why;
+    int kept = 0;
+    bool done = false;
+    change([&] { done = wb_->rowToTitles(grid_->sheet(), row, &why, &kept); });
+    if (!done) { QMessageBox::information(this, tr("Column titles"), qs(why)); return; }
+    grid_->select(0, grid_->col());
+    say(!kept ? tr("Row %1 is now the column titles. Undo brings it back.").arg(row + 1)
+              : kept == 1 ? tr("Row %1 is now the column titles. 1 column had another title and kept it. Undo brings the row back.").arg(row + 1)
+                          : tr("Row %1 is now the column titles. %2 columns had another title and kept it. Undo brings the row back.").arg(row + 1).arg(kept));
 }
 void MainWindow::refresh() {
     if (!wb_) return;
@@ -1099,7 +1137,7 @@ void MainWindow::showView() {
     const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
     if (!s) return;
     auto name = [&](int c) {
-        const std::string t = columnTitle(*wb_, s->id, c, s->view.header);
+        const std::string t = columnTitle(*wb_, s->id, c);
         return t.empty() ? qs(colName(c)) : filterButton_->fontMetrics().elidedText(qs(t).replace('&', "&&"), Qt::ElideRight, 110);
     };
     const auto f = s->view.filterCols();
@@ -1112,6 +1150,7 @@ void MainWindow::showView() {
     const QLocale l(QLocale::English);
     shown_->setText(f.empty() || !a.on ? QString() : tr("%1 of %2 rows match").arg(l.toString(a.matching), l.toString(a.total)));
     shown_->setVisible(!shown_->text().isEmpty());
+    showNames();
 }
 bool MainWindow::together(const std::vector<int>& rows) {
     for (size_t i = 1; i < rows.size(); ++i) if (rows[i] != rows[i - 1] + 1) {
@@ -1179,7 +1218,7 @@ void MainWindow::lines(bool rows, bool insert, bool below) {
             const auto groups = s->view.groupBy;
             for (auto& by : groups) {
                 const Cell from = s->at(beside, by.col);
-                if (std::min(row, beside) < s->view.header || from.formula || from.value.isBlank()) continue;
+                if (std::min(row, beside) < s->nameRows || from.formula || from.value.isBlank()) continue;
                 Cell x;
                 x.value = from.value;
                 x.style = from.style;
@@ -1282,7 +1321,7 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
         const bool first = wb_->sheet(grid_->sheet())->primary == g.c0;
         auto* key = m.addAction(first ? tr("Primary column") : tr("Make this the primary column"), this, [this, g] {
             change([&] { wb_->setPrimary(grid_->sheet(), g.c0); });
-            say(tr("Column %1 now names the rows of this sheet in links").arg(qs(colName(g.c0))));
+            say(tr("Column %1 now names the rows of this sheet in links").arg(qs(columnLabel(*wb_, grid_->sheet(), g.c0))));
         });
         key->setObjectName("makePrimary");
         key->setCheckable(first);
@@ -1314,6 +1353,7 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
         m.addAction(n == 1 ? tr("Insert column to the left") : tr("Insert %1 columns to the left").arg(n), this, [this] { lines(false, true); });
         m.addAction(n == 1 ? tr("Delete column") : tr("Delete %1 columns").arg(n), this, [this] { lines(false, false); });
     }
+    if (area == 1 && g.r0 == g.r1) m.addAction(tr("Use as column titles"), this, [this, g] { useAsTitles(g.r0); })->setObjectName("rowToTitles");
     if (area) {
         const bool rows = area == 1;
         const int a = rows ? g.r0 : g.c0, b = rows ? g.r1 : g.c1;
@@ -1379,22 +1419,14 @@ void MainWindow::sort(bool up) {
             if (g.c0 > 0 && any(t, g.c0 - 1, b, g.c0 - 1)) { --g.c0; grew = true; }
             if (g.c1 < s->colCount() && any(t, g.c1 + 1, b, g.c1 + 1)) { ++g.c1; grew = true; }
         }
-        // A first row of names stays on top
-        bool names = g.r1 > g.r0, differs = false;
-        for (int c = g.c0; c <= g.c1; ++c) {
-            const Value &a = s->at(g.r0, c).value, &b = s->at(g.r0 + 1, c).value;
-            names = names && (a.isText() || a.isBlank());
-            differs = differs || (a.isText() && !b.isText() && !b.isBlank());
-        }
-        if (names && differs) ++g.r0;
-        for (auto& [c, t] : s->colType) if (c >= g.c0 && c <= g.c1) g.r0 = std::max(g.r0, std::min(t.header, g.r1));
+        g.r0 = std::max(g.r0, std::min(s->nameRows, g.r1));
     }
     if (g.r1 <= g.r0) { say(tr("There is nothing to sort here")); return; }
     const int by = std::clamp(grid_->col(), g.c0, g.c1);
     const bool all = a.on;
     change([&] { wb_->sortRange(grid_->sheet(), g, by, up); });
     if (!all) grid_->selectRange(g, g.r0, by);
-    say(tr("Sorted %1 by column %2").arg(qs(rangeName(g)), qs(colName(by))));
+    say(tr("Sorted %1 by column %2").arg(qs(rangeName(g)), qs(columnLabel(*wb_, grid_->sheet(), by))));
 }
 
 // ---- editing ----
@@ -1452,7 +1484,7 @@ void MainWindow::editColumn(int c) {
             if (d->primary()) wb_->setPrimary(id, c);
         });
         if (!same) say(left ? (left == 1 ? tr("1 cell doesn't fit and was left as it is") : tr("%1 cells don't fit and were left as they are").arg(left))
-                            : t.kind == Kind::Any ? tr("Column %1 can hold anything again").arg(qs(colName(c))) : tr("Column %1 is now: %2").arg(qs(colName(c)), kindTitle(t.kind)));
+                            : t.kind == Kind::Any ? tr("Column %1 can hold anything again").arg(qs(columnLabel(*wb_, id, c))) : tr("Column %1 is now: %2").arg(qs(columnLabel(*wb_, id, c)), kindTitle(t.kind)));
     });
     d->open();
 }
@@ -1550,7 +1582,7 @@ void MainWindow::tick(int r, int c) {
 }
 void MainWindow::goToRow(int id, int row) {
     const Sheet* s = wb_->sheet(id);
-    if (s) goTo(qs(quoteSheet(s->name) + "!" + cellName(row < 0 ? guessHeader(*wb_, id) : row, s->primary)));
+    if (s) goTo(qs(quoteSheet(s->name) + "!" + cellName(row < 0 ? s->nameRows : row, s->primary)));
 }
 void MainWindow::openLink(int r, int c) {
     const ColumnType* t = wb_->typeAt(grid_->sheet(), r, c);
@@ -2027,7 +2059,7 @@ void MainWindow::importDialog() {
 void MainWindow::showImport(const QString& file, const ImportReport& r) {
     const QLocale l(QLocale::English);
     const QString what = tr("%1 %2, %3 cells and %4 formulas").arg(r.sheets).arg(r.sheets == 1 ? tr("sheet") : tr("sheets"), l.toString(qulonglong(r.cells)), l.toString(qulonglong(r.formulas)));
-    say(tr("Imported %1: %2").arg(file, what));
+    say(r.titled.empty() ? tr("Imported %1: %2").arg(file, what) : r.titled.size() == 1 ? tr("Imported %1: %2. The first row of %3 became its column titles").arg(file, what, qs(r.titled[0])) : tr("Imported %1: %2. The first row became the column titles in %3 sheets").arg(file, what).arg(r.titled.size()));
     if (r.clean()) return;
     auto* d = new QDialog(this);
     d->setObjectName("importReport");

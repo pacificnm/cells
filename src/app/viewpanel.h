@@ -40,7 +40,6 @@ private:
     void addValue(QBoxLayout* to, int set, int i, cells::ColumnKind kind);
     void later(const std::function<void()>& fn);
     std::vector<cells::Condition>& list(int set) { return set < 0 ? view_.conditions : view_.sets[set].conditions; }
-    void start();  // before the first rule of all: works out which rows are names
     QWidget* columnBox(int col, const QString& name, const std::function<void(int)>& fn);
     QString columnName(int c) const;
     int firstColumn() const;

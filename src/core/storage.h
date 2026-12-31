@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -38,11 +39,13 @@ private:
         std::vector<std::tuple<int, std::string, int, int, int>> tabs;  // id, name, position, freeze rows, freeze columns
         std::vector<int> removed;
         std::vector<std::pair<int, std::string>> styles;
+        std::optional<std::string> names;
         bool scripts = false;
         std::vector<Script> scriptRows;
     };
     void run();
     bool write(const Job& j, std::string& error);
+    static std::string nameRows(const Workbook& wb);
 
     sqlite3* db_ = nullptr;
     std::thread thread_;
@@ -56,6 +59,7 @@ private:
     std::unordered_map<int, std::shared_ptr<const Sheet>> saved_;
     std::vector<int> savedOrder_;
     std::vector<Script> savedScripts_;
+    std::optional<std::string> savedNames_;  // nothing: the file is from before 0.11
     size_t savedStyles_ = 1;
 };
 

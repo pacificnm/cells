@@ -147,7 +147,7 @@ private:
     void updateBars();
     void placeEditor();
     int headW() const;
-    int headH() const { return int((sh() && !sh()->colTitle.empty() ? 44 : 26) * std::max(0.8, zoom_)); }
+    int headH() const { return int((sh() && !sh()->colTitle.empty() ? 30 : 26) * std::max(0.8, zoom_)); }
     int frozenW() const;  // width of frozen columns
     int frozenH() const;
     int xOf(int c) const;

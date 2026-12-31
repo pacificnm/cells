@@ -90,6 +90,7 @@ private:
     void refresh();
     void refreshTabs();
     void showSelection();
+    void showNames();  // asks what the rows of names on top are, if there are any
     void showView();  // the Filter and Group buttons, and how many rows show
     // Whether the rows that show can take this many rows in a row. Says so if not.
     bool together(const std::vector<int>& rows);
@@ -102,6 +103,7 @@ private:
     void removeSheet(int id);
     void lines(bool rows, bool insert, bool below = false);  // below is for inserting rows
     void cellMenu(const QPoint& at, int area);
+    void useAsTitles(int row);  // the row's cells become the column titles
     void groupColorMenu(QMenu& m, const cells::GroupLine& g);
     void tabMenu(const QPoint& at);
     void findDialog();
@@ -139,7 +141,8 @@ private:
     AiPanel* ai_;
     QTabBar* tabs_;
     QSplitter* split_;
-    QFrame* notice_;
+    QFrame *notice_, *namesNotice_;
+    QLabel* namesText_;
     QLineEdit* name_;
     QLabel *error_, *state_, *stats_, *message_, *shown_;
     ViewPanel* viewPanel_;

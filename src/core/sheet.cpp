@@ -44,7 +44,7 @@ Range Sheet::used() const {
 const ColumnType* Sheet::typeAt(int r, int c) const {
     if (colType.empty()) return nullptr;
     const auto i = colType.find(c);
-    return i != colType.end() && r >= i->second.header ? &i->second : nullptr;
+    return i != colType.end() && r >= nameRows ? &i->second : nullptr;
 }
 int Sheet::styleAt(int r, int c) const {
     if (int s = at(r, c).style) return s;
@@ -69,7 +69,7 @@ void Sheet::diff(const Sheet& a, const Sheet& b, const std::function<void(int, i
 }
 bool Sheet::sameLayout(const Sheet& o) const {
     return rowSize == o.rowSize && colSize == o.colSize && rowStyle == o.rowStyle && colStyle == o.colStyle && colTitle == o.colTitle && colType == o.colType && primary == o.primary &&
-           freezeRows == o.freezeRows && freezeCols == o.freezeCols && view == o.view;
+           freezeRows == o.freezeRows && freezeCols == o.freezeCols && nameRows == o.nameRows && view == o.view;
 }
 template <class V> static void shiftMap(std::map<int, V>& m, int at, int count, int limit) {
     std::map<int, V> n;
@@ -84,9 +84,7 @@ void Sheet::shift(bool rows, int at, int count) {
     if (rows) {
         shiftMap(rowSize, at, count, kMaxRows);
         shiftMap(rowStyle, at, count, kMaxRows);
-        auto names = [&](int& n) { if (at < n) n = count > 0 ? std::min(n + count, 100) : std::max(at, n + count); };
-        names(view.header);
-        for (auto& [c, t] : colType) names(t.header);
+        if (at < nameRows) nameRows = count > 0 ? std::min(nameRows + count, 100) : std::max(at, nameRows + count);
         for (auto& col : cols_) {
             const size_t first = at / kBlock;
             if (first >= col.size()) continue;

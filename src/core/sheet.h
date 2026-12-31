@@ -58,10 +58,13 @@ public:
     std::string name;
     std::map<int, int> rowSize, colSize;    // custom sizes in pixels at 100%; 0 is hidden
     std::map<int, int> rowStyle, colStyle;
-    std::map<int, std::string> colTitle;    // shown in the header with the column's letter
+    std::map<int, std::string> colTitle;    // shown in the header instead of the column's letter
     std::map<int, ColumnType> colType;
     int primary = 0;                        // the column that names each row, for links from other sheets
     int freezeRows = 0, freezeCols = 0;
+    // Rows are all alike, and a column's name is its title. But files from before 0.11, and Excel files that aren't clear
+    // about it, can have rows of names on top. These stay on top and don't count as data until the person says what they are.
+    int nameRows = 0;
     View view;                              // which rows show, and how they are grouped
     std::map<std::pair<int, int>, Spill> spills;  // by the row and column of the formula
 
@@ -73,7 +76,7 @@ public:
     int rowBound() const;               // no cells at or past this row
     int colRowBound(int c) const { return c < colCount() ? int(cols_[c].size()) * kBlock : 0; }
     Range used() const;                 // tight; r1 < 0 when empty (values and formulas only)
-    const ColumnType* typeAt(int r, int c) const;  // nothing for the rows of names on top
+    const ColumnType* typeAt(int r, int c) const;  // nothing for nameRows
     int styleAt(int r, int c) const;    // the cell's own style, or its row's or column's
 
     // Calls fn(r, c, cell) for every stored cell in the range, down each column in turn.

@@ -128,10 +128,10 @@ void ViewPanel::place() {
 
 QString ViewPanel::columnName(int c) const {
     const QString letter = qs(colName(c));
-    // Before the first rule, the row that will count as names already gives them
-    const int header = view_.empty() ? guessHeader(*wb_, sheet_) : view_.header;
-    const std::string t = columnTitle(*wb_, sheet_, c, header);
-    return t.empty() ? tr("Column %1").arg(letter) : QString("%1  (%2)").arg(qs(t), letter);
+    const std::string t = columnTitle(*wb_, sheet_, c);
+    if (t.empty()) return tr("Column %1").arg(letter);
+    for (int k = 0; k < columns_; ++k) if (k != c && cells::lower(columnTitle(*wb_, sheet_, k)) == cells::lower(t)) return QString("%1  (%2)").arg(qs(t), letter);
+    return qs(t);
 }
 int ViewPanel::firstColumn() const { return col_ < columns_ ? col_ : 0; }
 QWidget* ViewPanel::columnBox(int col, const QString& name, const std::function<void(int)>& fn) {
@@ -146,18 +146,15 @@ QWidget* ViewPanel::columnBox(int col, const QString& name, const std::function<
     connect(b, &QComboBox::activated, this, [this, name, fn](int i) { focus_ = name; fn(i); });
     return b;
 }
-void ViewPanel::start() { if (view_.empty()) view_.header = guessHeader(*wb_, sheet_); }
 void ViewPanel::addCondition(int set) {
     flush();
-    start();
     auto& l = list(set);
     const int c = l.empty() ? firstColumn() : l.back().col;
-    l.push_back({c, opsFor(columnKind(*wb_, sheet_, c, view_.header)).front().op, {}});
+    l.push_back({c, opsFor(columnKind(*wb_, sheet_, c)).front().op, {}});
     focus_ = QString("value%1.%2").arg(set).arg(l.size() - 1);
     apply(true);
 }
 void ViewPanel::addGroup(int c) {
-    start();
     if (view_.groupBy.size() >= kMaxGroupBy) return;
     view_.groupBy.push_back({c, false});
     focus_ = QString("group%1").arg(view_.groupBy.size() - 1);
@@ -189,12 +186,12 @@ void ViewPanel::addRow(QVBoxLayout* to, int set, int i) {
         l->setObjectName("muted");
         row->addWidget(l);
     }
-    const ColumnKind kind = columnKind(*wb_, sheet_, c.col, view_.header);
+    const ColumnKind kind = columnKind(*wb_, sheet_, c.col);
     row->addWidget(columnBox(c.col, "column" + id, [=, this](int col) {
         flush();
         Condition& x = list(set)[i];
         if (x.col == col) return;
-        const auto& ops = opsFor(columnKind(*wb_, sheet_, col, view_.header));
+        const auto& ops = opsFor(columnKind(*wb_, sheet_, col));
         x.col = col;
         x.value.clear();
         if (std::none_of(ops.begin(), ops.end(), [&](auto& o) { return o.op == x.op; })) x.op = ops.front().op;
@@ -278,7 +275,7 @@ void ViewPanel::addValue(QBoxLayout* to, int set, int i, ColumnKind kind) {
         auto* values = new QListWidget;
         values->setObjectName("choices");
         QStringList have = qs(c.value).split('\n', Qt::SkipEmptyParts), shown;
-        for (auto& v : columnChoices(*wb_, sheet_, c.col, view_.header)) shown << qs(v);
+        for (auto& v : columnChoices(*wb_, sheet_, c.col)) shown << qs(v);
         for (auto& h : have) if (!shown.contains(h, Qt::CaseInsensitive)) shown << h;
         for (auto& v : shown) {
             auto* it = new QListWidgetItem(v, values);
@@ -303,7 +300,7 @@ void ViewPanel::addValue(QBoxLayout* to, int set, int i, ColumnKind kind) {
     if (kind == ColumnKind::Bool) return combo({"TRUE", "FALSE"}, false);
     if (const auto t = wb_->sheet(sheet_)->colType.find(c.col); t != wb_->sheet(sheet_)->colType.end() && t->second.kind == Kind::Select && (c.op == Match::Is || c.op == Match::IsNot)) {
         QStringList l;
-        for (auto& v : columnChoices(*wb_, sheet_, c.col, view_.header)) l << qs(v);
+        for (auto& v : columnChoices(*wb_, sheet_, c.col)) l << qs(v);
         if (c.value.empty() || l.contains(qs(c.value), Qt::CaseInsensitive)) return combo(l, false);
     }
     if (kind == ColumnKind::Date) return combo({"today", "yesterday", "tomorrow", "one week ago", "one week from now", "one month ago", "one month from now"}, true);
@@ -314,7 +311,7 @@ void ViewPanel::addValue(QBoxLayout* to, int set, int i, ColumnKind kind) {
     e->setMinimumWidth(60);
     if (kind == ColumnKind::Text && (c.op == Match::Is || c.op == Match::IsNot)) {
         QStringList l;
-        for (auto& v : columnChoices(*wb_, sheet_, c.col, view_.header)) l << qs(v);
+        for (auto& v : columnChoices(*wb_, sheet_, c.col)) l << qs(v);
         auto* k = new QCompleter(l, e);
         k->setCaseSensitivity(Qt::CaseInsensitive);
         k->setFilterMode(Qt::MatchContains);
@@ -396,7 +393,7 @@ void ViewPanel::rebuild() {
             v->addLayout(line);
         }
         foot->addWidget(press(tr("Add condition"), "addCondition", [this] { addCondition(); }));
-        foot->addWidget(press(tr("Add condition group"), "addSet", [this] { flush(); start(); view_.sets.push_back({}); addCondition(int(view_.sets.size()) - 1); }));
+        foot->addWidget(press(tr("Add condition group"), "addSet", [this] { flush(); view_.sets.push_back({}); addCondition(int(view_.sets.size()) - 1); }));
         foot->addStretch();
         if (!view_.conditions.empty() || !view_.sets.empty()) foot->addWidget(press(tr("Clear"), "clear", [this] { typing_->stop(); view_.conditions.clear(); view_.sets.clear(); apply(true); }));
     } else if (view_.groupBy.empty()) {
@@ -422,7 +419,7 @@ void ViewPanel::rebuild() {
             auto* o = new QComboBox;
             o->setObjectName(QString("order%1").arg(i));
             o->setAccessibleName(tr("Order"));
-            const ColumnKind k = columnKind(*wb_, sheet_, g.col, view_.header);
+            const ColumnKind k = columnKind(*wb_, sheet_, g.col);
             if (k == ColumnKind::Number) o->addItems({tr("Smallest first"), tr("Largest first")});
             else if (k == ColumnKind::Date) o->addItems({tr("Oldest first"), tr("Newest first")});
             else if (const auto t = wb_->sheet(sheet_)->colType.find(g.col); t != wb_->sheet(sheet_)->colType.end() && t->second.picks()) o->addItems({tr("First option first"), tr("Last option first")});
@@ -468,23 +465,6 @@ void ViewPanel::rebuild() {
     scroll->setFixedHeight(std::min(need, std::max(120, parentWidget()->height() - 260)));
     in->addWidget(scroll);
     in->addLayout(foot);
-    if (!view_.empty()) {
-        auto* top = new QHBoxLayout;
-        auto* l = new QLabel(tr("Rows at the top that always show, such as names"));
-        l->setObjectName("muted");
-        auto* n = new QComboBox;
-        n->setObjectName("headerRows");
-        n->setAccessibleName(l->text());
-        const int frozen = wb_->sheet(sheet_)->freezeRows;  // these stay in view whatever happens
-        const int have = std::max(view_.header, frozen);
-        for (int k = frozen; k <= std::max(have, frozen + 10); ++k) n->addItem(QString::number(k), k);
-        n->setCurrentIndex(n->findData(have));
-        n->setFixedWidth(64);
-        connect(n, &QComboBox::activated, this, [this, n](int k) { flush(); view_.header = n->itemData(k).toInt(); focus_ = "headerRows"; apply(true); });
-        top->addWidget(l, 1);
-        top->addWidget(n);
-        in->addLayout(top);
-    }
     outer_->addWidget(all);
     all->show();
     if (isVisible()) place();

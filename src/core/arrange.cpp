@@ -202,7 +202,7 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
     const View& v = s->view;
     if (!v.filters() && v.groupBy.empty()) return a;
     a.on = true;
-    a.header = a.end = std::max(v.header, s->freezeRows);
+    a.header = a.end = std::max(s->nameRows, s->freezeRows);
     const double today = std::floor(nowSerial());
 
     TestSet test{v.all, {}, {}};
@@ -314,11 +314,11 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
 
 // ---- about columns ----
 
-ColumnKind columnKind(const Workbook& wb, int id, int col, int header) {
+ColumnKind columnKind(const Workbook& wb, int id, int col) {
     const Sheet* s = wb.sheet(id);
     if (s) if (const auto t = s->colType.find(col); t != s->colType.end()) return t->second.kind == Kind::Date ? ColumnKind::Date : t->second.kind == Kind::Checkbox ? ColumnKind::Bool : t->second.numeric() ? ColumnKind::Number : ColumnKind::Text;
     int n = 0, nums = 0, dates = 0, bools = 0;
-    if (s) for (int r = header, e = s->colRowBound(col); r < e && n < 1000; ++r) {
+    if (s) for (int r = s->nameRows, e = s->colRowBound(col); r < e && n < 1000; ++r) {
         const Value& v = s->at(r, col).value;
         if (v.isBlank() || v.isError() || (v.isText() && v.str().empty())) continue;
         ++n;
@@ -330,7 +330,7 @@ ColumnKind columnKind(const Workbook& wb, int id, int col, int header) {
     if (nums * 2 > n) return dates * 2 > nums ? ColumnKind::Date : ColumnKind::Number;
     return ColumnKind::Text;
 }
-std::vector<std::string> columnChoices(const Workbook& wb, int id, int col, int header, size_t limit) {
+std::vector<std::string> columnChoices(const Workbook& wb, int id, int col, size_t limit) {
     std::unordered_map<std::string, size_t> seen;
     std::vector<std::pair<Value, std::string>> v;
     const Sheet* s = wb.sheet(id);
@@ -339,7 +339,7 @@ std::vector<std::string> columnChoices(const Workbook& wb, int id, int col, int 
     const ColumnType* link = s && type != s->colType.end() && type->second.kind == Kind::Link ? &type->second : nullptr;
     std::vector<std::string> named;  // options come first, in their own order
     if (t) for (auto& o : t->options) if (seen.try_emplace(lower(o.name), 0).second) named.push_back(o.name);
-    if (s) s->each({header, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
+    if (s) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
         if (x.value.isBlank() || seen.size() >= limit) return;
         const std::string all = plain(wb.display(id, r, col));
         std::vector<std::string> parts;
@@ -351,11 +351,11 @@ std::vector<std::string> columnChoices(const Workbook& wb, int id, int col, int 
     for (auto& [k, t] : v) out.push_back(std::move(t));
     return out;
 }
-std::string columnTitle(const Workbook& wb, int id, int col, int header) {
+std::string columnTitle(const Workbook& wb, int id, int col) {
     const Sheet* s = wb.sheet(id);
     if (!s) return {};
     if (const auto t = s->colTitle.find(col); t != s->colTitle.end()) return t->second;
-    return header > 0 ? plain(wb.display(id, header - 1, col)) : std::string();
+    return s->nameRows > 0 ? plain(wb.display(id, s->nameRows - 1, col)) : std::string();
 }
 int columnsInUse(const Workbook& wb, int id) {
     const Sheet* s = wb.sheet(id);
@@ -365,27 +365,38 @@ int columnsInUse(const Workbook& wb, int id) {
     if (!s->colType.empty()) n = std::max(n, s->colType.rbegin()->first + 1);
     return n;
 }
-int guessHeader(const Workbook& wb, int id) {
+std::string columnLabel(const Workbook& wb, int id, int col) {
+    const std::string t = columnTitle(wb, id, col);
+    return t.empty() ? colName(col) : t;
+}
+NamesGuess guessNames(const Workbook& wb, int id, bool marked) {
     const Sheet* s = wb.sheet(id);
-    if (!s) return 0;
-    int known = s->freezeRows;
-    for (auto& [c, t] : s->colType) known = std::max(known, t.header);
-    if (known) return known;
+    if (!s) return {};
     const Range u = s->used();
-    if (u.r1 <= u.r0) return 0;
+    if (u.r1 <= u.r0) return {};
     const int r = u.r0;
     std::set<std::string> names;
-    bool differs = false;
+    bool look = s->freezeRows == r + 1, kinds = false;
+    int data = 0, unnamed = 0;  // columns with something under the first row, and those without a name
     for (int c = u.c0; c <= u.c1; ++c) {
-        const Cell &x = s->at(r, c), &below = s->at(r + 1, c);
-        if (x.value.isBlank()) continue;
-        if (!x.value.isText() || x.formula || !names.insert(lower(trim(x.value.str()))).second) return 0;
+        const Cell &x = s->at(r, c), &next = s->at(r + 1, c);
+        int below = 0, words = 0;
+        s->each({r + 1, c, std::min(u.r1, r + 1000), c}, [&](int, int, const Cell& y) { if (!y.value.isBlank()) { ++below; words += y.value.isText(); } });
+        data += below > 0;
+        if (x.value.isBlank() && !x.formula) { unnamed += below > 0; continue; }
+        const std::string name = trim(plain(wb.display(id, r, c)));
+        if (x.formula || x.spilled || x.value.isError() || name.empty() || toU32(name).size() > 200) return {};
+        if (!marked && !x.value.isText()) return {};  // years, for example, are names only where the file says so
+        if (!names.insert(lower(name)).second) return {};
+        // Titles that say something else mean that this row isn't about names
+        if (const auto t = s->colTitle.find(c); t != s->colTitle.end() && lower(t->second) != lower(name)) return {};
+        kinds = kinds || (below > 1 && !words);
         const Style &a = wb.styleAt(id, r, c), &b = wb.styleAt(id, r + 1, c);
-        differs = differs || (!below.value.isBlank() && !below.value.isText()) || (a.bold && !b.bold) || a.fill != b.fill;
+        look = look || (a.bold && !b.bold) || (!next.value.isBlank() && a.fill != b.fill);
     }
-    if (differs) return r + 1;
-    // Only words, and nothing that sets the first row apart: names if every column has one
-    return s->colTitle.empty() && u.c1 > u.c0 && int(names.size()) == u.c1 - u.c0 + 1 ? r + 1 : 0;
+    if (!data || (unnamed && ((!marked && !look) || int(names.size()) <= 2 * unnamed))) return {};
+    if (marked || look || (kinds && names.size() > 2)) return {r + 1, true};
+    return names.size() > 1 ? NamesGuess{r + 1, false} : NamesGuess{};
 }
 
 }  // namespace cells

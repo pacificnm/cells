@@ -1,5 +1,7 @@
 #include "storage.h"
 
+#include "arrange.h"
+
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -167,10 +169,11 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             if (!row && !s.null(5)) if (const std::string t = s.text(5); !t.empty()) sh.colTitle[int(k)] = t.substr(0, 1000);
         }
     }
+    std::map<int, int> old;  // rows of names on top, in files from before 0.11
     if (hasViews(db_)) {
         Stmt s(db_, "SELECT sheet_id, header_rows, match FROM view");
         while (s.step()) if (const auto i = wb.sheets_.find(int(s.num(0))); i != wb.sheets_.end()) {
-            i->second->view.header = int(std::clamp<int64_t>(s.num(1), 0, 100));
+            old[i->first] = int(std::clamp<int64_t>(s.num(1), 0, 100));
             i->second->view.all = s.text(2) != "any";
         }
         std::map<std::pair<int, int64_t>, size_t> sets;  // sheet and seq of a set of conditions -> its place
@@ -206,7 +209,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             const int64_t c = s.num(1);
             ColumnType t;
             if (i == wb.sheets_.end() || c < 0 || c >= kMaxCols || !kindFromName(s.text(2), t.kind) || t.kind == Kind::Any) continue;
-            t.header = int(std::clamp<int64_t>(s.num(3), 0, 100));
+            { int& n = old[i->first]; n = std::max(n, int(std::clamp<int64_t>(s.num(3), 0, 100))); }
             t.setSettings(s.text(4).substr(0, 255));
             i->second->colType[int(c)] = t;
         }
@@ -265,6 +268,15 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
         return false;
     }
     if (wb.order_.empty()) { if (error) *error = "This workbook has no sheets."; return false; }
+    {
+        Stmt s(db_, "SELECT value FROM meta WHERE key='name_rows'");
+        savedNames_.reset();
+        if (s.step()) {
+            savedNames_ = s.text(0);
+            const char* p = savedNames_->c_str();
+            for (int id = 0, n = 0, len = 0; std::sscanf(p, "%d:%d%n", &id, &n, &len) == 2; p += len) if (const auto i = wb.sheets_.find(id); i != wb.sheets_.end()) i->second->nameRows = std::clamp(n, 0, 100);
+        } else for (auto& [id, sh] : wb.sheets_) sh->nameRows = sh->view.empty() && sh->colType.empty() ? guessNames(wb, id).rows : old[id];
+    }
     // Style ids in memory follow their order in the file. If they don't match, write them again.
     bool same = true;
     for (size_t i = 0; i < styleOf.size(); ++i) same = same && styleOf[i] == int(i);
@@ -284,6 +296,12 @@ void Storage::remember(const Workbook& wb) {
     savedStyles_ = wb.styles_.size();
 }
 
+// "sheet:rows" for each sheet that has some
+std::string Storage::nameRows(const Workbook& wb) {
+    std::string o;
+    for (int id : wb.order_) if (const int n = wb.sheets_.at(id)->nameRows) o += (o.empty() ? "" : " ") + std::to_string(id) + ":" + std::to_string(n);
+    return o;
+}
 void Storage::save(const Workbook& wb) {
     Job j;
     for (size_t i = savedStyles_; i < wb.styles_.size(); ++i) j.styles.emplace_back(int(i), styleToJson(wb.styles_[i]));
@@ -306,6 +324,7 @@ void Storage::save(const Workbook& wb) {
         for (int id : wb.order_) { const Sheet& s = *wb.sheets_.at(id); j.tabs.emplace_back(id, s.name, pos++, s.freezeRows, s.freezeCols); }
     }
     if (wb.scripts_ != savedScripts_) { j.scripts = true; j.scriptRows = wb.scripts_; }
+    if (const std::string n = nameRows(wb); savedNames_ != n) j.names = n;
     if (j.cells.empty() && j.layouts.empty() && !tabs && j.removed.empty() && j.styles.empty() && !j.scripts) return;
     remember(wb);
     { std::lock_guard g(mu_); jobs_.push_back(std::move(j)); }
@@ -416,7 +435,7 @@ bool Storage::write(const Job& j, std::string& error) {
         Stmt s(db_, "INSERT INTO column_type (sheet_id, col, kind, header_rows, format) VALUES (?, ?, ?, ?, ?)");
         Stmt o(db_, "INSERT INTO column_option (sheet_id, col, seq, name, color) VALUES (?, ?, ?, ?, ?)");
         for (auto& [c, t] : sh->colType) {
-            s.bind(1, sh->id); s.bind(2, c); s.bind(3, std::string(kindName(t.kind))); s.bind(4, t.header); s.bind(5, t.settings());
+            s.bind(1, sh->id); s.bind(2, c); s.bind(3, std::string(kindName(t.kind))); s.bind(4, sh->nameRows); s.bind(5, t.settings());
             if (!s.exec()) return fail();
             for (size_t k = 0; k < t.options.size(); ++k) {
                 o.bind(1, sh->id); o.bind(2, c); o.bind(3, int64_t(k)); o.bind(4, t.options[k].name); o.bind(5, t.options[k].color);
@@ -432,7 +451,7 @@ bool Storage::write(const Job& j, std::string& error) {
         for (const char* t : {"DELETE FROM view WHERE sheet_id=?", "DELETE FROM view_rule WHERE sheet_id=?"}) { Stmt d(db_, t); d.bind(1, sh->id); if (!d.exec()) return fail(); }
         if (nothing) continue;
         Stmt s(db_, "INSERT INTO view (sheet_id, header_rows, match) VALUES (?, ?, ?)");
-        s.bind(1, sh->id); s.bind(2, v.header); s.bind(3, std::string(v.all ? "all" : "any"));
+        s.bind(1, sh->id); s.bind(2, sh->nameRows); s.bind(3, std::string(v.all ? "all" : "any"));
         if (!s.exec()) return fail();
         Stmt q(db_, "INSERT INTO view_rule (sheet_id, seq, kind, parent, col, op, value) VALUES (?, ?, ?, ?, ?, ?, ?)");
         int seq = 0;
@@ -451,6 +470,11 @@ bool Storage::write(const Job& j, std::string& error) {
         }
         for (auto& g : v.groupBy) if (!put("group", -1, g.col, g.descending ? "desc" : "asc", {})) return fail();
         for (auto& g : v.colors) { char hex[8]; std::snprintf(hex, sizeof hex, "#%06x", unsigned(g.color) & 0xFFFFFF); if (!put("color", -1, g.col, hex, g.value)) return fail(); }
+    }
+    if (j.names) {
+        Stmt s(db_, "INSERT OR REPLACE INTO meta VALUES ('name_rows', ?)");
+        s.bind(1, *j.names);
+        if (!s.exec()) return fail();
     }
     if (j.scripts) {
         if (!sql(db_, "DELETE FROM script")) return fail();

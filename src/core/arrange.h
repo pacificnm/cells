@@ -38,12 +38,15 @@ struct Arrangement {
 Arrangement arrange(const Workbook& wb, int sheet, const std::set<int>& keep, std::set<std::string>& closed);
 
 enum class ColumnKind { Text, Number, Date, Bool };
-ColumnKind columnKind(const Workbook& wb, int sheet, int col, int header);  // what most of its cells hold
-std::vector<std::string> columnChoices(const Workbook& wb, int sheet, int col, int header, size_t limit = 500);
-// Its title, or its name in the last row on top, or nothing.
-std::string columnTitle(const Workbook& wb, int sheet, int col, int header);
+ColumnKind columnKind(const Workbook& wb, int sheet, int col);  // what most of its cells hold
+std::vector<std::string> columnChoices(const Workbook& wb, int sheet, int col, size_t limit = 500);
+std::string columnTitle(const Workbook& wb, int sheet, int col);  // or its name in Sheet::nameRows, or nothing
+std::string columnLabel(const Workbook& wb, int sheet, int col);  // its title, or else its letter
 int columnsInUse(const Workbook& wb, int sheet);
-int guessHeader(const Workbook& wb, int sheet);  // how many rows on top are names, not data
+// Whether a sheet that comes from elsewhere starts with a row of names. `rows` counts from the top of the sheet, with the
+// empty rows above it. Not sure: it could just as well be data. `marked` means that the file itself says there is one.
+struct NamesGuess { int rows = 0; bool sure = false; };
+NamesGuess guessNames(const Workbook& wb, int sheet, bool marked = false);
 // The days that words such as "today", "3 days ago" or "the past week" mean.
 bool dateWords(const std::string& words, double today, double& from, double& to);
 

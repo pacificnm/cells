@@ -274,7 +274,6 @@ void ColumnType::tidy() {
     if (kind != Kind::Link) { target = 0; many = false; }
     if (numeric()) setLook(look()); else if (kind != Kind::Date && kind != Kind::Phone) format.clear();
     if (kind == Kind::Date && !isDateFormat(format)) format = "m/d/yyyy";
-    header = std::clamp(header, 0, 100);
     std::vector<Option> all = std::move(options);
     options.clear();
     for (auto& o : all) {
