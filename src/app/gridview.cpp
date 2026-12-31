@@ -16,7 +16,7 @@
 #include "richtext.h"
 #include "theme.h"
 
-static constexpr int kGroupHeight = 34;
+static constexpr int kGroupHeight = 34, kSummaryHeight = 30;
 
 using cells::Cell;
 using cells::kMaxCols;
@@ -105,8 +105,10 @@ void GridView::setSheet(int id) {
     emit selectionChanged();
 }
 void GridView::refresh() {
+    sums_.clear();
     if (const auto* s = sh()) {
         view_.colors = s->view.colors;  // these move nothing
+        view_.summaries = s->view.summaries;
         if (!(view_ == s->view)) { view_ = s->view; keep_.clear(); held_ = -1; arrange();
             // The same corners would now have other rows between them
             if (!(anchor_.y() == 0 && end_.y() == kMaxRows - 1)) anchor_ = end_ = cur_;
@@ -130,7 +132,7 @@ void GridView::layoutAxes() {
     else {
         std::map<int, int> sizes;
         if (s) for (auto [r, px] : s->rowSize) if (const int l = arr_.lineOf(r); l >= 0) sizes[l] = px;
-        for (int i = 0; i < int(arr_.lines.size()); ++i) if (arr_.lines[i] < 0) sizes[arr_.header + i] = kGroupHeight;
+        for (int i = 0; i < int(arr_.lines.size()); ++i) if (arr_.lines[i] < 0) sizes[arr_.header + i] = ~arr_.lines[i] < cells::kSummaryLine ? kGroupHeight : kSummaryHeight;
         rows_.set(sizes, kRowHeight, arr_.lineCount(), zoom_);
     }
     cols_.set(s ? s->colSize : none, kColWidth, kMaxCols, zoom_);
@@ -139,6 +141,8 @@ void GridView::layoutAxes() {
 // ---- filters and groups ----
 
 void GridView::arrange() {
+    sums_.clear();
+    hover_ = {-1, -1};
     arr_ = wb_ ? cells::arrange(*wb_, sheet_, keep_, closed_[sheet_]) : cells::Arrangement();
     layoutAxes();
 }
@@ -255,6 +259,92 @@ void GridView::toggleGroup(int l) {
     refresh();
     emit selectionChanged();
 }
+static QColor blend(const QColor& c, const QColor& under, double a) {
+    auto mix = [a](int x, int y) { return int(x * a + y * (1 - a) + 0.5); };
+    return QColor(mix(c.red(), under.red()), mix(c.green(), under.green()), mix(c.blue(), under.blue()));
+}
+const GridView::Sum& GridView::sumAt(int l, int c) const {
+    static const Sum none;
+    const auto* g = arr_.summaryAt(l);
+    if (!g) return none;
+    const auto [it, fresh] = sums_.try_emplace({int(g - arr_.groups.data()), c});
+    if (fresh) {
+        Sum& s = it->second;
+        s.calc = view_.summary(c);
+        s.kind = cells::columnKind(*wb_, sheet_, c);
+        s.shown = cells::summarize(*wb_, sheet_, arr_.order.data() + g->first, g->count, c, s.calc);
+    }
+    return it->second;
+}
+QString GridView::summaryText(int l, int c) const { return qs(sumAt(l, c).shown.text); }
+void GridView::drawSummary(QPainter& p, int l, int W) {
+    const Theme& th = Theme::current();
+    const auto* g = arr_.summaryAt(l);
+    const auto* s = sh();
+    const int hw = headW(), fw = frozenW(), m = std::max(3, int(7 * zoom_)), used = cells::columnsInUse(*wb_, sheet_);
+    const QRect q(0, yLine(l), W, rows_.size(l));
+    const QColor paper = blend(QColor(QRgb(g->color)), th.bg, (th.dark ? 0.18 : 0.1) / (1 + 0.5 * g->level)), quiet = blend(th.ink, paper, 0.7);
+    p.fillRect(q, paper);
+    QFont f = font(), b = f;
+    f.setPixelSize(std::max(8, int(12 * zoom_)));
+    b.setPixelSize(std::max(8, int(13 * zoom_)));
+    b.setBold(true);
+    p.setFont(b);
+    p.setPen(quiet);
+    p.drawText(QRect(0, q.top(), hw, q.height()), Qt::AlignCenter, QString::fromUtf8("\xCE\xA3"));
+    for (int part = 0; part < 2; ++part) {
+        p.save();
+        p.setClipRect(part ? QRect(hw, q.top(), fw, q.height()) : QRect(hw + fw, q.top(), W, q.height()), Qt::IntersectClip);
+        for (int c = part ? 0 : std::max(s->freezeCols, colAt(hw + fw + 1)); c < (part ? s->freezeCols : kMaxCols) && xOf(c) < W; ++c) {
+            if (!cols_.size(c)) continue;
+            const QRect box = summaryRect(l, c);
+            p.setPen(blend(th.line, paper, 0.6));
+            p.drawLine(box.right(), box.top(), box.right(), box.bottom());
+            const bool over = hover_ == QPoint(c, l);
+            if (over) p.fillRect(box.adjusted(0, 0, -1, -1), blend(th.ink, paper, 0.07));
+            if (c >= used && !over) continue;
+            const Sum& x = sumAt(l, c);
+            const QRect in = box.adjusted(m, 0, -m, 0);
+            const bool number = x.kind == cells::ColumnKind::Number || x.kind == cells::ColumnKind::Date;
+            if (x.calc == cells::Calc::None) {
+                // Something to click on, until the first calculation is chosen
+                if (!over && !(view_.summaries.empty() && x.kind == cells::ColumnKind::Number)) continue;
+                p.setFont(f);
+                p.setPen(over ? th.ink : quiet);
+                p.drawText(in, Qt::AlignVCenter | (number ? Qt::AlignRight : Qt::AlignLeft), p.fontMetrics().elidedText(tr("Summary..."), Qt::ElideRight, in.width()));
+                continue;
+            }
+            const QString value = x.shown.text.empty() ? QString::fromUtf8("\xE2\x80\x93") : qs(x.shown.text);
+            const QFontMetrics big(b), small(f);
+            const int wide = big.horizontalAdvance(value), gap = int(6 * zoom_), room = in.width() - wide - gap;
+            QString name = calcTitle(x.calc, x.kind, true);
+            if (small.horizontalAdvance(name) > room) name = room >= small.horizontalAdvance("Abc...") ? small.elidedText(name, Qt::ElideRight, room) : QString();
+            const int all = wide + (name.isEmpty() ? 0 : small.horizontalAdvance(name) + gap);
+            int at = number ? in.right() + 1 - all : in.left();
+            if (!name.isEmpty()) {
+                p.setFont(f);
+                p.setPen(quiet);
+                p.drawText(QRect(at, box.top(), all, box.height()), Qt::AlignVCenter | Qt::AlignLeft, name);
+                at += small.horizontalAdvance(name) + gap;
+            }
+            p.setFont(b);
+            p.setPen(x.shown.error || x.shown.red ? th.neg : th.ink);
+            // A number that doesn't fit must not look like a shorter number
+            if (wide > box.width() - 4) p.drawText(box, Qt::AlignCenter, QString(std::max(1, (box.width() - 6) / std::max(1, big.horizontalAdvance('#'))), '#'));
+            else p.drawText(QRect(std::max(at, box.left() + 2), box.top(), wide + 4, box.height()), Qt::AlignVCenter | Qt::AlignLeft, value);
+        }
+        p.restore();
+    }
+    p.setPen(th.line);
+    p.drawLine(q.bottomLeft(), q.bottomRight());
+}
+void GridView::hoverSummary(const QPoint& pt) {
+    const int l = pt.y() >= headH() && pt.x() >= headW() ? lineAt(pt.y()) : -1;
+    const QPoint now = l >= 0 && arr_.summaryAt(l) && !editing_ ? QPoint(colAt(pt.x()), l) : QPoint(-1, -1);
+    if (now == hover_) return;
+    hover_ = now;
+    viewport()->update();
+}
 void GridView::drawGroups(QPainter& p, int from, int W, int H) {
     const Theme& th = Theme::current();
     const int hw = headW();
@@ -264,20 +354,26 @@ void GridView::drawGroups(QPainter& p, int from, int W, int H) {
     b.setPixelSize(std::max(8, int(13 * zoom_)));
     b.setBold(true);
     std::map<int, QString> names;
-    auto blend = [](const QColor& c, const QColor& under, double a) {
-        auto mix = [a](int x, int y) { return int(x * a + y * (1 - a) + 0.5); };
-        return QColor(mix(c.red(), under.red()), mix(c.green(), under.green()), mix(c.blue(), under.blue()));
-    };
     // The groups that the first line on screen is in
     int inside[cells::kMaxGroupBy] = {-1, -1, -1};
-    if (from < arr_.header + int(arr_.lines.size())) for (int l = from - 1, want = cells::kMaxGroupBy; l >= arr_.header && want > 0; --l)
+    if (from < arr_.header + int(arr_.lines.size())) for (int l = from - 1, want = cells::kMaxGroupBy; l >= arr_.header && want > 0; --l) {
         if (const auto* g = arr_.groupAt(l); g && g->level < want) { want = g->level; inside[want] = g->color; }
+        else if (const auto* e = arr_.summaryAt(l); e && e->level < want) want = e->level;  // that group has ended
+    }
     const int levels = int(view_.groupBy.size()), bar = std::max(3, int(4 * zoom_));
     auto bars = [&](int y, int h, int n) { for (int k = 0; k < n; ++k) if (inside[k] >= 0) p.fillRect(QRect(k * bar, y, bar, h), QColor(QRgb(inside[k]))); };
     p.save();
     p.setClipRect(QRect(0, headH() + frozenH(), W, H));
     for (int l = from; l < rows_.count() && yLine(l) < H; ++l) {
         const auto* g = arr_.groupAt(l);
+        if (const auto* e = arr_.summaryAt(l)) {
+            inside[e->level] = e->color;
+            for (int k = e->level + 1; k < cells::kMaxGroupBy; ++k) inside[k] = -1;
+            drawSummary(p, l, W);
+            bars(yLine(l), rows_.size(l), e->level + 1);
+            inside[e->level] = -1;
+            continue;
+        }
         if (!g) {
             if (l >= arr_.header + int(arr_.lines.size())) break;
             bars(yLine(l), rows_.size(l), levels);
@@ -530,7 +626,7 @@ QRect GridView::cellButton() const {
     return {q.right() - z - 3, t->kind == Kind::LongText ? q.top() + 3 : q.center().y() - z / 2, z, z};
 }
 bool GridView::overLink(const QPoint& pt) const {
-    if (!sh() || pt.x() < headW() || pt.y() < headH() || arr_.groupAt(lineAt(pt.y()))) return false;
+    if (!sh() || pt.x() < headW() || pt.y() < headH() || heading(lineAt(pt.y()))) return false;
     const int r = rowAt(pt.y()), c = colAt(pt.x());
     const auto* t = sh()->typeAt(r, c);
     const auto& v = wb_->valueAt(sheet_, r, c);
@@ -946,6 +1042,15 @@ void GridView::mousePressEvent(QMouseEvent* e) {
                 return;
             }
     const int r = rowAt(pt.y()), c = colAt(pt.x()), line = lineAt(pt.y());
+    if (const auto* g = pt.y() >= hh ? arr_.summaryAt(line) : nullptr) {
+        if (editing_) { emit leaveEdit(); if (editing_) return; }
+        setFocus();
+        if (e->button() != Qt::LeftButton || pt.x() < hw) return;  // the right button has its own event
+        menuGroup_ = *g;
+        menuCol_ = c;
+        emit menuRequested(viewport()->mapToGlobal(QPoint(std::max(xOf(c), hw), yLine(line) + rows_.size(line))), 4);
+        return;
+    }
     if (pt.y() >= hh && arr_.groupAt(line)) {
         if (editing_) { emit leaveEdit(); if (editing_) return; }
         setFocus();
@@ -1081,6 +1186,8 @@ void GridView::dragTo(const QPoint& pt) {
 void GridView::mouseMoveEvent(QMouseEvent* e) {
     const QPoint pt = e->pos();
     if (drag_ == None) {
+        hoverSummary(pt);
+        if (hover_.x() >= 0) { viewport()->setCursor(Qt::PointingHandCursor); return; }
         if (pencil_ != NoPencil && !editing_ && pt.x() > headW() && pt.y() > headH()) {
             viewport()->setCursor(QCursor(icon(pencil_ == Erase ? "eraser" : "pencil").pixmap(QSize(18, 18), devicePixelRatioF()), pencil_ == Erase ? 6 : 3, pencil_ == Erase ? 14 : 15));
             return;
@@ -1150,6 +1257,7 @@ void GridView::mouseDoubleClickEvent(QMouseEvent* e) {
     drag_ = None;
     dragGuide_ = -1;
     for (int k = 0; k < 2; ++k) if (int line = borderAt(pt, k); line >= 0) { if (k) line = rowOf(line); emit autoFitRequested(k, line, line); return; }
+    if (pt.y() >= headH() && arr_.summaryAt(lineAt(pt.y()))) return;
     if (pt.y() >= headH() && arr_.groupAt(lineAt(pt.y()))) { toggleGroup(lineAt(pt.y())); return; }  // two quick clicks open and close it
     if (!editing_ && pt.x() >= headW() && pt.y() < headH() && typeIcon(colAt(pt.x())).contains(pt)) return;
     if (!editing_ && pt.x() >= headW() && pt.y() < headH()) { editTitle(colAt(pt.x())); return; }
@@ -1168,6 +1276,12 @@ void GridView::contextMenuEvent(QContextMenuEvent* e) {
         emit menuRequested(e->globalPos(), 3);
         return;
     }
+    if (const auto* g = e->pos().y() >= headH() ? arr_.summaryAt(lineAt(e->pos().y())) : nullptr) {
+        menuGroup_ = *g;
+        menuCol_ = e->pos().x() < headW() ? -1 : colAt(e->pos().x());
+        emit menuRequested(e->globalPos(), 4);
+        return;
+    }
     emit menuRequested(e->globalPos(), e->pos().x() < headW() ? 1 : e->pos().y() < headH() ? 2 : 0);
 }
 void GridView::wheelEvent(QWheelEvent* e) {
@@ -1178,6 +1292,7 @@ void GridView::wheelEvent(QWheelEvent* e) {
     QAbstractScrollArea::wheelEvent(e);
 }
 bool GridView::viewportEvent(QEvent* e) {
+    if (e->type() == QEvent::Leave && hover_.x() >= 0) { hover_ = {-1, -1}; viewport()->update(); }
     if (e->type() == QEvent::ToolTip && sh()) {
         auto* h = static_cast<QHelpEvent*>(e);
         const int r = rowAt(h->pos().y()), c = colAt(h->pos().x());
@@ -1188,6 +1303,14 @@ bool GridView::viewportEvent(QEvent* e) {
             const auto t = sh()->colTitle.find(c);
             if (t != sh()->colTitle.end()) QToolTip::showText(h->globalPos(), tr("Column %1: %2").arg(qs(cells::colName(c)), qs(t->second)).toHtmlEscaped(), viewport(), headerRect(c));
             else QToolTip::showText(h->globalPos(), tr("Double-click to give column %1 a title").arg(qs(cells::colName(c))), viewport(), headerRect(c));
+            return true;
+        }
+        if (const int l = lineAt(h->pos().y()); h->pos().x() >= headW() && h->pos().y() >= headH() && arr_.summaryAt(l)) {
+            const Sum& x = sumAt(l, c);
+            const QString name = qs(cells::columnTitle(*wb_, sheet_, c));
+            const QString of = (name.isEmpty() ? tr("Column %1").arg(qs(cells::colName(c))) : name);
+            QToolTip::showText(h->globalPos(), (x.calc == cells::Calc::None ? tr("Click to choose a summary for %1").arg(of)
+                : tr("%1, %2: %3").arg(of, calcTitle(x.calc, x.kind), x.shown.text.empty() ? tr("nothing to work it out from") : qs(x.shown.text))).toHtmlEscaped(), viewport(), summaryRect(l, c));
             return true;
         }
         if (h->pos().x() >= headW() && h->pos().y() >= headH() && !arr_.groupAt(lineAt(h->pos().y())) && v.isError() && !v.str().empty()) QToolTip::showText(h->globalPos(), qs(v.str()).toHtmlEscaped(), viewport(), cellRect(r, c));

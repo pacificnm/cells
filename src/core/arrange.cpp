@@ -19,6 +19,20 @@ bool matchFromName(const std::string& s, Match& out) {
     for (int i = 0; i < kMatchCount; ++i) if (s == kNames[i]) { out = Match(i); return true; }
     return false;
 }
+static const char* const kCalcs[kCalcCount] = {"none", "sum", "average", "median", "min", "max", "range", "deviation", "filled", "empty", "unique", "percent_filled", "percent_empty", "checked", "unchecked", "percent_checked"};
+const char* calcName(Calc c) { return kCalcs[int(c)]; }
+bool calcFromName(const std::string& s, Calc& out) {
+    for (int i = 0; i < kCalcCount; ++i) if (s == kCalcs[i]) { out = Calc(i); return true; }
+    return false;
+}
+Calc View::summary(int col) const {
+    for (auto& s : summaries) if (s.col == col) return s.calc;
+    return Calc::None;
+}
+void View::setSummary(int col, Calc c) {
+    std::erase_if(summaries, [col](auto& s) { return s.col == col; });
+    if (c != Calc::None) summaries.push_back({col, c});
+}
 bool View::filters() const { return !filterCols().empty(); }
 std::vector<int> View::filterCols() const {
     std::vector<int> v;
@@ -32,6 +46,7 @@ void View::remap(const std::function<int(int)>& fn) {
     each(conditions);
     each(groupBy);
     each(colors);
+    each(summaries);
     for (auto& s : sets) { const bool had = !s.conditions.empty(); each(s.conditions); if (had && s.conditions.empty()) s.all = true; }
     std::erase_if(sets, [](auto& s) { return s.all && s.conditions.empty(); });
 }
@@ -192,7 +207,13 @@ int Arrangement::rowOf(int l) const {
 }
 const GroupLine* Arrangement::groupAt(int l) const {
     if (l < header || l - header >= int(lines.size()) || lines[l - header] >= 0) return nullptr;
-    return &groups[~lines[l - header]];
+    const int n = ~lines[l - header];
+    return n < kSummaryLine ? &groups[n] : nullptr;
+}
+const GroupLine* Arrangement::summaryAt(int l) const {
+    if (l < header || l - header >= int(lines.size()) || lines[l - header] >= 0) return nullptr;
+    const int n = ~lines[l - header];
+    return n >= kSummaryLine ? &groups[n - kSummaryLine] : nullptr;
 }
 
 Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::set<std::string>& closed) {
@@ -284,15 +305,21 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
         return p;
     };
     if (!closed.empty()) for (int i = 0; i < int(rows.size()); ++i) if (keep.count(rows[i])) for (int k = 0; k < levels; ++k) closed.erase(path(i, k));
+    a.order.reserve(rows.size());
     int now[kMaxGroupBy], hidden = levels;  // the group each level is in; levels from `hidden` on are inside a closed one
+    // After its last row, each group that shows ends with its summary, the innermost first
+    auto finish = [&](int from) { if (v.summaryRow) for (int k = std::min(hidden, levels - 1); k >= from; --k) a.lines.push_back(~(now[k] + kSummaryLine)); };
     for (size_t n = 0; n < order.size(); ++n) {
         const int i = order[n];
+        a.order.push_back(rows[i]);
         int from = levels;
         for (int k = levels - 1; k >= 0; --k) if (!n || of[k][i] != of[k][order[n - 1]]) from = k;
+        if (n) finish(from);
         if (from <= hidden) hidden = levels;
         for (int k = from; k < levels && hidden == levels; ++k) {
             GroupLine g;
             g.level = k;
+            g.first = int(n);
             g.col = v.groupBy[k].col;
             g.label = keys[k][of[k][i]].label;
             g.color = keys[k][of[k][i]].color;
@@ -309,7 +336,88 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
         a.at[rows[i] - a.header] = int(a.lines.size());
         a.lines.push_back(rows[i]);
     }
+    if (!order.empty()) finish(0);
     return a;
+}
+
+// ---- summaries ----
+
+const std::vector<Calc>& calcsFor(ColumnKind k) {
+    static const std::vector<Calc> number = {Calc::Sum, Calc::Average, Calc::Median, Calc::Min, Calc::Max, Calc::Spread, Calc::Deviation, Calc::Filled, Calc::Blank, Calc::Unique, Calc::PercentFilled, Calc::PercentBlank};
+    static const std::vector<Calc> date = {Calc::Min, Calc::Max, Calc::Spread, Calc::Filled, Calc::Blank, Calc::Unique, Calc::PercentFilled, Calc::PercentBlank};
+    static const std::vector<Calc> yes = {Calc::Checked, Calc::Unchecked, Calc::PercentChecked};
+    static const std::vector<Calc> text = {Calc::Filled, Calc::Blank, Calc::Unique, Calc::PercentFilled, Calc::PercentBlank};
+    return k == ColumnKind::Number ? number : k == ColumnKind::Date ? date : k == ColumnKind::Bool ? yes : text;
+}
+SummaryText summarize(const Workbook& wb, int id, const int* rows, int count, int col, Calc calc) {
+    SummaryText out;
+    const Sheet* s = wb.sheet(id);
+    if (!s || calc == Calc::None || count <= 0) return out;
+    auto whole = [&](int n) { out.text = formatValue(Value::number(n), "#,##0"); return out; };
+    auto percent = [&](int n) { out.text = formatValue(Value::number(std::round(1000.0 * n / count) / 1000), n % count && (n * 100) % count ? "0.0%" : "0%"); return out; };
+    if (calc >= Calc::Filled) {
+        int full = 0, on = 0;
+        std::set<std::string> seen;
+        for (int i = 0; i < count; ++i) {
+            const Value& v = held(*s, rows[i], col);
+            on += v.isBool() && v.boolean();
+            if (v.isBlank() || (v.isText() && trim(v.str()).empty())) continue;
+            ++full;
+            if (calc == Calc::Unique) seen.insert(lower(plain(wb.display(id, rows[i], col))));
+        }
+        switch (calc) {
+            case Calc::Filled: return whole(full);
+            case Calc::Blank: return whole(count - full);
+            case Calc::Unique: return whole(int(seen.size()));
+            case Calc::PercentFilled: return percent(full);
+            case Calc::PercentBlank: return percent(count - full);
+            case Calc::Checked: return whole(on);
+            case Calc::Unchecked: return whole(count - on);
+            default: return percent(on);
+        }
+    }
+    // As in Excel, text counts for nothing and a mistake in one cell shows in the answer
+    std::vector<double> x;
+    int first = -1;
+    for (int i = 0; i < count; ++i) {
+        const Value& v = s->at(rows[i], col).value;
+        if (v.isError()) { out.text = wb.display(id, rows[i], col); out.error = true; return out; }
+        if (!v.isNumber()) continue;
+        if (first < 0) first = rows[i];
+        x.push_back(v.num());
+    }
+    if (x.empty() || (calc == Calc::Deviation && x.size() < 2)) return out;
+    const double sum = std::accumulate(x.begin(), x.end(), 0.0), mean = sum / double(x.size());
+    double r = 0;
+    switch (calc) {
+        case Calc::Sum: r = sum; break;
+        case Calc::Average: r = mean; break;
+        case Calc::Median: {
+            const size_t m = x.size() / 2;
+            std::nth_element(x.begin(), x.begin() + m, x.end());
+            r = x[m];
+            if (x.size() % 2 == 0) r = (r + *std::max_element(x.begin(), x.begin() + m)) / 2;
+            break;
+        }
+        case Calc::Min: r = *std::min_element(x.begin(), x.end()); break;
+        case Calc::Max: r = *std::max_element(x.begin(), x.end()); break;
+        case Calc::Spread: r = *std::max_element(x.begin(), x.end()) - *std::min_element(x.begin(), x.end()); break;
+        default: { double d = 0; for (double v : x) d += (v - mean) * (v - mean); r = std::sqrt(d / double(x.size() - 1)); }
+    }
+    if (!std::isfinite(r)) { out.text = "#NUM!"; out.error = true; return out; }
+    // It looks like the numbers it comes from, with decimals where whole numbers give a fraction
+    std::string f = wb.formatAt(*s, first, col);
+    const ColumnType* t = s->typeAt(first, col);
+    if (t && t->kind == Kind::Whole) f = t->format;
+    if (isDateFormat(f) && calc != Calc::Min && calc != Calc::Max) f.clear();
+    const bool general = f.empty() || f == "General" || f == "@";
+    if (general) { f.clear(); r = std::round(r * 1e10) / 1e10; }  // 0.1 + 0.2
+    if (calc == Calc::Average || calc == Calc::Median || calc == Calc::Deviation || (t && t->kind == Kind::Whole)) {
+        if (general) { if (std::abs(r) >= 0.01) r = std::round(r * 100) / 100; }
+        else if (const double shown = f.find('%') == f.npos ? r : r * 100; !isDateFormat(f) && f.find('.') == f.npos && std::abs(shown - std::round(shown)) > 1e-9 * std::max(1.0, std::abs(shown))) f = changeDecimals(changeDecimals(f, 1), 1);
+    }
+    out.text = formatValue(Value::number(r), f, &out.red);
+    return out;
 }
 
 // ---- about columns ----

@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.12.
+kept in one SQLite file. Version 0.13.
 
 ## What works
 
@@ -31,7 +31,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.12.0_amd64.deb
+    sudo apt install ./cells_0.13.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -155,6 +155,12 @@ and `the past week`. A condition with no value yet is left out.
 **Group** puts rows with the same value together under a heading with a count. Click a heading to
 close or open it. Each group gets its own color, which its rows carry along their left edge. Right-click
 a heading to choose another one. After twelve groups the automatic colors start again.
+
+Each group ends with a summary row. Click a column in it to choose what it shows: sum, average, median,
+min, max, range or standard deviation for numbers, the earliest, latest and days between for dates, how many
+are checked for check boxes, and for most columns how many cells are filled, empty or different. The choice counts for every
+group, uses only the rows that match the filter, and still shows when the group is closed. Summaries aren't cells, so formulas
+can't refer to them. The Group box and the **Data** menu can hide the rows.
 
 Neither one moves or deletes anything: row numbers stay with their rows, and formulas give the same
 answers. Copying, clearing, filling, formatting and deleting rows leave hidden rows alone. Formatting a

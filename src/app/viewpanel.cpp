@@ -1,6 +1,7 @@
 #include "viewpanel.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
 #include <QHBoxLayout>
@@ -438,6 +439,12 @@ void ViewPanel::rebuild() {
             row->addWidget(bin);
             v->addLayout(row);
         }
+        auto* sums = new QCheckBox(tr("Summary row in each group"));
+        sums->setObjectName("summaryRow");
+        sums->setChecked(view_.summaryRow);
+        connect(sums, &QCheckBox::toggled, this, [this](bool on) { view_.summaryRow = on; focus_ = "summaryRow"; apply(true); });
+        v->addWidget(sums);
+        if (view_.summaryRow) v->addWidget(note(tr("Click a column in a summary row to choose its sum, average, smallest, largest and more.")));
         if (view_.groupBy.size() < kMaxGroupBy && int(view_.groupBy.size()) < columns_) foot->addWidget(press(tr("Add column"), "addGroup", [this] {
             for (int k = 0; k < columns_; ++k) {  // the next column that isn't used yet
                 const int c = (view_.groupBy.back().col + 1 + k) % columns_;

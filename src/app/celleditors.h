@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 
+#include "arrange.h"
 #include "coltype.h"
 
 class QCalendarWidget;
@@ -16,6 +17,7 @@ class QVBoxLayout;
 class RichEdit;
 
 QString kindTitle(cells::Kind k);
+QString calcTitle(cells::Calc c, cells::ColumnKind k, bool brief = false);  // brief: beside the answer
 QString kindIcon(cells::Kind k);
 // An option as a colored tag. A color below 0 is for text that isn't one of the options.
 int tagWidth(const QFontMetrics& fm, const QString& name, double zoom = 1);

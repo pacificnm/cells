@@ -750,7 +750,8 @@ void Workbook::setView(int id, View v) {
     std::erase_if(v.groupBy, [](auto& g) { return g.col < 0 || g.col >= kMaxCols; });
     if (v.groupBy.size() > kMaxGroupBy) v.groupBy.resize(kMaxGroupBy);
     std::erase_if(v.colors, [](auto& c) { return c.col < 0 || c.col >= kMaxCols; });
-    if (v.empty()) { View none; none.colors = std::move(v.colors); v = std::move(none); }
+    std::erase_if(v.summaries, [](auto& s) { return s.col < 0 || s.col >= kMaxCols || s.calc == Calc::None; });
+    if (v.empty()) v.all = true;
     begin();
     if (Sheet* s = touch(id)) s->view = std::move(v);
     commit();

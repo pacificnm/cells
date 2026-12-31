@@ -97,7 +97,7 @@ class UiTests : public QObject {
         const auto& a = g()->arrangement();
         if (!a.on) return "all";
         QStringList l;
-        for (int k = 0; k < a.header + int(a.lines.size()); ++k) if (auto* h = a.groupAt(k)) l << QString("[%1 %2]").arg(h->label.empty() ? "-" : qs(h->label)).arg(h->count); else l << QString::number(a.rowOf(k) + 1);
+        for (int k = 0; k < a.header + int(a.lines.size()); ++k) if (auto* h = a.groupAt(k)) l << QString("[%1 %2]").arg(h->label.empty() ? "-" : qs(h->label)).arg(h->count); else if (!a.summaryAt(k)) l << QString::number(a.rowOf(k) + 1);
         return l.join(' ');
     }
     template <class T> T* part(const char* name) { QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QTest::qWait(5); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); return w->viewPanel()->findChild<T*>(name); }
@@ -626,6 +626,77 @@ private slots:
         QCOMPARE(topButton("groupButton")->text(), "Grouped by State");
         shot("group-titles");
     }
+    void groupSummaries() {
+        tasks();
+        w->workbook().setInput(sheet(), 0, 5, "Paid"); w->workbook().setInput(sheet(), 0, 6, "Ready");
+        const char* paid[] = {"120", "45.5", "300", "80", "60", "150", "95", "40"};
+        for (int r = 0; r < 8; ++r) { w->workbook().setInput(sheet(), r + 1, 5, paid[r]); w->workbook().setInput(sheet(), r + 1, 6, r % 3 ? "TRUE" : "FALSE"); }
+        ColumnType money; money.kind = Kind::Currency; money.setLook({}); w->workbook().setColumnType(sheet(), 5, money);
+        ColumnType tick; tick.kind = Kind::Checkbox; w->workbook().setColumnType(sheet(), 6, tick);
+        View v; v.groupBy = {{1, false}}; w->workbook().setView(sheet(), v); g()->refresh();
+        QCOMPARE(lines(), "1 [Done 2] 3 6 [Open 4] 2 4 7 9 [Waiting 2] 5 8");
+        shot("summary-none");
+        auto foot = [&](int n) { const auto& a = g()->arrangement(); for (int k = 0; k < a.lineCount(); ++k) if (a.summaryAt(k) && !n--) return k; return -1; };
+        auto all = [&](int c) { QStringList l; for (int n = 0; foot(n) >= 0; ++n) l << g()->summaryText(foot(n), c); return l.join(' '); };
+        QCOMPARE(g()->lineY(foot(0)), g()->cellRect(5, 0).bottom() + 1);  // under the last row of its group
+        // A click on a column opens its menu
+        QStringList offered;
+        auto choose = [&](int n, int c, const char* calc, const char* shotAs = nullptr) {
+            bool found = false;
+            offered.clear();
+            QTimer::singleShot(120, this, [&] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return;
+                if (const auto d = qEnvironmentVariable("CELLS_SHOTS"); shotAs && !d.isEmpty()) m->grab().save(d + "/" + shotAs + ".png");
+                for (auto* a : m->actions()) { if (a->objectName().startsWith("calc_")) offered << a->text(); if (a->objectName() == calc) { found = true; a->trigger(); break; } } m->close(); });
+            QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->summaryRect(foot(n), c).center());
+            QVERIFY2(found, calc);
+        };
+        const int row = g()->row();
+        choose(1, 3, "calc_sum"); QCOMPARE(all(3), "3.5 18 2.5"); QCOMPARE(g()->row(), row);
+        choose(0, 5, "calc_average", "summary-menu"); QCOMPARE(all(5), "$52.75 $152.50 $87.50");
+        choose(0, 4, "calc_max"); QCOMPARE(all(4), "1/2/2027 1/9/2027 1/7/2027");
+        choose(2, 6, "calc_checked"); QCOMPARE(offered, QStringList({"None", "Checked"})); QCOMPARE(all(6), "2 3 0");
+        choose(0, 0, "calc_filled"); QCOMPARE(all(0), "2 4 2");
+        choose(0, 2, "calc_unique"); QCOMPARE(all(2), "2 2 2");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(all(2), "  "); QTest::keyClick(g(), Qt::Key_Y, Qt::ControlModifier);
+        shot("summary");
+        // It follows the cells, also while the row is still being filled in
+        click(3, 3); type("20"); QCOMPARE(all(3), "3.5 28 2.5"); QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(all(3), "3.5 18 2.5");
+        // Closed groups keep theirs, and the summary rows can't be selected
+        clickGroup(1); QCOMPARE(lines(), "1 [Done 2] 3 6 [Open 4] [Waiting 2] 5 8"); QCOMPARE(all(3), "3.5 18 2.5");
+        click(5, 3); QTest::keyClick(g(), Qt::Key_Down); QCOMPARE(g()->row(), 4); clickGroup(1);
+        click(2, 3); click(1, 3, Qt::ShiftModifier); w->copy(false); QCOMPARE(QApplication::clipboard()->text(), "1.5\n2\n3\n"); QTest::keyClick(g(), Qt::Key_Escape);
+        // Right-click works as well, and hides the rows
+        {
+            const int l = foot(0); const QPoint at = g()->summaryRect(l, 3).center();
+            QTimer::singleShot(120, [] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; for (auto* a : m->actions()) if (a->text() == "Hide summary rows") { a->trigger(); break; } m->close(); });
+            QContextMenuEvent e(QContextMenuEvent::Mouse, at, vp()->mapToGlobal(at));
+            QApplication::sendEvent(vp(), &e);
+            QCOMPARE(foot(0), -1);
+            QTest::mouseClick(topButton("groupButton"), Qt::LeftButton); shot("summary-off");
+            part<QAbstractButton>("summaryRow")->click(); QCOMPARE(all(3), "3.5 18 2.5"); shot("summary-box"); w->viewPanel()->shut();
+        }
+        // From the column's header
+        {
+            click(1, 3);
+            QTimer::singleShot(120, [] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; auto* s = m->findChild<QMenu*>("groupSummary"); if (s) for (auto* a : s->actions()) if (a->objectName() == "calc_min") a->trigger(); m->close(); });
+            g()->selectRange({0, 3, kMaxRows - 1, 3}, 1, 3);
+            emit g()->menuRequested(vp()->mapToGlobal(QPoint(200, 10)), 2);
+            QCOMPARE(all(3), "1.5 1 0.5");
+        }
+        // Two levels, frozen columns, dark colors, scrolled sideways
+        v = w->workbook().sheet(sheet())->view; v.groupBy.push_back({2, false}); w->workbook().setView(sheet(), v); g()->refresh();
+        shot("summary-two");
+        w->workbook().setFreeze(sheet(), 1, 1); g()->refresh(); w->resize(620, 500); g()->scrollTo(1, 9); MainWindow::applyTheme(2); shot("summary-dark"); MainWindow::applyTheme(1);
+        // Titles in place of the row of names
+        w->resize(1100, 640);
+        {
+            auto& b = w->workbook(); const int id = sheet();
+            const char* names[] = {"Task", "Status", "Owner", "Hours", "Due", "Paid", "Ready"};
+            b.begin(); b.setFreeze(id, 0, 0); b.setNameRows(id, 0); b.deleteLines(id, true, 0, 1); for (int c = 0; c < 7; ++c) b.setColumnTitle(id, c, names[c]); b.setSize(id, false, 4, 4, 130);
+            v.groupBy.pop_back(); v.summaries = {{3, Calc::Sum}, {4, Calc::Max}, {5, Calc::Sum}, {6, Calc::Checked}}; b.setView(id, v); b.commit();
+        }
+        g()->refresh(); w->goTo("A1"); QCOMPARE(all(5), "$105.50 $610.00 $175.00"); g()->verticalScrollBar()->setValue(0); shot("summary-titles");
+    }
     void anythingGoes() {  // many random steps with filters and groups on: nothing may crash, or leave the selection out of sight
         tasks();
         unsigned seed = 11;
@@ -640,6 +711,7 @@ private slots:
                     for (int k = rnd(3); k > 0; --k) v.conditions.push_back({rnd(6), ops[rnd(7)], values[rnd(7)]});
                     if (rnd(4) == 0) v.sets.push_back({rnd(2) == 0, {{rnd(6), ops[rnd(7)], values[rnd(7)]}}});
                     for (int k = rnd(4); k > 0; --k) v.groupBy.push_back({rnd(6), rnd(2) == 0});
+                    v.summaryRow = rnd(4) != 0; for (int k = rnd(3); k > 0; --k) v.setSummary(rnd(6), Calc(rnd(kCalcCount)));
                     w->workbook().setView(sheet(), v); g()->refresh();
                     break;
                 }
@@ -657,14 +729,15 @@ private slots:
                     emit g()->menuRequested(vp()->mapToGlobal(QPoint(80, 80)), 1);
                     break;
                 }
-                case 9: drag(QPoint(60 + rnd(500), 40 + rnd(400)), QPoint(60 + rnd(500), 40 + rnd(400))); break;
+                case 9: QTimer::singleShot(0, [] { if (auto* m = QApplication::activePopupWidget()) m->close(); });  // the menu of a summary row
+                    drag(QPoint(60 + rnd(500), 40 + rnd(400)), QPoint(60 + rnd(500), 40 + rnd(400))); break;
                 default: QTest::keyClick(g(), Qt::Key(keys[rnd(10)]), rnd(3) ? Qt::NoModifier : rnd(2) ? Qt::ShiftModifier : Qt::ControlModifier);
             }
             if (g()->editing()) w->cancelEdit();
             vp()->repaint();
             const auto& a = g()->arrangement();
             QVERIFY2(!a.on || a.lineOf(g()->row()) >= 0, qPrintable(QString("step %1").arg(i)));
-            if (a.on) for (int l = 0; l < a.header + int(a.lines.size()) + 3; ++l) QVERIFY((a.rowOf(l) < 0) == (a.groupAt(l) != nullptr) && (a.rowOf(l) < 0 || a.lineOf(a.rowOf(l)) == l));
+            if (a.on) for (int l = 0; l < a.header + int(a.lines.size()) + 3; ++l) QVERIFY((a.rowOf(l) < 0) == (a.groupAt(l) || a.summaryAt(l)) && (a.rowOf(l) < 0 || a.lineOf(a.rowOf(l)) == l));
         }
     }
     void arrangedSheetStaysQuick() {
@@ -676,6 +749,7 @@ private slots:
         t.start();
         b.setView(sheet(), {true, {{2, Match::Greater, "100"}}, {}, {{1, false}}});
         g()->refresh();
+        { View v = b.sheet(sheet())->view; for (int c = 0; c < 10; ++c) v.setSummary(c, Calc(1 + c)); b.setView(sheet(), v); g()->refresh(); vp()->repaint(); }
         qInfo() << "ms to filter and group 50,000 rows:" << t.elapsed();
         QCOMPARE(g()->arrangement().groups.size(), size_t(500));
         t.restart();
@@ -1880,7 +1954,11 @@ private slots:
         r = run("set_view", R"j({"match":"all","filters":[{"column":"B","test":"is","value":"Open"},{"column":"D","test":"greater","value":2}],"group_by":[{"column":"C"}]})j");
         QCOMPARE(r, QString("3 of 8 rows show."));
         QCOMPARE(lines().count('['), 2);
+        run("set_view", R"j({"filters":[],"group_by":[{"column":"B"}],"summaries":[{"column":"D","calculation":"average"},{"column":"E","calculation":"max"}]})j");
+        QVERIFY(!bad); QVERIFY(w->workbook().sheet(sheet())->view.summary(3) == Calc::Average && w->workbook().sheet(sheet())->view.summary(4) == Calc::Max);
+        run("set_view", R"j({"filters":[],"group_by":[{"column":"B"}],"summaries":[{"column":"D","calculation":"most"}]})j"); QVERIFY(bad);
         run("set_view", R"j({"filters":[],"group_by":[]})j");
+        QVERIFY(w->workbook().sheet(sheet())->view.summary(3) == Calc::Average);  // kept for the next time
         QCOMPARE(lines(), QString("all"));
         run("change_rows_or_columns", R"j({"action":"insert","kind":"rows","at":1,"count":2})j");
         QCOMPARE(shown(2, 0), QString("Task"));

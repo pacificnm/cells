@@ -191,12 +191,14 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
                 if (op.size() == 7 && op[0] == '#' && op.find_first_not_of("0123456789abcdef", 1) == op.npos) v.setColor(int(col), q.text(6), int(std::strtol(op.c_str() + 1, nullptr, 16)));
                 continue;
             }
+            if (kind == "summary") { if (Calc c; calcFromName(op, c)) v.setSummary(int(col), c); continue; }
+            if (kind == "summary_row") { v.summaryRow = op != "off"; continue; }
             Condition c{int(col), Match::Is, q.text(6)};
             if (kind != "condition" || !matchFromName(op, c.op)) continue;
             if (q.null(3)) v.conditions.push_back(c);
             else if (const auto p = sets.find({i->first, q.num(3)}); p != sets.end()) v.sets[p->second].conditions.push_back(c);
         }
-        for (auto& [id, sh] : wb.sheets_) if (sh->view.empty()) { View none; none.colors = std::move(sh->view.colors); sh->view = std::move(none); }
+        for (auto& [id, sh] : wb.sheets_) if (sh->view.empty()) sh->view.all = true;
     }
     if (hasPrimary(db_)) {
         Stmt s(db_, "SELECT id, primary_col FROM tab WHERE primary_col IS NOT NULL");
@@ -446,7 +448,7 @@ bool Storage::write(const Job& j, std::string& error) {
     bool views = hasViews(db_);
     for (auto& sh : j.layouts) {
         const View& v = sh->view;
-        const bool nothing = v.empty() && v.colors.empty();
+        const bool nothing = v == View();
         if (!views) { if (nothing) continue; if (!sql(db_, kViews)) return fail(); views = true; }
         for (const char* t : {"DELETE FROM view WHERE sheet_id=?", "DELETE FROM view_rule WHERE sheet_id=?"}) { Stmt d(db_, t); d.bind(1, sh->id); if (!d.exec()) return fail(); }
         if (nothing) continue;
@@ -470,6 +472,8 @@ bool Storage::write(const Job& j, std::string& error) {
         }
         for (auto& g : v.groupBy) if (!put("group", -1, g.col, g.descending ? "desc" : "asc", {})) return fail();
         for (auto& g : v.colors) { char hex[8]; std::snprintf(hex, sizeof hex, "#%06x", unsigned(g.color) & 0xFFFFFF); if (!put("color", -1, g.col, hex, g.value)) return fail(); }
+        for (auto& g : v.summaries) if (!put("summary", -1, g.col, calcName(g.calc), {})) return fail();
+        if (!v.summaryRow && !put("summary_row", -1, -1, "off", {})) return fail();
     }
     if (j.names) {
         Stmt s(db_, "INSERT OR REPLACE INTO meta VALUES ('name_rows', ?)");

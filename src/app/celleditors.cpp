@@ -29,6 +29,24 @@ QString kindTitle(Kind k) {
         QT_TRANSLATE_NOOP("Kind", "Currency"), QT_TRANSLATE_NOOP("Kind", "Percent"), QT_TRANSLATE_NOOP("Kind", "Whole number"), QT_TRANSLATE_NOOP("Kind", "Decimal number"), QT_TRANSLATE_NOOP("Kind", "Link to another sheet")};
     return QCoreApplication::translate("Kind", n[int(k)]);
 }
+QString calcTitle(Calc c, ColumnKind k, bool brief) {
+    auto t = [](const char* s) { return QCoreApplication::translate("Calc", s); };
+    if (k == ColumnKind::Date && c == Calc::Min) return t(QT_TRANSLATE_NOOP("Calc", "Earliest"));
+    if (k == ColumnKind::Date && c == Calc::Max) return t(QT_TRANSLATE_NOOP("Calc", "Latest"));
+    if (k == ColumnKind::Date && c == Calc::Spread) return brief ? t(QT_TRANSLATE_NOOP("Calc", "Days")) : t(QT_TRANSLATE_NOOP("Calc", "Days between"));
+    static const char* const full[kCalcCount] = {QT_TRANSLATE_NOOP("Calc", "None"), QT_TRANSLATE_NOOP("Calc", "Sum"), QT_TRANSLATE_NOOP("Calc", "Average"), QT_TRANSLATE_NOOP("Calc", "Median"), QT_TRANSLATE_NOOP("Calc", "Min"), QT_TRANSLATE_NOOP("Calc", "Max"),
+        QT_TRANSLATE_NOOP("Calc", "Range"), QT_TRANSLATE_NOOP("Calc", "Standard deviation"), QT_TRANSLATE_NOOP("Calc", "Filled"), QT_TRANSLATE_NOOP("Calc", "Empty"), QT_TRANSLATE_NOOP("Calc", "Unique"),
+        QT_TRANSLATE_NOOP("Calc", "Percent filled"), QT_TRANSLATE_NOOP("Calc", "Percent empty"), QT_TRANSLATE_NOOP("Calc", "Checked"), QT_TRANSLATE_NOOP("Calc", "Not checked"), QT_TRANSLATE_NOOP("Calc", "Percent checked")};
+    if (brief) switch (c) {  // the percent sign is in the answer
+        case Calc::Average: return t(QT_TRANSLATE_NOOP("Calc", "Avg"));
+        case Calc::Deviation: return t(QT_TRANSLATE_NOOP("Calc", "Std dev"));
+        case Calc::PercentFilled: return t(full[int(Calc::Filled)]);
+        case Calc::PercentBlank: return t(full[int(Calc::Blank)]);
+        case Calc::PercentChecked: return t(full[int(Calc::Checked)]);
+        default: break;
+    }
+    return t(full[int(c)]);
+}
 QString kindIcon(Kind k) {
     static const char* const n[kKindCount] = {"kany", "ktext", "kselect", "kmulti", "klong", "kdate", "kcheck", "kphone", "kmail", "klink", "kmoney", "kpercent", "kwhole", "kdecimal", "krows"};
     return n[int(k)];

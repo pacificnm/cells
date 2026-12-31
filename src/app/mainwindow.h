@@ -107,6 +107,8 @@ private:
     void lines(bool rows, bool insert, bool below = false);  // below is for inserting rows
     void cellMenu(const QPoint& at, int area);
     void useAsTitles(int row);  // the row's cells become the column titles
+    void summaryMenu(QMenu& m, int col);  // what the summary rows show for a column
+    void setSummaryRows(bool on);
     void groupColorMenu(QMenu& m, const cells::GroupLine& g);
     void tabMenu(const QPoint& at);
     void findDialog();

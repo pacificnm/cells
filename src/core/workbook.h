@@ -119,6 +119,7 @@ public:
     const Style& style(int id) const { return styles_[id >= 0 && id < int(styles_.size()) ? id : 0]; }
     const Style& styleAt(int sheet, int r, int c) const;
     int internStyle(const Style& s);
+    const std::string& formatAt(const Sheet& s, int r, int c) const;  // with the column's type
     const std::vector<Style>& styles() const { return styles_; }
     std::vector<CellKey> find(int sheet, const std::string& text, bool matchCase, bool whole) const;
     int replaceAll(int sheet, const std::string& text, const std::string& with, bool matchCase, bool whole);
@@ -159,7 +160,6 @@ private:
     void followNames();  // links follow a row whose name changed
     Value linkValue(const ColumnType& t, const Value& v, const std::string& shown) const;
     std::string nameAt(const Sheet& s, int r) const;
-    const std::string& formatAt(const Sheet& s, int r, int c) const;
     int apply(const Step& s, bool forward);
     void settle(const std::unordered_map<int, std::shared_ptr<const Sheet>>& before, bool all);
     void link(CellKey k, const ExprPtr& e, bool on);

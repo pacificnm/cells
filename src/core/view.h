@@ -40,16 +40,31 @@ struct GroupColor {  // chosen by the person; other groups get theirs on their o
     bool operator==(const GroupColor&) const = default;
 };
 
+// What the summary row of each group works out for a column.
+enum class Calc : uint8_t { None, Sum, Average, Median, Min, Max, Spread, Deviation, Filled, Blank, Unique, PercentFilled, PercentBlank, Checked, Unchecked, PercentChecked };
+constexpr int kCalcCount = 16;
+const char* calcName(Calc c);  // as saved in the file
+bool calcFromName(const std::string& s, Calc& out);
+struct Summary {
+    int col = 0;
+    Calc calc = Calc::None;
+    bool operator==(const Summary&) const = default;
+};
+
 struct View {
     bool all = true;  // every condition has to match, or any of them
     std::vector<Condition> conditions;
     std::vector<ConditionSet> sets;
     std::vector<GroupBy> groupBy;
     std::vector<GroupColor> colors;  // kept when grouping stops, for the next time
+    std::vector<Summary> summaries;  // one for a column at most; kept as well
+    bool summaryRow = true;          // every group ends with a row for them
     bool empty() const { return conditions.empty() && sets.empty() && groupBy.empty(); }
     bool filters() const;  // some condition is complete
     std::vector<int> filterCols() const;  // of complete conditions, each once
     void setColor(int col, const std::string& label, int color);  // -1: automatic again
+    Calc summary(int col) const;
+    void setSummary(int col, Calc c);
     // Gives each column its new number. Rules for a column that gets -1 go away.
     void remap(const std::function<int(int)>& fn);
     bool operator==(const View&) const = default;

@@ -253,8 +253,8 @@ static void views() {
         const Arrangement x = arrange(w, a, keep, closed);
         std::string o;
         if (!x.on) return std::string("off");
-        for (int l : x.lines) { if (!o.empty()) o += ' '; if (l >= 0) o += std::to_string(l + 1); else { auto& g = x.groups[~l]; o += std::string(g.level, '>') + "[" + (g.label.empty() ? "-" : g.label) + " " + std::to_string(g.count) + (g.open ? "]" : " closed]"); } }
-        for (int l = 0; l < x.header + int(x.lines.size()) + 3; ++l) { const int r = x.rowOf(l); if ((r < 0) != (x.groupAt(l) != nullptr) || (r >= 0 && x.lineOf(r) != l)) o += " BAD LINE " + std::to_string(l); }
+        for (int l : x.lines) { if (l < 0 && ~l >= kSummaryLine) continue; if (!o.empty()) o += ' '; if (l >= 0) o += std::to_string(l + 1); else { auto& g = x.groups[~l]; o += std::string(g.level, '>') + "[" + (g.label.empty() ? "-" : g.label) + " " + std::to_string(g.count) + (g.open ? "]" : " closed]"); } }
+        for (int l = 0; l < x.header + int(x.lines.size()) + 3; ++l) { const int r = x.rowOf(l); if ((r < 0) != (x.groupAt(l) || x.summaryAt(l)) || (x.groupAt(l) && x.summaryAt(l)) || (r >= 0 && x.lineOf(r) != l)) o += " BAD LINE " + std::to_string(l); }
         return o;
     };
     auto one = [&](int c, Match m, const std::string& v = {}) { return show({true, {{c, m, v}}, {}, {}}); };
@@ -288,6 +288,38 @@ static void views() {
     by.setColor(1, "", -1); by.groupBy = {}; EQ(colors(by), ""); OK(w.sheet(a)->view.empty() && w.sheet(a)->view.colors.size() == 1);  // kept for the next time
     by.groupBy = {{4, false}, {1, false}}; OK(colors(by).find("done=123456*") != std::string::npos);
     w.insertLines(a, false, 0, 1); OK(w.sheet(a)->view.colors[0].col == 2); w.undo(); w.deleteLines(a, false, 1, 1); OK(w.sheet(a)->view.colors.empty()); w.undo();
+    { View v = by; v.setSummary(2, Calc::Sum); w.setView(a, v); w.insertLines(a, false, 0, 1); OK(w.sheet(a)->view.summary(3) == Calc::Sum); w.undo(); w.deleteLines(a, false, 2, 1); OK(w.sheet(a)->view.summaries.empty()); w.undo(); w.undo(); }
+    // Summaries: each group that shows ends with one, the innermost first
+    auto sums = [&](const View& v, int col) {
+        w.setView(a, v);
+        const Arrangement x = arrange(w, a, keep, closed);
+        std::string o;
+        for (int l : x.lines) if (l < 0 && ~l >= kSummaryLine) { auto& g = x.groups[~l - kSummaryLine]; const auto s = summarize(w, a, &x.order[g.first], g.count, col, v.summary(col)); o += (o.empty() ? "" : " ") + (g.label.empty() ? "-" : g.label) + "=" + s.text; }
+        return o;
+    };
+    auto calc = [&](int col, Calc c) { View v{true, {}, {}, {{1, false}}}; v.setSummary(col, c); return sums(v, col); };
+    // done: 1.5 and 2; Open: 3, 10 and nothing; blank: 2
+    EQ(calc(2, Calc::Sum), "done=3.5 Open=13 -=2"); EQ(calc(2, Calc::Average), "done=1.75 Open=6.5 -=2"); EQ(calc(2, Calc::Median), "done=1.75 Open=6.5 -=2"); EQ(calc(2, Calc::Min), "done=1.5 Open=3 -=2");
+    EQ(calc(2, Calc::Max), "done=2 Open=10 -=2"); EQ(calc(2, Calc::Spread), "done=0.5 Open=7 -=0"); EQ(calc(2, Calc::Deviation), "done=0.35 Open=4.95 -=");
+    EQ(calc(2, Calc::Filled), "done=2 Open=2 -=1"); EQ(calc(2, Calc::Blank), "done=0 Open=1 -=0"); EQ(calc(2, Calc::PercentFilled), "done=100% Open=66.7% -=100%"); EQ(calc(2, Calc::PercentBlank), "done=0% Open=33.3% -=0%");
+    EQ(calc(4, Calc::Unique), "done=2 Open=1 -=1"); EQ(calc(4, Calc::Sum), "done= Open= -="); EQ(calc(2, Calc::None), "done= Open= -=");
+    EQ(calc(3, Calc::Min), "done=5/3/2026 Open=4/9/2026 -="); EQ(calc(3, Calc::Max), "done=6/1/2026 Open=5/3/2026 -="); EQ(calc(3, Calc::Spread), "done=29 Open=24 -=");
+    t.set("C3", "=1/0"); EQ(calc(2, Calc::Sum), "done=#DIV/0! Open=13 -=2"); EQ(calc(2, Calc::Filled), "done=2 Open=2 -=1"); w.undo(); w.undo(); w.undo();
+    {
+        View v = two; v.setSummary(2, Calc::Sum);
+        EQ(sums(v, 2), "Bo=1.5 Cy=2 done=3.5 Ann=3 -=10 Open=13 Ann=2 -=2");
+        closed = {"1:done\n", "1:open\n4:ann\n"}; EQ(sums(v, 2), "done=3.5 Ann=3 -=10 Open=13 Ann=2 -=2"); closed = {"1:done\n", "1:open\n", "1:\n"}; EQ(sums(v, 2), "done=3.5 Open=13 -=2"); closed.clear();
+        v.conditions = {{4, Match::Is, "Ann"}}; EQ(sums(v, 2), "Ann=3 Open=3 Ann=2 -=2");  // only the rows that match
+        v.summaryRow = false; EQ(sums(v, 2), ""); v.conditions = {{0, Match::Is, "nothing"}}; v.summaryRow = true; EQ(sums(v, 2), "");
+        v.setSummary(2, Calc::Max); v.setSummary(3, Calc::Min); OK(v.summaries.size() == 2 && v.summary(2) == Calc::Max); v.setSummary(3, Calc::None); OK(v.summaries.size() == 1 && v.summary(3) == Calc::None);
+        // The look of the column
+        auto typed = [&](Kind k, int decimals, Calc c) { ColumnType y; y.kind = k; NumberLook l; l.decimals = decimals; y.setLook(l); w.setColumnType(a, 2, y); const auto o = calc(2, c); w.undo(); w.undo(); return o; };
+        EQ(typed(Kind::Currency, 2, Calc::Sum), "done=$3.50 Open=$13.00 -=$2.00"); EQ(typed(Kind::Currency, 0, Calc::Average), "done=$1.75 Open=$6.50 -=$2"); EQ(typed(Kind::Percent, 0, Calc::Max), "done=200% Open=1,000% -=200%");
+        EQ(typed(Kind::Whole, 0, Calc::Average), "done=1.75 Open=6.50 -=2"); EQ(typed(Kind::Whole, 0, Calc::Sum), "done=3.50 Open=13 -=2"); EQ(typed(Kind::Decimal, 3, Calc::Min), "done=1.500 Open=3.000 -=2.000");
+        ColumnType box; box.kind = Kind::Checkbox; w.setColumnType(a, 6, box); w.setInput(a, 1, 6, "TRUE"); w.setInput(a, 3, 6, "FALSE");
+        EQ(calc(6, Calc::Checked), "done=0 Open=1 -=0"); EQ(calc(6, Calc::Unchecked), "done=2 Open=2 -=1"); EQ(calc(6, Calc::PercentChecked), "done=0% Open=33.3% -=0%");
+        for (int i = 0; i < 6; ++i) w.undo();
+    }
     // Words for dates
     const double d = serialFromDate(2026, 3, 31);
     auto days = [&](const char* x) { double p, q; if (!dateWords(x, d, p, q)) return std::string("no"); return formatValue(Value::number(p), "m/d/yyyy") + (p == q ? "" : " to " + formatValue(Value::number(q), "m/d/yyyy")); };
@@ -296,7 +328,7 @@ static void views() {
     t.set("D5", "=TODAY()-3"); EQ(one(3, Match::Within, "the past week"), "5"); EQ(one(3, Match::Is, "3 days ago"), "5"); w.undo(); w.undo(); w.undo();
     // Undo, columns that move, and copies
     auto cols = [&](int s) { const View& v = w.sheet(s)->view; std::string o = std::to_string(w.sheet(s)->nameRows) + ":"; for (auto& c : v.conditions) o += colName(c.col); o += '|'; for (auto& g : v.sets) for (auto& c : g.conditions) o += colName(c.col); o += '|'; for (auto& g : v.groupBy) o += colName(g.col); return o; };
-    const View full{false, {{1, Match::Is, "Open"}, {3, Match::Within, "this year"}}, {{true, {{4, Match::AnyOf, "Ann\nBo"}, {2, Match::Empty, ""}}}}, {{1, true}, {4, false}}, {{1, "it's open", 0x00FF7F}, {4, "", 0}}};
+    const View full{false, {{1, Match::Is, "Open"}, {3, Match::Within, "this year"}}, {{true, {{4, Match::AnyOf, "Ann\nBo"}, {2, Match::Empty, ""}}}}, {{1, true}, {4, false}}, {{1, "it's open", 0x00FF7F}, {4, "", 0}}, {{2, Calc::Average}, {0, Calc::Unique}}, false};
     w.setView(a, full); EQ(cols(a), "1:BD|EC|BE"); w.setView(a, {}); EQ(cols(a), "1:||"); w.undo(); EQ(cols(a), "1:BD|EC|BE");
     w.insertLines(a, false, 2, 1); EQ(cols(a), "1:BE|FD|BF"); w.undo(); w.deleteLines(a, false, 1, 1); EQ(cols(a), "1:C|DB|D"); w.undo();
     w.insertLines(a, true, 0, 2); EQ(cols(a), "3:BD|EC|BE"); w.undo(); w.insertLines(a, true, 1, 2); EQ(cols(a), "1:BD|EC|BE"); w.undo(); w.deleteLines(a, true, 0, 1); EQ(cols(a), "0:BD|EC|BE"); w.undo();
@@ -318,8 +350,8 @@ static void views() {
     w.saveAs((dir / "views2.cells").string(), &err); EQ(tables(), "0");
     { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view.empty()); v.setView(a, full); OK(v.flush(&err)); EQ(err, ""); }
     EQ(tables(), "2");
-    { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view == full); OK(v.sheet(t.b)->view.empty()); View only; only.colors = full.colors; v.setView(a, only); OK(v.flush(&err)); }
-    { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view.empty() && v.sheet(a)->view.colors == full.colors); v.setView(a, {}); OK(v.flush(&err)); }
+    { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view == full); OK(v.sheet(t.b)->view.empty()); View only; only.colors = full.colors; only.summaries = full.summaries; v.setView(a, only); OK(v.flush(&err)); }
+    { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view.empty() && v.sheet(a)->view.colors == full.colors && v.sheet(a)->view.summaries == full.summaries && v.sheet(a)->view.summaryRow); v.setView(a, {}); OK(v.flush(&err)); }
     { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view.empty()); v.setView(a, full); v.removeSheet(a); OK(v.flush(&err)); EQ(err, ""); }
     { Workbook v; OK(v.open(p, &err)); OK(!v.sheet(a)); }
     fs::remove(p);

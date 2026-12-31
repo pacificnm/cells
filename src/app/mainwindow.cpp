@@ -850,13 +850,15 @@ void MainWindow::buildMenus() {
     auto* close = act("", tr("&Close all groups"), {}, [this] { grid_->openGroups(false); });
     auto* noFilter = act("", tr("Clear f&ilter"), {}, [this] { clearRules(true, false); });
     auto* noGroups = act("", tr("Clear gro&uping"), {}, [this] { clearRules(false, true); });
-    data->addActions({open, close, noFilter, noGroups});
+    auto* sums = act("", tr("Summary ro&ws"), {}, [this] { if (const Sheet* s = wb_->sheet(grid_->sheet())) setSummaryRows(!s->view.summaryRow); });
+    sums->setObjectName("summaryRows");
+    data->addActions({open, close, sums, noFilter, noGroups});
     connect(data, &QMenu::aboutToShow, this, [=, this] {
         const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
         const bool g = s && !s->view.groupBy.empty(), f = s && !(s->view.conditions.empty() && s->view.sets.empty());
-        open->setEnabled(g); close->setEnabled(g); noGroups->setEnabled(g); noFilter->setEnabled(f);
+        open->setEnabled(g); close->setEnabled(g); sums->setEnabled(g); sums->setCheckable(true); sums->setChecked(s && s->view.summaryRow); noGroups->setEnabled(g); noFilter->setEnabled(f);
     });
-    connect(data, &QMenu::aboutToHide, this, [=] { for (auto* a : {open, close, noFilter, noGroups}) a->setEnabled(true); });
+    connect(data, &QMenu::aboutToHide, this, [=] { for (auto* a : {open, close, sums, noFilter, noGroups}) a->setEnabled(true); });
     data->addSeparator();
     data->addAction(act("", tr("&Recalculate everything"), QKeySequence("F9"), [this] { if (commitEdit()) { wb_->engine().newRound(); wb_->recalcAll(); refresh(); } }));
 
@@ -1245,6 +1247,35 @@ void MainWindow::lines(bool rows, bool insert, bool below) {
         grid_->scrollTo(at, col);
     }
 }
+void MainWindow::setSummaryRows(bool on) {
+    change([&] {
+        View v = wb_->sheet(grid_->sheet())->view;
+        v.summaryRow = on;
+        wb_->setView(grid_->sheet(), v);
+    }, true);
+}
+void MainWindow::summaryMenu(QMenu& m, int col) {
+    const int id = grid_->sheet();
+    const Calc now = wb_->sheet(id)->view.summary(col);
+    const ColumnKind kind = columnKind(*wb_, id, col);
+    std::vector<Calc> all = calcsFor(kind);
+    if (now != Calc::None && std::find(all.begin(), all.end(), now) == all.end()) all.insert(all.begin(), now);  // chosen when the column held something else
+    all.insert(all.begin(), Calc::None);
+    for (Calc c : all) {
+        auto* a = m.addAction(calcTitle(c, kind), this, [this, id, col, c] {
+            change([&] {
+                View v = wb_->sheet(id)->view;
+                v.setSummary(col, c);
+                v.summaryRow = true;
+                wb_->setView(id, v);
+            }, true);
+        });
+        a->setObjectName(QString("calc_") + calcName(c));
+        a->setCheckable(true);
+        a->setChecked(c == now);
+        if (c == Calc::None || (c == Calc::Deviation || (c == Calc::Spread && kind == ColumnKind::Date))) m.addSeparator();
+    }
+}
 // The colors for one group, at the top of its menu.
 void MainWindow::groupColorMenu(QMenu& m, const GroupLine& g) {
     auto set = [this, g](int color) {
@@ -1314,8 +1345,22 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
         m.addAction(tr("Open all groups"), this, [this] { grid_->openGroups(true); });
         m.addAction(tr("Close all groups"), this, [this] { grid_->openGroups(false); });
         m.addSeparator();
+        auto* sums = m.addAction(tr("Summary rows"), this, [this] { setSummaryRows(!wb_->sheet(grid_->sheet())->view.summaryRow); });
+        sums->setCheckable(true);
+        sums->setChecked(wb_->sheet(grid_->sheet())->view.summaryRow);
         m.addAction(tr("Change grouping..."), this, [this] { if (viewPanel_->isHidden() || viewPanel_->mode() != ViewPanel::Group) showViewPanel(1); });
         m.addAction(tr("Clear grouping"), this, [this] { clearRules(false, true); });
+        m.exec(at);
+        return;
+    }
+    if (area == 4) {
+        if (const int c = grid_->menuCol(); c >= 0) {
+            auto* title = m.addAction(tr("Summary of %1").arg(fontMetrics().elidedText(qs(columnLabel(*wb_, grid_->sheet(), c)), Qt::ElideRight, 180).replace('&', "&&")));
+            title->setEnabled(false);
+            summaryMenu(m, c);
+            m.addSeparator();
+        }
+        m.addAction(tr("Hide summary rows"), this, [this] { setSummaryRows(false); });
         m.exec(at);
         return;
     }
@@ -1340,6 +1385,7 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
             change([&] { View v = wb_->sheet(grid_->sheet())->view; std::erase_if(v.groupBy, [&](auto& x) { return x.col == g.c0; }); wb_->setView(grid_->sheet(), v); }, true);
         });
         else m.addAction(tr("Group by this column"), this, [this, g] { showViewPanel(1, g.c0); })->setEnabled(by.size() < kMaxGroupBy);
+        if (!by.empty()) { auto* sum = m.addMenu(tr("Group summary")); sum->setObjectName("groupSummary"); summaryMenu(*sum, g.c0); }
         m.addSeparator();
     }
     m.addAction(tr("Cut"), this, [this] { copy(true); });

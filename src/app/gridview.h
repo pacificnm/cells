@@ -50,6 +50,9 @@ public:
     void keep(int from, int to);  // new empty rows show even if they don't match
     void openGroups(bool open);
     const std::optional<cells::GroupLine>& menuGroup() const { return menuGroup_; }  // the one whose menu was asked for
+    int menuCol() const { return menuCol_; }  // in a summary row, the column that was clicked
+    QRect summaryRect(int line, int col) const { return {xOf(col), yLine(line), cols_.size(col), rows_.size(line)}; }
+    QString summaryText(int line, int col) const;  // as it shows, without the name of the calculation
     int lineY(int line) const { return yLine(line); }
 
     int row() const { return cur_.y(); }
@@ -106,7 +109,7 @@ signals:
     void ticked(int row, int col);        // a check box was clicked
     void typeRequested(int col);
     void zoomRequested(double z);
-    void menuRequested(const QPoint& global, int area);  // 0 cells, 1 row headers, 2 column headers, 3 the heading of a group
+    void menuRequested(const QPoint& global, int area);  // 0 cells, 1 row headers, 2 column headers, 3 the heading of a group, 4 a cell of a summary row
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -144,6 +147,11 @@ private:
     std::vector<QRect> rowRects(const cells::Range& rows) const;
     void drawGroups(QPainter& p, int from, int width, int height);
     void toggleGroup(int line);
+    struct Sum { cells::Calc calc = cells::Calc::None; cells::SummaryText shown; cells::ColumnKind kind = cells::ColumnKind::Text; };
+    const Sum& sumAt(int line, int col) const;
+    void drawSummary(QPainter& p, int line, int width);
+    void hoverSummary(const QPoint& p);
+    bool heading(int line) const { return arr_.groupAt(line) || arr_.summaryAt(line); }  // a line without cells
     void updateBars();
     void placeEditor();
     int headW() const;
@@ -183,6 +191,9 @@ private:
     Axis rows_, cols_;  // rows_ counts lines
     cells::Arrangement arr_;
     std::optional<cells::GroupLine> menuGroup_;
+    int menuCol_ = 0;
+    mutable std::map<std::pair<int, int>, Sum> sums_;  // by group and column, worked out when they show
+    QPoint hover_{-1, -1};  // the cell of a summary row under the mouse: column and line
     cells::View view_;      // the filter and groups that arr_ was made with
     std::set<int> keep_;    // rows that show although they don't match
     int held_ = -1;         // the row being filled in, while nothing moves

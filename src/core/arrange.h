@@ -10,8 +10,11 @@ namespace cells {
 
 constexpr int kNoGroupColor = 0x8A94A0;  // for blank cells
 
+constexpr int kSummaryLine = 1 << 22;    // more than there can be groups
+
 struct GroupLine {
     int level = 0, col = 0, count = 0;
+    int first = 0;      // its rows are `count` places in Arrangement::order, from here
     std::string label;  // empty for blank cells
     std::string path;   // names this group within the sheet
     bool open = true;
@@ -19,25 +22,33 @@ struct GroupLine {
     bool picked = false;    // the person chose the color
 };
 
-// The sheet as lines from top to bottom. Each is a row or the heading of a group. The rows on
-// top come first, then the ones that were arranged, then the empty rows after the data.
+// The sheet as lines from top to bottom. Each is a row, or the heading or the summary row of
+// a group. The rows on top come first, then the ones that were arranged, then the empty rows after the data.
 struct Arrangement {
     bool on = false;
     int header = 0, end = 0;     // rows from header up to end are the ones arranged
-    std::vector<int> lines;      // for those: a row, or ~index into groups
+    // For those: a row, or ~n for a group. From kSummaryLine up, n is its summary row
+    std::vector<int> lines;
+    std::vector<int> order;      // the arranged rows by group, with those in closed groups
     std::vector<int> at;         // the place in `lines` of row header + i, or -1
     std::vector<GroupLine> groups;
     int matching = 0, total = 0; // rows with something in them
 
     int lineOf(int row) const;   // -1: hidden
-    int rowOf(int line) const;   // -1: the heading of a group
-    const GroupLine* groupAt(int line) const;
+    int rowOf(int line) const;   // -1: the heading or summary row of a group
+    const GroupLine* groupAt(int line) const;    // whose heading this is
+    const GroupLine* summaryAt(int line) const;  // whose summary row this is
     int lineCount() const { return kMaxRows - (end - header) + int(lines.size()); }
 };
 // Rows in `keep` show even if they don't match, and open the closed groups they are in.
 Arrangement arrange(const Workbook& wb, int sheet, const std::set<int>& keep, std::set<std::string>& closed);
 
+// The summary of a column over some rows, as text. Empty when there is nothing to work it out from.
+struct SummaryText { std::string text; bool red = false, error = false; };
+SummaryText summarize(const Workbook& wb, int sheet, const int* rows, int count, int col, Calc calc);
+
 enum class ColumnKind { Text, Number, Date, Bool };
+const std::vector<Calc>& calcsFor(ColumnKind k);  // the ones that make sense, without None
 ColumnKind columnKind(const Workbook& wb, int sheet, int col);  // what most of its cells hold
 std::vector<std::string> columnChoices(const Workbook& wb, int sheet, int col, size_t limit = 500);
 std::string columnTitle(const Workbook& wb, int sheet, int col);  // or its name in Sheet::nameRows, or nothing

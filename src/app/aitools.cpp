@@ -44,6 +44,7 @@ static QJsonObject tool(const char* name, const char* about, const QJsonObject& 
 }
 static QStringList kinds() { QStringList l; for (int i = 0; i < kKindCount; ++i) l << kindName(Kind(i)); return l; }
 static QStringList lineKinds() { QStringList l; for (int i = 1; i < kLineKinds; ++i) l << kLineNames[i]; return l; }
+static QStringList calcs() { QStringList l; for (int i = 1; i < kCalcCount; ++i) l << calcName(Calc(i)); return l; }
 static QStringList matches() { QStringList l; for (int i = 0; i < kMatchCount; ++i) l << matchName(Match(i)); return l; }
 
 // Only what every provider takes: one type each, no object without properties, no empty list
@@ -89,7 +90,8 @@ const QJsonArray& AiTools::list() {
         tool("set_view", "Sets which rows show and how they are grouped. Replaces the sheet's filter and groups. No cell changes. Use empty lists to show everything.",
              {{"sheet", sheet}, {"match", oneOf({"all", "any"}, "Whether a row has to match every condition or any of them.")},
               {"filters", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "object"}, {"properties", QJsonObject{{"column", ::text("Column letter.")}, {"test", oneOf(matches(), "How to compare. any_of and none_of take one value per line. within takes words such as the past week.")}, {"value", ::text("What to compare with. Dates can be words such as today or 3 days ago.")}}}, {"required", QJsonArray{"column", "test"}}}}}},
-              {"group_by", QJsonObject{{"type", "array"}, {"description", "Up to three columns."}, {"items", QJsonObject{{"type", "object"}, {"properties", QJsonObject{{"column", ::text("Column letter.")}, {"descending", flag("Z first.")}}}, {"required", QJsonArray{"column"}}}}}}},
+              {"group_by", QJsonObject{{"type", "array"}, {"description", "Up to three columns."}, {"items", QJsonObject{{"type", "object"}, {"properties", QJsonObject{{"column", ::text("Column letter.")}, {"descending", flag("Z first.")}}}, {"required", QJsonArray{"column"}}}}}},
+              {"summaries", QJsonObject{{"type", "array"}, {"description", "What the summary row under each group works out, one for each column. Leave out to keep what is there."}, {"items", QJsonObject{{"type", "object"}, {"properties", QJsonObject{{"column", ::text("Column letter.")}, {"calculation", oneOf(calcs(), "For columns of dates, min is the earliest, max the latest and range the days between.")}}}, {"required", QJsonArray{"column", "calculation"}}}}}}},
              {"filters", "group_by"}),
     };
     return all;
@@ -206,6 +208,7 @@ QString AiTools::overview(const QJsonObject& in) const {
             o += QString("  A filter on %1 shows %2 of %3 rows.\n").arg(l.join(", ")).arg(a.matching).arg(a.total);
         }
         for (auto& g : s->view.groupBy) o += QString("  Grouped by %1.\n").arg(qs(colName(g.col)));
+        if (!s->view.groupBy.empty() && s->view.summaryRow) for (auto& g : s->view.summaries) o += QString("  Each group shows the %1 of column %2.\n").arg(calcName(g.calc), qs(colName(g.col)));
         if (o.size() > room) return o.left(room) + "\n(There is more. Read the sheets you need.)";
     }
     return o;
@@ -386,7 +389,22 @@ QString AiTools::format(const QJsonObject& in) {
 QString AiTools::view(const QJsonObject& in) {
     const int id = sheetOf(in);
     View v;
-    v.colors = wb->sheet(id)->view.colors;
+    {
+        const View& now = wb->sheet(id)->view;
+        v.colors = now.colors;
+        v.summaries = now.summaries;
+        v.summaryRow = now.summaryRow;
+    }
+    if (in.contains("summaries")) {
+        v.summaries.clear();
+        for (const auto& x : in["summaries"].toArray()) {
+            const QJsonObject o = x.toObject();
+            Calc c;
+            if (!calcFromName(ss(o["calculation"].toString()), c)) throw QString("calculation has to be one of: %1.").arg(calcs().join(", "));
+            v.setSummary(column(o["column"]), c);
+        }
+        if (!v.summaries.empty()) v.summaryRow = true;
+    }
     v.all = in["match"].toString() != "any";
     for (const auto& x : in["filters"].toArray()) {
         const QJsonObject o = x.toObject();
