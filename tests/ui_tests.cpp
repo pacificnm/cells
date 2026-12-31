@@ -7,6 +7,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
@@ -16,6 +17,8 @@
 #include <QListWidget>
 #include <QSpinBox>
 #include <QMenu>
+#include <QMenuBar>
+#include <QStatusBar>
 #include <QTimer>
 #include <QToolButton>
 #include <QTextDocument>
@@ -1652,6 +1655,45 @@ private slots:
         QVERIFY(w->workbook().sheet(sheet())->colType.empty());
     }
     // Notes that wrap keep all their lines, whatever the desktop's font is
+    // Messages, sums, the filter count, saving and zoom sit beside the menus, at any width and font
+    void messagesBesideMenus() {
+        auto at = [&](QWidget* x) { return QRect(x->mapTo(w, QPoint(0, 0)), x->size()); };
+        auto label = [&](const char* n) { return w->findChild<QLabel*>(n); };
+        QVERIFY(!w->findChild<QStatusBar*>());
+        const QFont was = QApplication::font();
+        for (auto [family, size] : {std::pair("Inter", 10), std::pair("Noto Sans", 11), std::pair("DejaVu Sans", 13)}) {
+            QApplication::setFont(QFont(family, size));
+            cleanup(); init();  // a window takes its font when it is made
+            for (int r = 0; r < 3; ++r) w->workbook().setInput(sheet(), r, 0, std::to_string(1000 * (r + 1)));
+            for (int width : {1360, 800}) {
+                w->resize(width, 820);
+                w->goTo("A1:A3");
+                QTRY_VERIFY(label("stats")->isVisible());
+                QVERIFY(label("stats")->text().contains("6,000"));
+                w->goTo("no such place");  // leaves a message
+                QCOMPARE(label("message")->text(), QString("Type a cell name such as B12"));
+                QTRY_COMPARE(label("saveState")->text(), QString("Saved as a draft"));
+                QTest::qWait(30);
+                const QRect menus = at(w->menuBar());
+                QVERIFY2(menus.width() >= w->menuBar()->sizeHint().width(), qPrintable(QString("menus %1 of %2, window %3 of %4").arg(menus.width()).arg(w->menuBar()->sizeHint().width()).arg(w->width()).arg(width)));
+                int x = menus.right();
+                for (auto n : {"message", "stats", "saveState"}) {
+                    const QRect q = at(label(n));
+                    if (q.isEmpty() && width == 800 && n != std::string("saveState")) continue;  // no room for it
+                    QVERIFY2(q.left() > x && q.top() >= menus.top() && q.bottom() <= menus.bottom(), qPrintable(QString("%1 %2 %3 %4").arg(family).arg(size).arg(width).arg(n)));
+                    x = q.right();
+                }
+                QVERIFY(x < w->width());
+                QVERIFY(label("saveState")->width() >= label("saveState")->sizeHint().width());
+                if (width == 1360) QVERIFY(label("message")->width() >= label("message")->sizeHint().width());
+                if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) w->grab().save(QString("%1/top-%2-%3.png").arg(s, QString(family).left(4)).arg(width));
+            }
+        }
+        QApplication::setFont(was);
+        w->goTo("B9");  // the next step clears the message and the sums
+        QTRY_VERIFY(!label("stats")->isVisible());
+        QVERIFY(!label("message")->isVisible());
+    }
     void columnWindowFits() {
         QApplication::clipboard()->setText("Pay From\tDue\nAccount 1\tsoon\nAccount 2\tlater");
         w->goTo("A1"); w->paste(false);
@@ -1922,8 +1964,12 @@ int main(int argc, char** argv) {
     Theme::apply(1);
     // A message box nobody expects would wait forever: say what it was and close it
     QTimer watch;
-    QObject::connect(&watch, &QTimer::timeout, [] {
-        if (auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) { qWarning() << "UNEXPECTED BOX:" << m->text(); m->reject(); }
+    QPointer<QWidget> seen;  // only a box that was there last time too: a test may be about to answer a new one
+    QObject::connect(&watch, &QTimer::timeout, [&seen] {
+        QWidget* now = QApplication::activeModalWidget();
+        const bool stays = now && now == seen;
+        seen = now;
+        if (auto* m = qobject_cast<QMessageBox*>(now); m && stays) { qWarning() << "UNEXPECTED BOX:" << m->text(); m->reject(); }
     });
     watch.start(1500);
     UiTests t;

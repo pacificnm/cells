@@ -30,7 +30,6 @@
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QScrollBar>
-#include <QStatusBar>
 #include <QTabBar>
 #include <QTimer>
 #include <QToolBar>
@@ -47,6 +46,7 @@
 #include "format.h"
 #include "functionspanel.h"
 #include "gridview.h"
+#include "striplabel.h"
 #include "theme.h"
 #include "viewpanel.h"
 
@@ -270,16 +270,11 @@ MainWindow::MainWindow() {
     connect(viewPanel_, &ViewPanel::groupsOpened, this, [this](bool on) { grid_->openGroups(on); });
     connect(viewPanel_, &ViewPanel::closed, this, [this] { showView(); if (!grid_->editing()) grid_->setFocus(); });
 
-    state_ = new QLabel;
-    message_ = new QLabel;
-    stats_ = new QLabel;
-    statusBar()->setSizeGripEnabled(false);
-    statusBar()->addWidget(state_);
-    statusBar()->addWidget(message_, 1);
-    shown_ = new QLabel;
-    shown_->setObjectName("shownRows");
-    statusBar()->addPermanentWidget(stats_);
-    statusBar()->addPermanentWidget(shown_);
+    // Messages, sums, matching rows, whether it is saved and the zoom, to the right of the menus
+    message_ = new StripLabel("message");
+    stats_ = new StripLabel("stats");
+    shown_ = new StripLabel("shownRows");
+    state_ = new StripLabel("saveState");
     zoomButton_ = new QToolButton;
     zoomButton_->setPopupMode(QToolButton::InstantPopup);
     zoomButton_->setText("100%");
@@ -287,7 +282,18 @@ MainWindow::MainWindow() {
     auto* zm = new QMenu(this);
     for (int z : {50, 75, 90, 100, 125, 150, 200, 300}) zm->addAction(QString("%1%").arg(z), this, [this, z] { setZoom(z / 100.0); });
     zoomButton_->setMenu(zm);
-    statusBar()->addPermanentWidget(zoomButton_);
+    // Not QMainWindow's own menu bar: on a Mac that one leaves the window, and this row has to stay
+    menus_ = new QMenuBar;
+    menus_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);  // messages give way before menus do
+    auto* top = new QWidget;
+    top->setObjectName("topRow");
+    auto* th = new QHBoxLayout(top);
+    th->setContentsMargins(0, 0, 8, 0);
+    th->setSpacing(0);
+    th->addWidget(menus_);
+    th->addWidget(new Strip({message_, stats_, shown_, state_}, {state_, message_, shown_, stats_}), 1);
+    th->addWidget(zoomButton_);
+    setMenuWidget(top);
 
     buildMenus();
     buildToolbar();
@@ -1149,7 +1155,6 @@ void MainWindow::showView() {
     const auto& a = grid_->arrangement();
     const QLocale l(QLocale::English);
     shown_->setText(f.empty() || !a.on ? QString() : tr("%1 of %2 rows match").arg(l.toString(a.matching), l.toString(a.total)));
-    shown_->setVisible(!shown_->text().isEmpty());
     showNames();
 }
 bool MainWindow::together(const std::vector<int>& rows) {
@@ -1660,14 +1665,14 @@ void MainWindow::showSelection() {
     align_->setIcon(icon(s.align == 2 ? "center" : s.align == 3 ? "rightal" : "left"));
     undo_->setEnabled(wb_->canUndo());
     redo_->setEnabled(wb_->canRedo());
-    message_->clear();
+    message_->setText({});
     if (const auto k = wb_->filledBy(id, r, c)) say(tr("Filled in by the formula in %1").arg(qs(cellName(keyRow(*k), keyCol(*k)))));
     statTimer_->start();
 }
 void MainWindow::showStats() {
     if (!wb_) return;
     const Range g = grid_->trimmed();
-    if (g.r0 == g.r1 && g.c0 == g.c1) { stats_->clear(); return; }
+    if (g.r0 == g.r1 && g.c0 == g.c1) { stats_->setText({}); return; }
     double sum = 0;
     int64_t nums = 0, count = 0;
     for (auto& p : grid_->pieces()) wb_->sheet(grid_->sheet())->each(p, [&](int, int, const Cell& x) {
@@ -1686,6 +1691,7 @@ void MainWindow::showSaveState() {
     const QString why = qs(wb_->saveError());
     const QString now = !why.isEmpty() ? tr("Not saved: %1").arg(why) : wb_->saving() ? tr("Saving...") : draft_ ? tr("Saved as a draft") : tr("Saved");
     if (state_->text() == now) return;
+    state_->reserve({tr("Saving..."), draft_ ? tr("Saved as a draft") : tr("Saved")});  // so the rest doesn't move at every change
     state_->setText(now);
     state_->setStyleSheet(why.isEmpty() ? QString() : QString("color: %1; font-weight: 600;").arg(Theme::current().neg.name()));
 }

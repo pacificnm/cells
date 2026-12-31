@@ -1,4 +1,4 @@
-// One window: a workbook with its menus, toolbar, formula bar, sheets and status bar.
+// One window: a workbook with its menus, toolbar, formula bar, and sheets.
 #pragma once
 #include <QMainWindow>
 #include <QPointer>
@@ -22,8 +22,10 @@ class QFrame;
 class QLabel;
 class QLineEdit;
 class QSplitter;
+class QMenuBar;
 class QTabBar;
 class QToolButton;
+class StripLabel;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -52,6 +54,7 @@ public:
     void goTo(const QString& where);
     void sort(bool ascending);
     void showPanel(bool on);
+    QMenuBar* menuBar() const { return menus_; }  // instead of QMainWindow's, which would replace the top row
     AiPanel* assistant() const { return ai_; }
     void showAssistant(bool on);
     ViewPanel* viewPanel() const { return viewPanel_; }
@@ -144,7 +147,9 @@ private:
     QFrame *notice_, *namesNotice_;
     QLabel* namesText_;
     QLineEdit* name_;
-    QLabel *error_, *state_, *stats_, *message_, *shown_;
+    QLabel* error_;
+    StripLabel *state_, *stats_, *message_, *shown_;  // beside the menus
+    QMenuBar* menus_;
     ViewPanel* viewPanel_;
     QToolButton *filterButton_, *groupButton_;
     QToolButton *cancel_, *accept_, *zoomButton_;

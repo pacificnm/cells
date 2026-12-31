@@ -86,9 +86,8 @@ QPushButton:hover { background: @hover; }
 QPushButton:disabled { color: @mute; }
 QPushButton[primary="true"] { background: @acc; color: @accink; border-color: @acc; font-weight: 600; }
 QPushButton[primary="true"]:disabled { background: @hover; color: @mute; border-color: @line; }
-QStatusBar { background: @chrome; border-top: 1px solid @line; color: @mute; }
-QStatusBar::item { border: 0; }
-QStatusBar QLabel { color: @mute; padding: 0 6px; }
+#topRow { background: @chrome; }
+#topRow QLabel { color: @mute; }
 QTabBar { background: @chrome; }
 QTabBar::tab { background: transparent; color: @mute; padding: 7px 14px; border: 0; border-top: 2px solid transparent; }
 QTabBar::tab:hover { color: @ink; background: @hover; }
