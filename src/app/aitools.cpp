@@ -77,7 +77,7 @@ const QJsonArray& AiTools::list() {
               {"at", ::text("The first row number or column letter. New ones go before it.")}, {"count", whole("How many. 1 if left out.")}}, {"action", "kind", "at"}),
         tool("set_column", "Changes a column's title in the header, its width or its type. The title is the column's name and shows instead of the letter. Formulas still use the letter. A type decides how cells show and are edited: select and multi_select show colored tags from a list of options (several options in one cell are written with commas between them), checkbox shows TRUE and FALSE as a box, currency, percent, whole_number and decimal show numbers the same way in the whole column, and link holds the name of a row in another sheet, as written in that sheet's primary column.",
              {{"sheet", sheet}, {"column", ::text("Column letter.")}, {"title", ::text("The title. \"\" takes it away.")}, {"width", whole("In pixels.")},
-              {"type", oneOf(kinds(), "What the column holds. any takes the type away.")},
+              {"type", oneOf(kinds(), "What the column holds. text is a single line, kept exactly as written. any takes the type away.")},
               {"currency_symbol", ::text("For currency, such as $ or \u20AC.")}, {"decimals", whole("Decimal places for currency, percent and decimal.")},
               {"negative", oneOf({"minus", "brackets", "red_minus", "red_brackets"}, "How negative amounts of currency look.")},
               {"link_to", ::text("For link: the sheet to link to.")}, {"several_links", flag("For link: whether a cell can link to several rows, with commas between them.")},

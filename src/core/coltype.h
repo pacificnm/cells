@@ -9,8 +9,8 @@
 
 namespace cells {
 
-enum class Kind : uint8_t { Any, Select, MultiSelect, LongText, Date, Checkbox, Phone, Email, Url, Currency, Percent, Whole, Decimal, Link };
-constexpr int kKindCount = 14;
+enum class Kind : uint8_t { Any, Text, Select, MultiSelect, LongText, Date, Checkbox, Phone, Email, Url, Currency, Percent, Whole, Decimal, Link };
+constexpr int kKindCount = 15;
 const char* kindName(Kind k);  // as saved in the file
 bool kindFromName(const std::string& s, Kind& out);
 

@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.11.
+kept in one SQLite file. Version 0.12.
 
 ## What works
 
@@ -31,7 +31,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.11.1_amd64.deb
+    sudo apt install ./cells_0.12.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -114,6 +114,7 @@ a gray tag in a select. The column can go back to **Anything** at any time.
 
 - **Single select, Multiple select**: type to find an option or add a new one. Options have a color, a name
   and an order, which sorting and grouping follow. Renaming an option renames it in the cells.
+- **Single line text**: kept exactly as typed, so 007 stays 007 and 1/2 is not a date. A line break becomes a space. Text that is too long for the cell ends in dots.
 - **Long text**: opens an editor with bold, italic, underline, strikethrough, headings, lists and links.
   Formulas and searches see the plain text.
 - **Date**: double-click or use the button in the cell for a calendar, or type a date, `today` or `1/5`.

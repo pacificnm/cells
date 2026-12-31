@@ -1654,6 +1654,25 @@ private slots:
         while (w->workbook().canUndo()) w->workbook().undo();
         QVERIFY(w->workbook().sheet(sheet())->colType.empty());
     }
+    void singleLineText() {
+        w->editColumn(0);
+        auto* d = w->findChild<QDialog*>("columnDialog");
+        auto* kind = d->findChild<QComboBox*>("columnKind");
+        QCOMPARE(kind->itemText(1), QString("Single line text"));
+        kind->setCurrentIndex(1);
+        d->findChild<QLineEdit*>("columnTitle")->setText("Part");
+        if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) { QTest::qWait(60); d->grab().save(s + "/text-type.png"); }
+        QTest::mouseClick(d->findChild<QPushButton*>("columnSave"), Qt::LeftButton);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        w->activateWindow(); QTest::qWait(20); g()->setFocus();
+        click(0, 0);
+        for (auto* t : {"007", "1/2", "Oak shelf with two brackets", "50%"}) type(t);
+        QVERIFY(!boxOpen());
+        QCOMPARE(shown(0, 0), QString("007")); QCOMPARE(shown(1, 0), QString("1/2")); QCOMPARE(shown(3, 0), QString("50%"));
+        shot("single-line-text");
+        click(0, 0); QTest::keyClick(g(), Qt::Key_F2); QVERIFY(!boxOpen() && g()->editing()); QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+        QCOMPARE(shown(0, 0), QString("007"));
+    }
     // Notes that wrap keep all their lines, whatever the desktop's font is
     // Messages, sums, the filter count, saving and zoom sit beside the menus, at any width and font
     void messagesBesideMenus() {

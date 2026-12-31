@@ -262,7 +262,7 @@ bool ColumnDialog::event(QEvent* e) {
 void ColumnDialog::changed() {
     const Kind k = Kind(kind_->currentData().toInt());
     const ColumnType t = type();
-    static const char* const about[kKindCount] = {QT_TR_NOOP("Numbers, text, dates or formulas, as in any spreadsheet."), QT_TR_NOOP("One option from a list, shown as a colored tag."), QT_TR_NOOP("Any number of options from a list, shown as colored tags."),
+    static const char* const about[kKindCount] = {QT_TR_NOOP("Numbers, text, dates or formulas, as in any spreadsheet."), QT_TR_NOOP("Short text, kept as typed: 007 stays 007."), QT_TR_NOOP("One option from a list, shown as a colored tag."), QT_TR_NOOP("Any number of options from a list, shown as colored tags."),
         QT_TR_NOOP("Notes with bold text, headings, lists and links, in an editor that opens on the cell."), QT_TR_NOOP("Dates, with a calendar to choose from."), QT_TR_NOOP("A box to check. In formulas it is TRUE or FALSE."),
         QT_TR_NOOP("Phone numbers, all written the same way."), QT_TR_NOOP("Email addresses that open a new message."), QT_TR_NOOP("Web addresses that open in your browser."),
         QT_TR_NOOP("Amounts of money."), QT_TR_NOOP("Percentages. Typing 45 gives 45%."), QT_TR_NOOP("Numbers without decimals."), QT_TR_NOOP("Numbers with a fixed number of decimals."),

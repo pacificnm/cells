@@ -24,13 +24,13 @@
 using namespace cells;
 
 QString kindTitle(Kind k) {
-    static const char* const n[kKindCount] = {QT_TRANSLATE_NOOP("Kind", "Anything"), QT_TRANSLATE_NOOP("Kind", "Single select"), QT_TRANSLATE_NOOP("Kind", "Multiple select"), QT_TRANSLATE_NOOP("Kind", "Long text"),
+    static const char* const n[kKindCount] = {QT_TRANSLATE_NOOP("Kind", "Anything"), QT_TRANSLATE_NOOP("Kind", "Single line text"), QT_TRANSLATE_NOOP("Kind", "Single select"), QT_TRANSLATE_NOOP("Kind", "Multiple select"), QT_TRANSLATE_NOOP("Kind", "Long text"),
         QT_TRANSLATE_NOOP("Kind", "Date"), QT_TRANSLATE_NOOP("Kind", "Checkbox"), QT_TRANSLATE_NOOP("Kind", "Phone number"), QT_TRANSLATE_NOOP("Kind", "Email"), QT_TRANSLATE_NOOP("Kind", "URL"),
         QT_TRANSLATE_NOOP("Kind", "Currency"), QT_TRANSLATE_NOOP("Kind", "Percent"), QT_TRANSLATE_NOOP("Kind", "Whole number"), QT_TRANSLATE_NOOP("Kind", "Decimal number"), QT_TRANSLATE_NOOP("Kind", "Link to another sheet")};
     return QCoreApplication::translate("Kind", n[int(k)]);
 }
 QString kindIcon(Kind k) {
-    static const char* const n[kKindCount] = {"kany", "kselect", "kmulti", "klong", "kdate", "kcheck", "kphone", "kmail", "klink", "kmoney", "kpercent", "kwhole", "kdecimal", "krows"};
+    static const char* const n[kKindCount] = {"kany", "ktext", "kselect", "kmulti", "klong", "kdate", "kcheck", "kphone", "kmail", "klink", "kmoney", "kpercent", "kwhole", "kdecimal", "krows"};
     return n[int(k)];
 }
 

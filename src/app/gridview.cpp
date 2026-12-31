@@ -522,7 +522,7 @@ QRect GridView::cellButton() const {
     const Cell& x = s->at(cur_.y(), cur_.x());
     if (!t || x.formula || x.spilled) { if (!t || (t->kind != cells::Kind::Email && t->kind != cells::Kind::Url)) return {}; }
     using cells::Kind;
-    if (t->kind == Kind::Any || t->kind == Kind::Checkbox || t->kind == Kind::Phone || t->numeric()) return {};
+    if (t->kind == Kind::Any || t->kind == Kind::Checkbox || t->kind == Kind::Phone || t->kind == Kind::Text || t->numeric()) return {};
     if ((t->kind == Kind::Email || t->kind == Kind::Url) && (!x.value.isText() || cells::linkOf(t->kind, x.value.str()).empty())) return {};
     const QRect q = cellRect(cur_.y(), cur_.x());
     const int z = std::min(int(20 * zoom_), q.height() - 6);
@@ -619,6 +619,14 @@ bool GridView::drawTyped(QPainter& p, const Cell& x, const cells::ColumnType& t,
         return true;
     }
     if (!x.value.isText()) return false;
+    if (t.kind == Kind::Text) {
+        const QString s = qs(x.value.str());
+        const QRect in = box.adjusted(m, 1, -m, -1);
+        if (st.wrap || p.fontMetrics().horizontalAdvance(s) <= in.width()) return false;
+        p.setPen(st.color >= 0 ? QColor(QRgb(st.color)) : th.ink);
+        p.drawText(in, (st.valign == 1 ? Qt::AlignTop : st.valign == 2 ? Qt::AlignBottom : Qt::AlignVCenter) | Qt::AlignLeft, p.fontMetrics().elidedText(s, Qt::ElideRight, in.width()));
+        return true;
+    }
     if (t.kind == Kind::LongText) {
         const bool tall = box.height() >= 2 * p.fontMetrics().lineSpacing() + 6;
         const QColor ink = st.color >= 0 ? QColor(QRgb(st.color)) : th.ink;
@@ -1194,7 +1202,7 @@ bool GridView::viewportEvent(QEvent* e) {
                 for (auto& l : wb_->linkParts(*t, wb_->display(sheet_, r, c))) tip += (tip.isEmpty() ? "" : "\n") + (sheet.isEmpty() ? tr("%1: the sheet it links to is gone") : l.row < 0 ? tr("%1: not in %2") : tr("%1: row %3 of %2. Ctrl+click to go there")).replace("%2", sheet).replace("%3", QString::number(l.row + 1)).replace("%1", qs(l.name));
                 tip = tip.left(1000);
             }
-            else if (t->picks() || t->kind == Kind::LongText) tip = qs(v.str()).left(600);
+            else if (t->picks() || t->kind == Kind::LongText || t->kind == Kind::Text) tip = qs(v.str()).left(600);
             if (tip.isEmpty()) QToolTip::hideText(); else QToolTip::showText(h->globalPos(), "<p style='white-space:pre-wrap'>" + tip.toHtmlEscaped() + "</p>", viewport(), cellRect(r, c));
         }
         else QToolTip::hideText();
@@ -1402,7 +1410,7 @@ void GridView::autoFit(bool rows, int from, int to, bool growOnly) {
                 n = std::max(n, std::min(600, d.blockCount() > 1 || d.size().height() > fm.height() * 1.5 ? int(d.size().height()) + 12 : 0));
                 return;
             }
-            if (!rows) { n = std::max(n, fm.horizontalAdvance(t) + (type->kind == cells::Kind::Phone ? 18 : 42)); return; }  // room for the button
+            if (!rows) { n = std::max(n, fm.horizontalAdvance(t) + (type->kind == cells::Kind::Phone || type->kind == cells::Kind::Text ? 18 : 42)); return; }  // room for the button
         }
         if (rows) n = std::max(n, 10 + (st.wrap ? fm.boundingRect(QRect(0, 0, std::max(10, cols_.size(c) - 14), 100000), Qt::TextWordWrap, t).height() : fm.height()));
         else if (!st.wrap) n = std::max(n, fm.horizontalAdvance(t) + 18);

@@ -58,6 +58,7 @@ inline const QHash<QString, QString>& iconPaths() {
         {"gear", R"(<path d="M4 8h8M18 8h2M4 16h2M12 16h8"/><circle cx="15" cy="8" r="2.6"/><circle cx="9" cy="16" r="2.6"/>)"},
         {"up", R"(<path d="m7 14 5-5 5 5"/>)"},
         {"kany", R"(<path d="M6 18 11 6h2l5 12M8 14h8"/>)"},
+        {"ktext", R"(<path d="M5 7V5h14v2M12 5v14M9 19h6"/>)"},
         {"kselect", R"(<circle cx="12" cy="12" r="8"/><path d="m9 11 3 3 3-3"/>)"},
         {"kmulti", R"(<path d="M10 6h10M10 12h10M10 18h10"/><path d="m3.5 6 1.5 1.5L7.500 5M3.500 12 5 13.500 7.500 11M3.500 18 5 19.500 7.500 17"/>)"},
         {"klong", R"(<path d="M4 6h16M4 10h16M4 14h16M4 18h9"/>)"},

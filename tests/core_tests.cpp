@@ -535,6 +535,10 @@ static void types() {
     t.set("F2", "5551234567"); t.set("F3", "555 987 6543"); s = w.suggestType(t.a, 5, Kind::Phone); w.setColumnType(t.a, 5, s); EQ(t.raw("F2") + t.raw("F3"), "(555) 123-4567(555) 987-6543"); t.set("F4", "0123456789"); EQ(t.raw("F4"), "0123456789"); EQ(t.in("F4"), "0123456789");
     s.format = kPhoneFormats[2]; w.setColumnType(t.a, 5, s); EQ(t.raw("F2"), "555.123.4567"); t.set("F5", "=F2"); EQ(t.raw("F5"), "555.123.4567");
     s = {}; s.kind = Kind::Email; w.setColumnType(t.a, 6, s); t.set("G2", " ann@example.com"); EQ(t.raw("G2"), "ann@example.com"); t.set("G3", "'=x"); EQ(t.in("G3"), "'=x"); EQ(t.raw("G3"), "=x");
+    // One line of text, kept as typed
+    t.set("K2", "42"); t.set("K7", "$5"); s = {}; s.kind = Kind::Text; Cell two; two.value = Value::text("a\r\nb \nc"); w.setCell(t.a, 2, 10, two); EQ(std::to_string(w.setColumnType(t.a, 10, s)), "0");
+    OK(w.valueAt(t.a, 1, 10).isText()); EQ(t.raw("K2") + t.raw("K7") + t.raw("K3"), "42$5a b c"); for (auto* k : {"007", "1/2", "TRUE", "50%", " x"}) { t.set("K4", k); OK(w.valueAt(t.a, 3, 10).isText()); EQ(t.raw("K4"), k); EQ(t.in("K4"), k); }
+    t.set("K5", "=1+2"); EQ(t.raw("K5"), "3"); t.set("K6", "'=x"); EQ(t.raw("K6"), "=x"); EQ(t.in("K6"), "'=x"); OK(columnKind(w, t.a, 10) == ColumnKind::Text);
     // Formatted text
     const std::string rich = "<h2>Plan</h2><p>Call <b>Ann &amp; Bo</b></p><ul><li>one</li><li>two</li></ul>", plain = "Plan\nCall Ann & Bo\none\ntwo"; EQ(richToPlain(rich), plain);
     s = {}; s.kind = Kind::LongText; w.setColumnType(t.a, 7, s); Cell x; x.value = Value::text(plain); x.rich = std::make_shared<const std::string>(rich); w.setCell(t.a, 2, 7, x); EQ(t.f("=LEN(H3)"), std::to_string(plain.size()));

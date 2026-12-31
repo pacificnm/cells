@@ -10,7 +10,7 @@
 
 namespace cells {
 
-static const char* const kNames[kKindCount] = {"any", "select", "multi_select", "long_text", "date", "checkbox", "phone", "email", "url", "currency", "percent", "whole_number", "decimal", "link"};
+static const char* const kNames[kKindCount] = {"any", "text", "select", "multi_select", "long_text", "date", "checkbox", "phone", "email", "url", "currency", "percent", "whole_number", "decimal", "link"};
 const char* kindName(Kind k) { return kNames[int(k)]; }
 bool kindFromName(const std::string& s, Kind& out) {
     for (int i = 0; i < kKindCount; ++i) if (s == kNames[i]) { out = Kind(i); return true; }
@@ -228,6 +228,11 @@ Value ColumnType::convert(const Value& v, const std::string& shown) const {
         case Kind::Phone: return text(tidyPhone(s, format));
         case Kind::Email: { std::string t = trim(s); if (lower(t).rfind("mailto:", 0) == 0) t.erase(0, 7); return text(t); }
         case Kind::Url: case Kind::Link: return text(trim(s));
+        case Kind::Text: {  // one line: a line break becomes a space
+            std::string o;
+            for (char c : s) if (c != '\n' && c != '\r') o += c; else if (!o.empty() && o.back() != ' ') o += ' ';
+            return text(o);
+        }
         default: return text(s);
     }
 }
@@ -248,7 +253,7 @@ bool ColumnType::fits(const Value& v) const {
         case Kind::Checkbox: return v.isBool();
         case Kind::Currency: case Kind::Percent: case Kind::Decimal: return v.isNumber();
         case Kind::Whole: return v.isNumber() && std::abs(v.num() - std::round(v.num())) <= 1e-9 * std::max(1.0, std::abs(v.num()));
-        case Kind::LongText: case Kind::Link: return true;
+        case Kind::Text: case Kind::LongText: case Kind::Link: return true;
         case Kind::Select: return option(valueToText(v)) >= 0;
         case Kind::MultiSelect: for (auto& p : parts(valueToText(v))) if (option(p) < 0) return false; return true;
         case Kind::Phone: {
