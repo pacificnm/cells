@@ -1,0 +1,172 @@
+// One window: a workbook with its menus, toolbar, formula bar, sheets and status bar.
+#pragma once
+#include <QMainWindow>
+#include <QPointer>
+#include <memory>
+
+#include "arrange.h"
+#include "workbook.h"
+#include "xlsx.h"
+
+class AiPanel;
+class FormulaEdit;
+class FunctionsPanel;
+class GridView;
+class CellPopup;
+class ViewPanel;
+class QCheckBox;
+class QComboBox;
+class QDialog;
+class QFontComboBox;
+class QFrame;
+class QLabel;
+class QLineEdit;
+class QSplitter;
+class QTabBar;
+class QToolButton;
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    MainWindow();
+    ~MainWindow() override;
+
+    static MainWindow* newWorkbook();                     // a new window with an empty workbook
+    static MainWindow* openWorkbook(const QString& path, bool quiet = false); // a window for this file, or null
+    static void restoreSession(const QStringList& files); // at startup
+    static void applyTheme(int mode);
+
+    static MainWindow* importWorkbook(const QString& path);  // brings an Excel file into a new workbook, or null
+    bool load(const QString& path, bool quiet = false);  // quiet: say nothing if it's open elsewhere
+    bool saveTo(const QString& path);
+    cells::Workbook& workbook() { return *wb_; }
+    GridView* grid() const { return grid_; }
+    FormulaEdit* formulaBar() const { return bar_; }
+    FunctionsPanel* functions() const { return panel_; }
+    QTabBar* tabs() const { return tabs_; }
+    QString problem() const;  // what is wrong with the formula being typed
+    bool commitEdit(int dRow = 0, int dCol = 0);
+    void cancelEdit();
+    void copy(bool cut);
+    void paste(bool valuesOnly);
+    void goTo(const QString& where);
+    void sort(bool ascending);
+    void showPanel(bool on);
+    AiPanel* assistant() const { return ai_; }
+    void showAssistant(bool on);
+    ViewPanel* viewPanel() const { return viewPanel_; }
+    void showViewPanel(int mode, int col = -1);  // 0 filter, 1 group. A column starts a rule for it
+    void numberStyle(const std::string& format, int decimals);  // a format, or more or fewer decimals
+    void editColumn(int col);  // its type, options and title
+    void clearRules(bool filters, bool groups);
+    void allowScripts();
+
+protected:
+    void closeEvent(QCloseEvent* e) override;
+    bool eventFilter(QObject* o, QEvent* e) override;
+    void changeEvent(QEvent* e) override;
+
+private:
+    using StyleFn = std::function<void(cells::Style&)>;
+    void buildToolbar();
+    void buildMenus();
+    void setIcons();
+    void attach(std::unique_ptr<cells::Workbook> wb, const QString& path);
+    // Gives a new workbook a file among the drafts. With no workbook, starts an empty one.
+    bool createDraft(std::unique_ptr<cells::Workbook> wb = nullptr, const QString& name = {});
+    void showImport(const QString& file, const cells::ImportReport& report);
+    bool isEmptyDraft() const;
+    void beginEdit(const QString& text, bool typing, bool inCell);
+    void endEdit();
+    // Columns with a type: opens the list, calendar or editor for the selected cell. False if it has none.
+    bool openCell(const QString& typed, bool typing);
+    void setHere(int sheet, int r, int c, const std::function<void()>& fn);  // one cell was filled in
+    void tick(int r, int c);
+    void goToRow(int sheet, int row);  // in its primary column
+    void openLink(int r, int c);
+    // Runs one undoable change, then redraws.
+    bool change(const std::function<void()>& fn, bool keepClip = false);
+    void style(const StyleFn& fn, bool fitRows = false);
+    void refresh();
+    void refreshTabs();
+    void showSelection();
+    void showView();  // the Filter and Group buttons, and how many rows show
+    // Whether the rows that show can take this many rows in a row. Says so if not.
+    bool together(const std::vector<int>& rows);
+    void showStats();
+    void showSaveState();
+    void updateTitle();
+    void say(const QString& text);
+    void goToSheet(int id);
+    void rename(int id);
+    void removeSheet(int id);
+    void lines(bool rows, bool insert, bool below = false);  // below is for inserting rows
+    void cellMenu(const QPoint& at, int area);
+    void groupColorMenu(QMenu& m, const cells::GroupLine& g);
+    void tabMenu(const QPoint& at);
+    void findDialog();
+    void fillAlong(bool down);
+    void putText(int sheet, int r, int c, const QString& text);
+    int firstPicked() const;  // the top row of the selection, as it shows
+    void findNext(int dir);
+    void functionList();
+    void undo(bool redo);
+    void setZoom(double z);
+    void openDialog();
+    void importDialog();
+    void saveAsDialog();
+    void recentMenu(QMenu* m);
+    void approve();
+    bool approved() const;
+    void pasteFormat();
+    QAction* act(const QString& icon, const QString& text, const QKeySequence& key, std::function<void()> fn);
+    QToolButton* button(const QString& icon, const QString& tip, std::function<void()> fn, QMenu* menu = nullptr);
+    QMenu* colorMenu(const QString& none, const int& now, std::function<void(int)> pick);  // -1: none
+    QMenu* borderMenu();
+    std::vector<cells::Range> borderBlock() const;
+    void drawPreset(int i);   // one of the ready-made borders at the top of the menu
+    void setPencil(int mode);  // GridView::Pencil
+    void linesDrawn(const std::vector<cells::Range>& block, int side);
+    void borderDialog();
+
+    std::unique_ptr<cells::Workbook> wb_;
+    QString path_;
+    bool draft_ = false;
+    GridView* grid_;
+    FormulaEdit* bar_;
+    FormulaEdit* active_ = nullptr;  // where typing goes
+    FunctionsPanel* panel_;
+    AiPanel* ai_;
+    QTabBar* tabs_;
+    QSplitter* split_;
+    QFrame* notice_;
+    QLineEdit* name_;
+    QLabel *error_, *state_, *stats_, *message_, *shown_;
+    ViewPanel* viewPanel_;
+    QToolButton *filterButton_, *groupButton_;
+    QToolButton *cancel_, *accept_, *zoomButton_;
+    QFontComboBox* font_;
+    QComboBox *size_, *format_;
+    std::vector<std::pair<QObject*, QString>> icons_;
+    QAction *undo_, *redo_, *bold_, *italic_, *under_, *strike_, *wrap_, *paint_, *panelAct_, *aiAct_;
+    QToolButton *align_, *valign_, *freeze_, *borderButton_;
+    QMenu* formatMenu_;
+    std::array<QAction*, 3> pencils_{};
+    cells::Line pen_{cells::LineKind::Thin};  // for the next borders
+    int lastBorder_ = 0;
+    QPointer<CellPopup> box_;  // open on a cell
+    QString before_;  // the cell's text when the edit began
+    bool quiet_ = false;
+    int textColor_ = 0xB3261E, fillColor_ = 0xFFF2CC;
+
+    struct Clip { QString token; int sheet = 0; cells::Range range; bool cut = false; std::vector<int> rows; };  // rows: when filters or groups were on
+    std::optional<Clip> clip_;
+    struct Painter { int sheet; cells::Range range; std::vector<int> rows; };
+    std::optional<Painter> painter_;
+
+    QDialog* find_ = nullptr;
+    QLineEdit *findText_ = nullptr, *withText_ = nullptr;
+    QCheckBox *matchCase_ = nullptr, *whole_ = nullptr;
+    QLabel* found_ = nullptr;
+    QTimer *statTimer_, *saveTimer_;
+};

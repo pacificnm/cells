@@ -1,0 +1,203 @@
+#include "sheet.h"
+
+#include <algorithm>
+
+#include "json.h"
+
+namespace cells {
+
+static const Cell kEmpty;
+
+const Cell& Sheet::at(int r, int c) const {
+    if (c < 0 || r < 0 || c >= colCount()) return kEmpty;
+    const auto& col = cols_[c];
+    const size_t b = r / kBlock;
+    return b < col.size() && col[b] ? (*col[b])[r % kBlock] : kEmpty;
+}
+Cell& Sheet::edit(int r, int c) {
+    if (c >= colCount()) cols_.resize(c + 1);
+    auto& col = cols_[c];
+    const size_t b = r / kBlock;
+    if (b >= col.size()) col.resize(b + 1);
+    if (!col[b]) col[b] = std::make_shared<Block>();
+    else if (col[b].use_count() > 1) col[b] = std::make_shared<Block>(*col[b]);
+    return (*col[b])[r % kBlock];
+}
+void Sheet::set(int r, int c, Cell v) {
+    if (v.empty() && at(r, c).empty()) return;
+    edit(r, c) = std::move(v);
+}
+int Sheet::rowBound() const {
+    size_t n = 0;
+    for (auto& c : cols_) n = std::max(n, c.size());
+    return int(n) * kBlock;
+}
+Range Sheet::used() const {
+    Range g{kMaxRows, kMaxCols, -1, -1};
+    each({0, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int c, const Cell& x) {
+        if (x.value.isBlank() && !x.formula) return;
+        g.r0 = std::min(g.r0, r); g.c0 = std::min(g.c0, c);
+        g.r1 = std::max(g.r1, r); g.c1 = std::max(g.c1, c);
+    });
+    return g;
+}
+const ColumnType* Sheet::typeAt(int r, int c) const {
+    if (colType.empty()) return nullptr;
+    const auto i = colType.find(c);
+    return i != colType.end() && r >= i->second.header ? &i->second : nullptr;
+}
+int Sheet::styleAt(int r, int c) const {
+    if (int s = at(r, c).style) return s;
+    if (auto i = rowStyle.find(r); i != rowStyle.end()) return i->second;
+    if (auto i = colStyle.find(c); i != colStyle.end()) return i->second;
+    return 0;
+}
+void Sheet::diff(const Sheet& a, const Sheet& b, const std::function<void(int, int, const Cell&, const Cell&)>& fn) {
+    const int n = std::max(a.colCount(), b.colCount());
+    for (int c = 0; c < n; ++c) {
+        const size_t na = c < a.colCount() ? a.cols_[c].size() : 0, nb = c < b.colCount() ? b.cols_[c].size() : 0;
+        for (size_t k = 0; k < std::max(na, nb); ++k) {
+            const Block* x = k < na ? a.cols_[c][k].get() : nullptr;
+            const Block* y = k < nb ? b.cols_[c][k].get() : nullptr;
+            if (x == y) continue;
+            for (int i = 0; i < kBlock; ++i) {
+                const Cell &p = x ? (*x)[i] : kEmpty, &q = y ? (*y)[i] : kEmpty;
+                if (!(p == q)) fn(int(k) * kBlock + i, c, p, q);
+            }
+        }
+    }
+}
+bool Sheet::sameLayout(const Sheet& o) const {
+    return rowSize == o.rowSize && colSize == o.colSize && rowStyle == o.rowStyle && colStyle == o.colStyle && colTitle == o.colTitle && colType == o.colType && primary == o.primary &&
+           freezeRows == o.freezeRows && freezeCols == o.freezeCols && view == o.view;
+}
+template <class V> static void shiftMap(std::map<int, V>& m, int at, int count, int limit) {
+    std::map<int, V> n;
+    for (auto& [k, v] : m) {
+        if (k < at) n[k] = v;
+        else if (count < 0 && k < at - count) continue;
+        else if (k + count < limit) n[k + count] = v;
+    }
+    m = std::move(n);
+}
+void Sheet::shift(bool rows, int at, int count) {
+    if (rows) {
+        shiftMap(rowSize, at, count, kMaxRows);
+        shiftMap(rowStyle, at, count, kMaxRows);
+        auto names = [&](int& n) { if (at < n) n = count > 0 ? std::min(n + count, 100) : std::max(at, n + count); };
+        names(view.header);
+        for (auto& [c, t] : colType) names(t.header);
+        for (auto& col : cols_) {
+            const size_t first = at / kBlock;
+            if (first >= col.size()) continue;
+            std::vector<std::shared_ptr<Block>> old(col.begin() + first, col.end());
+            col.resize(first);
+            auto put = [&](int r, const Cell& x) {
+                if (x.empty() || r >= kMaxRows) return;
+                const size_t b = r / kBlock;
+                if (b >= col.size()) col.resize(b + 1);
+                if (!col[b]) col[b] = std::make_shared<Block>();
+                (*col[b])[r % kBlock] = x;
+            };
+            for (size_t b = 0; b < old.size(); ++b) {
+                if (!old[b]) continue;
+                for (int i = 0; i < kBlock; ++i) {
+                    const int r = int(first + b) * kBlock + i;
+                    if (r < at) put(r, (*old[b])[i]);
+                    else if (count > 0 || r >= at - count) put(r + count, (*old[b])[i]);
+                }
+            }
+        }
+    } else {
+        if (count > 0 && at <= primary) {  // an empty first column stays the primary one
+            bool used = primary > 0 || colTitle.count(0) || colType.count(0);
+            if (!used) each({0, 0, kMaxRows - 1, 0}, [&](int, int, const Cell& x) { used = used || !x.value.isBlank() || x.formula; });
+            if (used) primary = std::min(primary + count, kMaxCols - 1);
+        } else if (count < 0 && at <= primary) primary = primary < at - count ? 0 : primary + count;
+        shiftMap(colSize, at, count, kMaxCols);
+        shiftMap(colStyle, at, count, kMaxCols);
+        shiftMap(colTitle, at, count, kMaxCols);
+        shiftMap(colType, at, count, kMaxCols);
+        view.remap([&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; });
+        if (at >= colCount()) return;
+        if (count > 0) {
+            cols_.insert(cols_.begin() + at, count, {});
+            if (colCount() > kMaxCols) cols_.resize(kMaxCols);
+        } else cols_.erase(cols_.begin() + at, cols_.begin() + std::min(colCount(), at - count));
+    }
+}
+
+// "kind,color" for the top, right, bottom, left and diagonal lines, then 1 for a diagonal down plus 2 for one up
+std::string bordersToText(const Borders& b) {
+    std::string o;
+    auto add = [&](const Line& l) { o += std::to_string(int(l.kind)) + "," + std::to_string(l ? l.color : -1) + ";"; };
+    for (auto& l : b.side) add(l);
+    add(b.crossed() ? b.diagonal : Line{});
+    return o + std::to_string(b.crossed() ? b.down + 2 * b.up : 0);
+}
+bool bordersFromText(const std::string& s, Borders& b) {
+    Borders n;
+    const char* p = s.c_str();
+    char* e = nullptr;
+    for (int i = 0; i < 5; ++i) {
+        const long k = std::strtol(p, &e, 10);
+        if (e == p || *e != ',' || k < 0 || k >= kLineKinds) return false;
+        p = e + 1;
+        const long c = std::strtol(p, &e, 10);
+        if (e == p || *e != ';' || c < -1 || c > 0xFFFFFF) return false;
+        p = e + 1;
+        (i < 4 ? n.side[i] : n.diagonal) = {LineKind(k), int(c)};
+    }
+    const long d = std::strtol(p, &e, 10);
+    if (e == p || *e || d < 0 || d > 3) return false;
+    n.down = d & 1; n.up = d & 2;
+    b = n;
+    return true;
+}
+std::string styleToJson(const Style& s) {
+    std::string o = "{";
+    auto add = [&](const char* k, const std::string& v) { if (o.size() > 1) o += ','; o += jsonString(k) + ":" + v; };
+    if (!s.font.empty()) add("font", jsonString(s.font));
+    if (s.size) add("size", std::to_string(s.size));
+    if (s.bold) add("bold", "true");
+    if (s.italic) add("italic", "true");
+    if (s.underline) add("underline", "true");
+    if (s.strike) add("strike", "true");
+    if (s.wrap) add("wrap", "true");
+    if (s.color >= 0) add("color", std::to_string(s.color));
+    if (s.fill >= 0) add("fill", std::to_string(s.fill));
+    if (s.borders.any()) {
+        // Plain lines are kept the way versions before 0.9 did, which also show other lines as plain ones
+        const int m = s.borders.mask();
+        if (m) add("borders", std::to_string(m));
+        bool plain = !s.borders.crossed();
+        for (auto& l : s.borders.side) plain = plain && (!l || l == Line{LineKind::Thin});
+        if (!plain) add("lines", jsonString(bordersToText(s.borders)));
+    }
+    if (s.align) add("align", std::to_string(s.align));
+    if (s.valign) add("valign", std::to_string(s.valign));
+    if (!s.format.empty()) add("format", jsonString(s.format));
+    if (s.plain) add("plain", "true");
+    return o + "}";
+}
+Style styleFromJson(const std::string& json) {
+    Style s;
+    auto m = parseFlatJson(json);
+    auto num = [&](const char* k, int def, int lo, int hi) {
+        auto i = m.find(k);
+        if (i == m.end()) return def;
+        const double v = std::strtod(i->second.c_str(), nullptr);
+        return v >= lo && v <= hi ? int(v) : def;
+    };
+    auto flag = [&](const char* k) { auto i = m.find(k); return i != m.end() && i->second == "true"; };
+    s.font = m["font"]; s.format = m["format"];
+    if (s.format.size() > 255) s.format.clear();
+    s.size = num("size", 0, 1, 400);
+    s.bold = flag("bold"); s.italic = flag("italic"); s.underline = flag("underline"); s.strike = flag("strike"); s.wrap = flag("wrap"); s.plain = flag("plain");
+    s.color = num("color", -1, 0, 0xFFFFFF); s.fill = num("fill", -1, 0, 0xFFFFFF);
+    if (!bordersFromText(m["lines"], s.borders)) for (int i = 0, b = num("borders", 0, 0, 15); i < 4; ++i) if (b >> i & 1) s.borders.side[i] = {LineKind::Thin};
+    s.align = num("align", 0, 0, 3); s.valign = num("valign", 0, 0, 2);
+    return s;
+}
+
+}  // namespace cells

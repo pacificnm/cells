@@ -1,0 +1,183 @@
+# Cells
+
+A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
+kept in one SQLite file. Version 0.10.
+
+## What works
+
+- Sheets of 1,048,576 rows by 16,384 columns, and links between sheets (`=Rates!B2`)
+- 482 built-in functions, written in C++ (press F1 for the list)
+- Formulas that fill several cells, such as `=SORT(FILTER(A2:B50, B2:B50>3))`, and `A1#` for all of them
+- Your own functions in JavaScript, with a panel to write, test and save them
+- Column types: single and multiple select with colors, long text with formatting, dates with a calendar,
+  checkboxes, phone numbers, email addresses, web addresses, currency, percentages, whole and decimal
+  numbers, and links to the rows of another sheet
+- Column titles of your own next to the letters (double-click a column header)
+- An assistant that answers questions about the workbook and makes changes, with Claude, OpenAI, Gemini,
+  Mistral, OpenRouter, Ollama, LM Studio or anything else that speaks OpenAI's chat format
+- Filters built from conditions, and rows grouped by up to three columns
+- Borders as in Excel: 13 line styles, colors, diagonals, and drawing them with the mouse
+- Fonts, colors, alignment, wrapping, number and date formats
+- Copy, cut, paste, paste values, fill, sort, find and replace, freeze, resize, hide
+- Rows inserted above or below the ones you select
+- Undo and redo for everything, across the whole workbook
+- Every change is saved as you make it
+- Importing Excel workbooks (.xlsx, .xlsm, .xltx, .xltm)
+- Light and dark looks
+
+Not here yet: linked records, attachments and other Airtable features, charts, merged cells, conditional formatting,
+saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
+
+## Install on Ubuntu
+
+    sudo apt install ./cells_0.10.1_amd64.deb
+
+For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
+is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
+leaves your workbooks alone. To make the package yourself, build Cells and then run
+`cpack -G DEB` in the build folder.
+
+## Build and run
+
+You need CMake 3.21, a C++20 compiler, Qt 6.4 or later (Widgets, Network and Svg), SQLite 3.37
+or later and zlib. QtKeychain is optional: without it, API keys are forgotten when Cells closes. CMake downloads QuickJS-ng, which runs the JavaScript functions.
+
+**Linux (Ubuntu 24.04)**: built and tested here.
+
+    sudo apt install build-essential cmake ninja-build qt6-base-dev libqt6svg6-dev qt6-wayland libsqlite3-dev zlib1g-dev qtkeychain-qt6-dev
+    cmake -G Ninja -B build
+    cmake --build build
+    ./build/src/app/cells
+
+**Mac**: not tried yet.
+
+    brew install cmake ninja qt sqlite
+    cmake -G Ninja -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix sqlite)"
+    cmake --build build
+    open build/src/app/cells.app
+
+**Windows**: not tried yet. Install Visual Studio 2022, Qt 6 (MSVC) and vcpkg, then in a
+developer prompt:
+
+    vcpkg install sqlite3:x64-windows zlib:x64-windows
+    cmake -B build -DCMAKE_PREFIX_PATH=C:\Qt\<version>\msvc2022_64 -DCMAKE_TOOLCHAIN_FILE=<vcpkg>\scripts\buildsystems\vcpkg.cmake
+    cmake --build build --config Release
+
+Run the tests with `ctest --test-dir build --output-on-failure`.
+
+## Your own functions
+
+Open the Functions panel (Ctrl+Shift+F), write a function, try it, and save it:
+
+```js
+cells.defineFunction({
+  name: "MYTAX",
+  description: "Sales tax on an amount",
+  params: [
+    { name: "amount", type: "number" },
+    { name: "rate", type: "number", default: 0.08 }
+  ],
+  run(amount, rate) {
+    return cells.call("ROUND", amount * rate, 2);
+  }
+});
+```
+
+Then use `=MYTAX(B2)` in any cell. Types are `number`, `text`, `boolean`, `range` and `any`.
+A function can't read files or use the internet, and is stopped after 2 seconds. Functions
+that arrive in someone else's workbook stay off until you turn them on.
+
+## The assistant
+
+Open it with **Assistant** in the toolbar (Ctrl+Shift+A) and choose a provider. Most need an API key from
+their website and charge for use. Ollama and LM Studio run models on your own computer, free, and your cells
+stay there. The model has to support tools; bigger ones make fewer mistakes.
+
+It can read cells, write values and formulas, format, sort, filter, group, and add or change rows, columns and
+sheets. It can't open files or websites, and it can't write custom functions yet. One click on **Undo these
+changes** takes back everything an answer changed. Turn on **Ask before changing** to approve each change first.
+
+Each question sends the names of the sheets, which cells are in use, the names of the open sheet's columns, what is selected, and then the cells the
+model asks to read. API keys are kept in the system's password store, never in a workbook or a settings file.
+Chats aren't saved. The default Claude model, Claude Opus 5.6, needs an Anthropic account that allows 30-day data
+retention.
+
+To try the assistant with a real local model: `CELLS_OLLAMA=<model> ./build/src/app/ui_tests assistantLive`.
+
+## Column types
+
+Right-click a column header and choose **Column type**. An icon in the header shows the type; click it to
+change it later. What the column already holds is converted where it can be, and options for a select are
+made from it. Nothing is thrown away: a cell that doesn't fit keeps what it holds and gets a red corner, or
+a gray tag in a select. The column can go back to **Anything** at any time.
+
+- **Single select, Multiple select**: type to find an option or add a new one. Options have a color, a name
+  and an order, which sorting and grouping follow. Renaming an option renames it in the cells.
+- **Long text**: opens an editor with bold, italic, underline, strikethrough, headings, lists and links.
+  Formulas and searches see the plain text.
+- **Date**: double-click or use the button in the cell for a calendar, or type a date, `today` or `1/5`.
+- **Checkbox**: click it or press Space. Formulas see TRUE and FALSE. An empty box counts as not checked in filters.
+- **Currency**: choose the symbol or type your own, the decimal places, and how negative amounts look: a minus sign or brackets, in red or not.
+- **Percent, Decimal number**: choose the decimal places. In a percent column, typing 45 gives 45%.
+- **Whole number**: a number with decimals keeps them and gets a red corner. Nothing is rounded.
+- **Link to another sheet**: choose rows of another sheet by the name in its primary column. A new name adds a row there. Ctrl+click a link to go to its row. When a name changes in that sheet, the links change with it.
+
+Every sheet has a **primary column**, marked with a key: the first one, until you right-click another column header and
+choose **Make this the primary column**. If two rows have the same name, links go to the first. A name worked out by a
+formula can be linked to, but links don't follow it when the answer changes.
+- **Phone number**: ten-digit numbers are written the way you choose. Numbers that start with + stay as typed.
+- **Email, URL**: Ctrl+click, or the button in the cell, opens them. Only web and email addresses are ever opened.
+
+Several rows on top can hold names instead of data; the type leaves those alone. Formulas work in typed columns too.
+
+## Borders
+
+The **Borders** button repeats the last border you used; its arrow opens the same choices as Excel's.
+Ctrl+Shift+7 draws a line around the selection and Ctrl+Shift+- takes all lines away.
+
+- **Draw border**, **Draw border grid** and **Erase border** work with the mouse: drag along an edge for one line,
+  or across cells for a box. Esc stops.
+- **Line color** and **Line style** are used for everything you add afterwards.
+- **More borders** shows the edges of the selection. Click them to add or remove lines, diagonals too.
+
+An edge belongs to both cells next to it. Where two imported cells disagree, the heavier line shows. Sorting
+leaves borders where they are, as Excel does.
+
+## Filters and groups
+
+**Filter**, above the grid, shows only the rows that match your conditions. Match all of them or
+any of them, and add a condition group to mix the two. Text, numbers, dates and TRUE/FALSE
+columns each have their own comparisons, and dates understand words such as `today`, `3 days ago`
+and `the past week`. A condition with no value yet is left out.
+
+**Group** puts rows with the same value together under a heading with a count. Click a heading to
+close or open it. Each group gets its own color, which its rows carry along their left edge. Right-click
+a heading to choose another one. After twelve groups the automatic colors start again.
+
+Neither one moves or deletes anything: row numbers stay with their rows, and formulas give the same
+answers. Copying, clearing, filling, formatting and deleting rows leave hidden rows alone. Formatting a
+whole column covers all of it. Sorting puts whole rows in a new order, hidden ones too. A row you
+are filling in stays where it is until you leave it. The rules are saved with the sheet and can be
+undone. Which groups are closed isn't saved. `SUBTOTAL` doesn't skip rows that a filter hides.
+
+## Importing from Excel
+
+Choose File > Import Excel workbook, or just open the file. Cells makes a new workbook from it
+and never changes the Excel file. Sheets, values, formulas, number formats, fonts, colors,
+borders, sizes, hidden rows and frozen panes come along. Named cells and table columns in
+formulas turn into plain references.
+
+A formula that Cells can't work out keeps the value Excel last showed. Every other answer is
+checked against Excel's. A list after the import names each formula that was frozen or came
+out different, and what was left behind, such as charts, pictures and merged cells.
+Password-protected files, .xls and .xlsb have to be saved as .xlsx in Excel first.
+
+## Where things are
+
+- `src/core`: formulas, sheets, undo, saving and JavaScript. No Qt.
+- `src/app`: the window, grid and panels.
+- `tests`: `core_tests` for the core and `ui_tests`, which drives the real window.
+
+New workbooks are drafts in the app's data folder until you choose File > Save as.
+
+MIT license. Qt is used under the LGPL.

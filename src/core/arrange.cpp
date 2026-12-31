@@ -1,0 +1,391 @@
+#include "arrange.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <optional>
+#include <unordered_map>
+
+#include "eval.h"
+#include "format.h"
+
+namespace cells {
+
+// ---- the rules themselves ----
+
+static const char* const kNames[kMatchCount] = {"contains", "not_contains", "is", "is_not", "any_of", "none_of", "greater", "less", "at_least", "at_most", "within", "empty", "not_empty"};
+const char* matchName(Match m) { return kNames[int(m)]; }
+bool matchFromName(const std::string& s, Match& out) {
+    for (int i = 0; i < kMatchCount; ++i) if (s == kNames[i]) { out = Match(i); return true; }
+    return false;
+}
+bool View::filters() const { return !filterCols().empty(); }
+std::vector<int> View::filterCols() const {
+    std::vector<int> v;
+    auto add = [&](const std::vector<Condition>& l) { for (auto& c : l) if (c.complete() && std::find(v.begin(), v.end(), c.col) == v.end()) v.push_back(c.col); };
+    add(conditions);
+    for (auto& s : sets) add(s.conditions);
+    return v;
+}
+void View::remap(const std::function<int(int)>& fn) {
+    auto each = [&](auto& list) { for (auto& x : list) x.col = fn(x.col); std::erase_if(list, [](auto& x) { return x.col < 0; }); };
+    each(conditions);
+    each(groupBy);
+    each(colors);
+    for (auto& s : sets) { const bool had = !s.conditions.empty(); each(s.conditions); if (had && s.conditions.empty()) s.all = true; }
+    std::erase_if(sets, [](auto& s) { return s.all && s.conditions.empty(); });
+}
+
+void View::setColor(int col, const std::string& label, int color) {
+    const std::string value = lower(label);
+    std::erase_if(colors, [&](auto& c) { return c.col == col && c.value == value; });
+    if (color >= 0) colors.push_back({col, value, color & 0xFFFFFF});
+}
+
+// ---- matching ----
+
+// What a cell counts as in filters and groups. An empty check box is one that isn't checked.
+static const Value& held(const Sheet& s, int r, int c) {
+    static const Value no = Value::boolean(false);
+    const Value& v = s.at(r, c).value;
+    if (!v.isBlank()) return v;
+    const ColumnType* t = s.typeAt(r, c);
+    return t && t->kind == Kind::Checkbox ? no : v;
+}
+static std::string plain(std::string s) { for (char& c : s) if (c == '\n' || c == '\r' || c == '\t') c = ' '; return trim(s); }
+
+static double addMonths(double day, int n) {
+    const Ymd d = dateFromSerial(day);
+    const int m0 = d.y * 12 + d.m - 1 + n, y = m0 / 12, m = m0 % 12 + 1;
+    return serialFromDate(y, m, std::min(d.d, daysInMonth(y, m)));
+}
+bool dateWords(const std::string& words, double today, double& from, double& to) {
+    std::string w = lower(trim(words));
+    auto day = [&](double d) { from = to = d; return true; };
+    auto span = [&](double a, double b) { from = a; to = b; return true; };
+    if (w == "today") return day(today);
+    if (w == "yesterday") return day(today - 1);
+    if (w == "tomorrow") return day(today + 1);
+    if (w.rfind("the ", 0) == 0) w.erase(0, 4);
+    if (w == "past week") return span(today - 7, today);
+    if (w == "past month") return span(addMonths(today, -1), today);
+    if (w == "past year") return span(addMonths(today, -12), today);
+    if (w == "next week") return span(today, today + 7);
+    if (w == "next month") return span(today, addMonths(today, 1));
+    if (w == "next year") return span(today, addMonths(today, 12));
+    const Ymd t = dateFromSerial(today);
+    if (w == "this week") { const double a = today - (weekdayOf(today) - 1); return span(a, a + 6); }
+    if (w == "this month") return span(serialFromDate(t.y, t.m, 1), serialFromDate(t.y, t.m, daysInMonth(t.y, t.m)));
+    if (w == "this year") return span(serialFromDate(t.y, 1, 1), serialFromDate(t.y, 12, 31));
+    const size_t a = w.find(' ');  // "3 days ago", "one month from now"
+    if (a == w.npos) return false;
+    const std::string num = w.substr(0, a);
+    std::string rest = w.substr(a + 1);
+    int n = 0;
+    if (num == "one") n = 1;
+    else if (num.size() < 6 && num.find_first_not_of("0123456789") == num.npos) n = std::atoi(num.c_str());
+    else return false;
+    const size_t b = rest.find(' ');
+    if (b == rest.npos) return false;
+    std::string unit = rest.substr(0, b);
+    if (unit.back() == 's') unit.pop_back();
+    rest = rest.substr(b + 1);
+    if (rest == "ago") n = -n; else if (rest != "from now") return false;
+    if (unit == "day") return day(today + n);
+    if (unit == "week") return day(today + 7.0 * n);
+    if (std::abs(n) > 12000) return false;
+    if (unit == "month") return day(addMonths(today, n));
+    if (unit == "year" && std::abs(n) < 1000) return day(addMonths(today, n * 12));
+    return false;
+}
+
+namespace {
+struct Test {
+    const Workbook& wb;
+    const Sheet& s;
+    int col;
+    Match op;
+    std::string low;                 // the value, in small letters
+    std::optional<double> num;
+    bool date = false, span = false; // num is a day; from and to are days
+    double from = 0, to = 0;
+    std::vector<std::string> any;
+
+    Test(const Workbook& w, const Sheet& sh, const Condition& c, double today) : wb(w), s(sh), col(c.col), op(c.op), low(lower(plain(c.value))) {
+        if (op == Match::AnyOf || op == Match::NoneOf) {
+            for (size_t p = 0; p <= c.value.size();) {
+                const size_t e = std::min(c.value.find('\n', p), c.value.size());
+                if (const std::string v = lower(trim(c.value.substr(p, e - p))); !v.empty()) any.push_back(v);
+                p = e + 1;
+            }
+            return;
+        }
+        if (dateWords(c.value, today, from, to)) { span = date = true; if (from == to) num = from; }
+        else {
+            std::string f;
+            num = textToNumber(trim(c.value), &f);
+            date = num && isDateFormat(f) && *num == std::floor(*num) && *num >= 1;
+            if (date) { span = true; from = to = *num; }
+        }
+    }
+    std::string shown(int r) const { const Value& v = held(s, r, col); return v.isBool() ? lower(valueToText(v)) : lower(plain(wb.display(s.id, r, col))); }
+    bool same(int r, const Value& v) const {
+        if (v.isNumber() && num) {
+            if (date) return std::floor(v.num()) == *num;
+            if (std::abs(v.num() - *num) <= 1e-9 * std::max(1.0, std::abs(*num))) return true;
+        }
+        return shown(r) == low;
+    }
+    bool operator()(int r) const {
+        const Value& v = held(s, r, col);
+        const bool blank = v.isBlank() || (v.isText() && trim(v.str()).empty());
+        switch (op) {
+            case Match::Empty: return blank;
+            case Match::NotEmpty: return !blank;
+            case Match::Contains: return !blank && shown(r).find(low) != std::string::npos;
+            case Match::NotContains: return blank || shown(r).find(low) == std::string::npos;
+            case Match::Is: return !blank && same(r, v);
+            case Match::IsNot: return blank || !same(r, v);
+            case Match::AnyOf: case Match::NoneOf: {
+                bool in = !blank && std::find(any.begin(), any.end(), shown(r)) != any.end();
+                if (const ColumnType* t = s.typeAt(r, col); !blank && !in && t && t->kind == Kind::Link)
+                    for (auto& p : wb.linkParts(*t, wb.display(s.id, r, col))) in = in || std::find(any.begin(), any.end(), lower(plain(p.name))) != any.end();
+                if (const ColumnType* t = s.typeAt(r, col); !blank && !in && t && t->kind == Kind::MultiSelect)
+                    for (auto& p : t->parts(wb.display(s.id, r, col))) in = in || std::find(any.begin(), any.end(), lower(plain(p))) != any.end();
+                return in == (op == Match::AnyOf);
+            }
+            case Match::Within: return v.isNumber() && span && std::floor(v.num()) >= from && std::floor(v.num()) <= to;
+            default: break;
+        }
+        if (blank || v.isError()) return false;
+        int c;
+        if (v.isNumber() && num) { const double x = date ? std::floor(v.num()) : v.num(); c = x < *num ? -1 : x > *num; }
+        else if (v.isText() && !num) c = compareValues(v, Value::text(low));
+        else return false;
+        return op == Match::Greater ? c > 0 : op == Match::Less ? c < 0 : op == Match::AtLeast ? c >= 0 : c <= 0;
+    }
+};
+struct TestSet {
+    bool all;
+    std::vector<Test> tests;
+    std::vector<TestSet> sets;
+    bool empty() const { return tests.empty() && sets.empty(); }
+    bool operator()(int r) const {
+        for (auto& t : tests) if (t(r) != all) return !all;
+        for (auto& t : sets) if (t(r) != all) return !all;
+        return all;
+    }
+};
+}  // namespace
+
+// ---- arranging ----
+
+int Arrangement::lineOf(int r) const {
+    if (r < header) return r;
+    if (r >= end) return r - end + header + int(lines.size());
+    return at[r - header] < 0 ? -1 : header + at[r - header];
+}
+int Arrangement::rowOf(int l) const {
+    if (l < header) return l;
+    if (l - header >= int(lines.size())) return l - header - int(lines.size()) + end;
+    return std::max(-1, lines[l - header]);
+}
+const GroupLine* Arrangement::groupAt(int l) const {
+    if (l < header || l - header >= int(lines.size()) || lines[l - header] >= 0) return nullptr;
+    return &groups[~lines[l - header]];
+}
+
+Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::set<std::string>& closed) {
+    Arrangement a;
+    const Sheet* s = wb.sheet(id);
+    if (!s) return a;
+    const View& v = s->view;
+    if (!v.filters() && v.groupBy.empty()) return a;
+    a.on = true;
+    a.header = a.end = std::max(v.header, s->freezeRows);
+    const double today = std::floor(nowSerial());
+
+    TestSet test{v.all, {}, {}};
+    auto add = [&](TestSet& t, const std::vector<Condition>& l) { for (auto& c : l) if (c.complete()) t.tests.emplace_back(wb, *s, c, today); };
+    add(test, v.conditions);
+    for (auto& g : v.sets) { TestSet t{g.all, {}, {}}; add(t, g.conditions); if (!t.empty()) test.sets.push_back(std::move(t)); }
+
+    std::vector<char> full(std::max(0, s->rowBound() - a.header));
+    s->each({a.header, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int, const Cell& x) { if (!x.value.isBlank() || x.formula) full[r - a.header] = 1; });
+    while (!full.empty() && !full.back()) full.pop_back();
+    a.end = a.header + int(full.size());
+    a.at.assign(full.size(), -1);
+    std::vector<int> rows;
+    for (int i = 0; i < int(full.size()); ++i) {
+        const int r = a.header + i;
+        const bool match = full[i] && (test.empty() || test(r));
+        a.total += full[i];
+        a.matching += match;
+        if (match || keep.count(r)) rows.push_back(r);
+    }
+
+    const int levels = std::min<int>(kMaxGroupBy, int(v.groupBy.size()));
+    if (!levels) {
+        for (int r : rows) { a.at[r - a.header] = int(a.lines.size()); a.lines.push_back(r); }
+        return a;
+    }
+    // Rows whose cells look the same go together. The first one's value decides where they go.
+    struct Key { std::string label; Value value; int rank = 0, color = 0; bool picked = false; };
+    std::vector<std::vector<Key>> keys(levels);
+    std::vector<std::vector<int>> of(levels, std::vector<int>(rows.size()));
+    for (int k = 0; k < levels; ++k) {
+        const int c = v.groupBy[k].col;
+        std::unordered_map<std::string, int> ids;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const Value& val = held(*s, rows[i], c);
+            std::string label = val.isBool() ? valueToText(val) : plain(wb.display(id, rows[i], c));
+            const auto [it, fresh] = ids.try_emplace(lower(label), int(keys[k].size()));
+            if (fresh) keys[k].push_back({label, label.empty() ? Value() : val});
+            else if (Value& have = keys[k][it->second].value; have.isNumber() && val.isNumber() && val.num() < have.num()) have = val;
+            of[k][i] = it->second;
+        }
+        if (const auto t = s->colType.find(c); t != s->colType.end()) for (auto& key : keys[k]) key.value = t->second.order(key.value);
+        std::vector<int> order(keys[k].size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](int x, int y) {
+            const Value &p = keys[k][x].value, &q = keys[k][y].value;
+            if (p.isBlank() || q.isBlank()) return !p.isBlank() && q.isBlank();  // blanks last, either way
+            const int d = compareValues(p, q);
+            return v.groupBy[k].descending ? d > 0 : d < 0;
+        });
+        for (size_t i = 0; i < order.size(); ++i) keys[k][order[i]].rank = int(i);
+    }
+    // A value has one color wherever it is a heading. It counts hidden rows too, so that a filter
+    // doesn't change it. Each level starts further on, which keeps it apart from the one above.
+    constexpr int palette = int(std::size(kGroupColors));
+    for (int k = 0; k < levels; ++k) {
+        const int c = v.groupBy[k].col;
+        std::unordered_map<std::string, int> auto_;
+        auto give = [&](const std::string& low) { if (!low.empty()) auto_.try_emplace(low, kGroupColors[(auto_.size() + k * 5) % palette]); };
+        for (int i = 0; i < int(full.size()); ++i) if (full[i]) { const Value& v = held(*s, a.header + i, c); give(lower(v.isBool() ? valueToText(v) : plain(wb.display(id, a.header + i, c)))); }
+        for (auto& key : keys[k]) {
+            const std::string low = lower(key.label);
+            const auto it = auto_.find(low);
+            key.color = it == auto_.end() ? kNoGroupColor : it->second;
+            if (const auto t = s->colType.find(c); t != s->colType.end() && t->second.picks())  // an option brings its own
+                if (const auto p = t->second.parts(key.label); !p.empty()) if (const int i = t->second.option(p[0]); i >= 0) key.color = t->second.options[i].color;
+            for (auto& p : v.colors) if (p.col == c && p.value == low) { key.color = p.color; key.picked = true; }
+        }
+    }
+    std::vector<int> order(rows.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int x, int y) {
+        for (int k = 0; k < levels; ++k) if (of[k][x] != of[k][y]) return keys[k][of[k][x]].rank < keys[k][of[k][y]].rank;
+        return false;
+    });
+    auto path = [&](int i, int level) {
+        std::string p;
+        for (int k = 0; k <= level; ++k) p += std::to_string(v.groupBy[k].col) + ":" + lower(keys[k][of[k][i]].label) + "\n";
+        return p;
+    };
+    if (!closed.empty()) for (int i = 0; i < int(rows.size()); ++i) if (keep.count(rows[i])) for (int k = 0; k < levels; ++k) closed.erase(path(i, k));
+    int now[kMaxGroupBy], hidden = levels;  // the group each level is in; levels from `hidden` on are inside a closed one
+    for (size_t n = 0; n < order.size(); ++n) {
+        const int i = order[n];
+        int from = levels;
+        for (int k = levels - 1; k >= 0; --k) if (!n || of[k][i] != of[k][order[n - 1]]) from = k;
+        if (from <= hidden) hidden = levels;
+        for (int k = from; k < levels && hidden == levels; ++k) {
+            GroupLine g;
+            g.level = k;
+            g.col = v.groupBy[k].col;
+            g.label = keys[k][of[k][i]].label;
+            g.color = keys[k][of[k][i]].color;
+            g.picked = keys[k][of[k][i]].picked;
+            g.path = path(i, k);
+            g.open = !closed.count(g.path);
+            now[k] = int(a.groups.size());
+            a.lines.push_back(~now[k]);
+            if (!g.open) hidden = k;
+            a.groups.push_back(std::move(g));
+        }
+        for (int k = 0; k < levels && k <= hidden; ++k) ++a.groups[now[k]].count;
+        if (hidden < levels) continue;
+        a.at[rows[i] - a.header] = int(a.lines.size());
+        a.lines.push_back(rows[i]);
+    }
+    return a;
+}
+
+// ---- about columns ----
+
+ColumnKind columnKind(const Workbook& wb, int id, int col, int header) {
+    const Sheet* s = wb.sheet(id);
+    if (s) if (const auto t = s->colType.find(col); t != s->colType.end()) return t->second.kind == Kind::Date ? ColumnKind::Date : t->second.kind == Kind::Checkbox ? ColumnKind::Bool : t->second.numeric() ? ColumnKind::Number : ColumnKind::Text;
+    int n = 0, nums = 0, dates = 0, bools = 0;
+    if (s) for (int r = header, e = s->colRowBound(col); r < e && n < 1000; ++r) {
+        const Value& v = s->at(r, col).value;
+        if (v.isBlank() || v.isError() || (v.isText() && v.str().empty())) continue;
+        ++n;
+        bools += v.isBool();
+        if (v.isNumber()) { ++nums; dates += isDateFormat(wb.styleAt(id, r, col).format); }
+    }
+    if (!n) return ColumnKind::Text;
+    if (bools * 2 > n) return ColumnKind::Bool;
+    if (nums * 2 > n) return dates * 2 > nums ? ColumnKind::Date : ColumnKind::Number;
+    return ColumnKind::Text;
+}
+std::vector<std::string> columnChoices(const Workbook& wb, int id, int col, int header, size_t limit) {
+    std::unordered_map<std::string, size_t> seen;
+    std::vector<std::pair<Value, std::string>> v;
+    const Sheet* s = wb.sheet(id);
+    const auto type = s ? s->colType.find(col) : std::map<int, ColumnType>::const_iterator();
+    const ColumnType* t = s && type != s->colType.end() && type->second.picks() ? &type->second : nullptr;
+    const ColumnType* link = s && type != s->colType.end() && type->second.kind == Kind::Link ? &type->second : nullptr;
+    std::vector<std::string> named;  // options come first, in their own order
+    if (t) for (auto& o : t->options) if (seen.try_emplace(lower(o.name), 0).second) named.push_back(o.name);
+    if (s) s->each({header, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
+        if (x.value.isBlank() || seen.size() >= limit) return;
+        const std::string all = plain(wb.display(id, r, col));
+        std::vector<std::string> parts;
+        if (link) for (auto& p : wb.linkParts(*link, all)) parts.push_back(p.name);
+        for (std::string& p : t ? t->parts(all) : link ? parts : std::vector<std::string>{all}) if (!p.empty() && seen.try_emplace(lower(p), 0).second) v.emplace_back(x.value, std::move(p));
+    });
+    std::stable_sort(v.begin(), v.end(), [](auto& a, auto& b) { return compareValues(a.first, b.first) < 0; });
+    std::vector<std::string> out = std::move(named);
+    for (auto& [k, t] : v) out.push_back(std::move(t));
+    return out;
+}
+std::string columnTitle(const Workbook& wb, int id, int col, int header) {
+    const Sheet* s = wb.sheet(id);
+    if (!s) return {};
+    if (const auto t = s->colTitle.find(col); t != s->colTitle.end()) return t->second;
+    return header > 0 ? plain(wb.display(id, header - 1, col)) : std::string();
+}
+int columnsInUse(const Workbook& wb, int id) {
+    const Sheet* s = wb.sheet(id);
+    if (!s) return 0;
+    int n = s->used().c1 + 1;
+    if (!s->colTitle.empty()) n = std::max(n, s->colTitle.rbegin()->first + 1);
+    if (!s->colType.empty()) n = std::max(n, s->colType.rbegin()->first + 1);
+    return n;
+}
+int guessHeader(const Workbook& wb, int id) {
+    const Sheet* s = wb.sheet(id);
+    if (!s) return 0;
+    int known = s->freezeRows;
+    for (auto& [c, t] : s->colType) known = std::max(known, t.header);
+    if (known) return known;
+    const Range u = s->used();
+    if (u.r1 <= u.r0) return 0;
+    const int r = u.r0;
+    std::set<std::string> names;
+    bool differs = false;
+    for (int c = u.c0; c <= u.c1; ++c) {
+        const Cell &x = s->at(r, c), &below = s->at(r + 1, c);
+        if (x.value.isBlank()) continue;
+        if (!x.value.isText() || x.formula || !names.insert(lower(trim(x.value.str()))).second) return 0;
+        const Style &a = wb.styleAt(id, r, c), &b = wb.styleAt(id, r + 1, c);
+        differs = differs || (!below.value.isBlank() && !below.value.isText()) || (a.bold && !b.bold) || a.fill != b.fill;
+    }
+    if (differs) return r + 1;
+    // Only words, and nothing that sets the first row apart: names if every column has one
+    return s->colTitle.empty() && u.c1 > u.c0 && int(names.size()) == u.c1 - u.c0 + 1 ? r + 1 : 0;
+}
+
+}  // namespace cells

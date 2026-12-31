@@ -1,0 +1,1851 @@
+// Drives the real window with keyboard and mouse events.
+#include <QApplication>
+#include <QClipboard>
+#include <QComboBox>
+#include <QDir>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScrollBar>
+#include <QSettings>
+#include <QTabBar>
+#include <QTemporaryDir>
+#include <QAbstractItemView>
+#include <QListWidget>
+#include <QSpinBox>
+#include <QMenu>
+#include <QTimer>
+#include <QToolButton>
+#include <QTextDocument>
+#include <QtTest>
+#include <clocale>
+
+#include <QCalendarWidget>
+#include <QCheckBox>
+#include <QDesktopServices>
+#include <QMimeData>
+#include <QTimeEdit>
+
+#include "aipanel.h"
+#include "celleditors.h"
+#include "fakeai.h"
+#include "functionspanel.h"
+#include "gridview.h"
+#include "borders.h"
+#include "mainwindow.h"
+#include "richtext.h"
+#include "theme.h"
+#include "viewpanel.h"
+
+using namespace cells;
+
+struct Links : QObject {
+    Q_OBJECT
+public:
+    QStringList all;
+public slots:
+    void open(const QUrl& u) { all << u.toString(); }
+};
+
+class UiTests : public QObject {
+    Q_OBJECT
+    QPointer<MainWindow> w;
+    QTemporaryDir dir;
+    GridView* g() { return w->grid(); }
+    QWidget* vp() { return g()->viewport(); }
+    int sheet() { return g()->sheet(); }
+    QString shown(int r, int c, int s = 0) { return qs(w->workbook().display(s ? s : sheet(), r, c)); }
+    QString input(int r, int c) { return qs(w->workbook().inputText(sheet(), r, c)); }
+    void type(const QString& t, int key = Qt::Key_Return) {
+        if (!QApplication::focusWidget()) { w->activateWindow(); if (QTest::qWaitForWindowActive(w)) g()->setFocus(); }
+        for (QChar ch : t) QTest::keyClick(QApplication::focusWidget(), ch.toLatin1());
+        if (key) QTest::keyClick(QApplication::focusWidget(), Qt::Key(key));
+    }
+    void put(const QString& at, const QString& t) { w->goTo(at); type(t); }
+    void click(int r, int c, Qt::KeyboardModifiers m = {}) { QTest::mouseClick(vp(), Qt::LeftButton, m, g()->cellRect(r, c).center()); }
+    void drag(QPoint a, QPoint b) {
+        QTest::mousePress(vp(), Qt::LeftButton, {}, a);
+        QTest::mouseMove(vp(), (a + b) / 2);
+        QTest::mouseMove(vp(), b);
+        QTest::mouseRelease(vp(), Qt::LeftButton, {}, b);
+    }
+    void shot(const QString& n) { if (const auto d = qEnvironmentVariable("CELLS_SHOTS"); !d.isEmpty()) { QTest::qWait(60); w->grab().save(d + "/" + n + ".png"); } }
+
+    // Tasks to filter and group, in rows 2 to 9 under a row of names
+    void tasks() {
+        QApplication::clipboard()->setText("Task\tStatus\tOwner\tHours\tDue\nPaint fence\tOpen\tAnn\t3\t1/5/2027\nSand deck\tDone\tBo\t1.5\t1/2/2027\nBuy paint\tOpen\tBo\t10\t1/9/2027\nClean gutters\tWaiting\tAnn\t2\t1/7/2027\n"
+            "Wax floor\tDone\tCy\t2\t12/30/2026\nFix door\tOpen\tAnn\t4\t1/8/2027\nCall plumber\tWaiting\tCy\t0.5\t1/4/2027\nOil hinges\tOpen\tBo\t1\t1/6/2027");
+        w->goTo("A1");
+        w->paste(false);
+    }
+    void pick(const QString& text) {  // from the menu of the selected cell
+        bool found = false;
+        QTimer::singleShot(200, this, [&] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; for (auto* a : m->actions()) if (a->text() == text) { found = true; a->trigger(); break; } m->close(); });
+        emit g()->menuRequested(vp()->mapToGlobal(g()->cellRect(g()->row(), g()->col()).center()), 0);
+        QVERIFY2(found, qPrintable(text));
+    }
+    // Every line on screen: row numbers, and group headings with their counts
+    QString lines() {
+        const auto& a = g()->arrangement();
+        if (!a.on) return "all";
+        QStringList l;
+        for (int k = 0; k < a.header + int(a.lines.size()); ++k) if (auto* h = a.groupAt(k)) l << QString("[%1 %2]").arg(h->label.empty() ? "-" : qs(h->label)).arg(h->count); else l << QString::number(a.rowOf(k) + 1);
+        return l.join(' ');
+    }
+    template <class T> T* part(const char* name) { QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QTest::qWait(5); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); return w->viewPanel()->findChild<T*>(name); }
+    void choose(const char* name, const QString& text) {
+        auto* b = part<QComboBox>(name);
+        QVERIFY2(b, name);
+        int i = b->findText(text);
+        if (i < 0) i = b->findText(text, Qt::MatchStartsWith);
+        QVERIFY2(i >= 0, qPrintable(text));
+        b->setCurrentIndex(i);
+        emit b->activated(i);
+    }
+    void press(const char* name) { auto* b = part<QAbstractButton>(name); QVERIFY2(b, name); QTest::mouseClick(b, Qt::LeftButton); }
+    void write(const char* name, const QString& t) { auto* e = part<QLineEdit>(name); QVERIFY2(e, name); e->setFocus(); e->selectAll(); QTest::keyClicks(e, t); w->viewPanel()->flush(); }
+    QToolButton* topButton(const char* n) { return w->findChild<QToolButton*>(n); }
+    void clickGroup(int n) {  // the nth heading
+        const auto& a = g()->arrangement();
+        for (int k = 0; k < a.lineCount(); ++k) if (a.groupAt(k) && !n--) { QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(300, g()->lineY(k) + 15)); return; }
+        QFAIL("no such group");
+    }
+
+
+    // An assistant that is ready to use, at the fake provider
+    void ready(FakeAi& ai, const QString& id = "ollama") {
+        QSettings q;
+        q.setValue("assistant/provider", id);
+        q.setValue("assistant/" + id + "/address", ai.url());
+        q.setValue("assistant/" + id + "/model", "test-model");
+        w->showAssistant(true);
+        w->assistant()->reload();
+    }
+    template <class T> T* bit(const char* name) { for (auto* x : w->assistant()->findChildren<T*>(name)) if (x->isVisible()) return x; return nullptr; }
+
+    // ---- column types ----
+    CellPopup* box() { for (auto* b : w->findChildren<CellPopup*>()) if (b->isVisible()) return b; return nullptr; }
+    template <class T> T* boxed(const char* name) { auto* b = box(); return b ? b->findChild<T*>(name) : nullptr; }
+    bool boxOpen() { return box(); }
+    ColumnType typed(Kind k, int c) { return w->workbook().suggestType(sheet(), c, k, 1); }
+    void applyLook(int mode) { MainWindow::applyTheme(mode); }
+
+private slots:
+    void init() {
+        w = MainWindow::newWorkbook();
+        QVERIFY(w);
+        w->resize(1360, 820);
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        g()->setFocus();
+    }
+    void cleanup() { if (w) { w->close(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(!w); } }
+
+    void importExcel() {
+        const QString file = QStringLiteral(CELLS_TEST_DATA "/orders.xlsx");
+        const QDir drafts(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/drafts");  // the test's own, see main
+        for (auto& f : drafts.entryList({"orders*.cells"})) QFile::remove(drafts.filePath(f));
+        auto* i = MainWindow::openWorkbook(file);  // takes over the empty window
+        QCOMPARE(i, w.data());
+        QCOMPARE(w->tabs()->count(), 3);
+        QCOMPARE(w->windowTitle(), "orders - Cells");
+        QCOMPARE(shown(4, 3), "$26.00");
+        QCOMPARE(input(1, 3), "=$B2*$C2");
+        auto* d = w->findChild<QDialog*>("importReport");
+        QVERIFY(d && d->isVisible());
+        auto* list = d->findChild<QPlainTextEdit*>();
+        QVERIFY(list->toPlainText().contains("GETPIVOTDATA"));
+        if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) { QTest::qWait(60); d->grab().save(s + "/import-report.png"); }
+        for (auto* b : d->findChildren<QPushButton*>()) if (b->text() == "Copy list") b->click();
+        QCOMPARE(QApplication::clipboard()->text(), list->toPlainText());
+        d->accept();
+        shot("import");
+        put("B2", "2.5");
+        QCOMPARE(shown(6, 0), "36");
+        // A second import gets its own window and name, and an Excel file is never written to
+        QPointer<MainWindow> two = MainWindow::openWorkbook(file);
+        QVERIFY(two && two != w);
+        QCOMPARE(two->windowTitle(), "orders 2 - Cells");
+        two->close();
+        if (const auto s = qEnvironmentVariable("CELLS_SAMPLE"); !s.isEmpty()) {
+            auto* x = MainWindow::openWorkbook(s);
+            for (auto* q : x->findChildren<QDialog*>()) q->close();
+            x->resize(1360, 820); QTest::qWait(80); x->grab().save(qEnvironmentVariable("CELLS_SHOTS") + "/sample.png");
+            MainWindow::applyTheme(2); QTest::qWait(80); x->grab().save(qEnvironmentVariable("CELLS_SHOTS") + "/sample-dark.png"); MainWindow::applyTheme(1);
+            x->close();
+        }
+    }
+    void typing() {
+        shot("new");
+        QCOMPARE(w->tabs()->tabText(0), "Sheet1");
+        QVERIFY(w->tabs()->rect().contains(w->tabs()->tabRect(0)));
+        type("12");
+        QCOMPARE(g()->row(), 1);
+        type("30");
+        type("=SUM(A1:A2)*2");
+        QCOMPARE(shown(2, 0), "84");
+        click(0, 0);
+        type("20", Qt::Key_Tab);
+        QCOMPARE(g()->col(), 1);
+        QCOMPARE(shown(2, 0), "100");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shown(2, 0), "84");
+        QTest::keyClick(g(), Qt::Key_Y, Qt::ControlModifier);
+        QCOMPARE(shown(2, 0), "100");
+        // Escape puts the old value back; typing then an arrow key finishes the edit
+        click(0, 0);
+        type("99", Qt::Key_Escape);
+        QCOMPARE(shown(0, 0), "20");
+        type("7", Qt::Key_Down);
+        QCOMPARE(shown(0, 0), "7");
+        QCOMPARE(g()->row(), 1);
+        QTest::keyClick(g(), Qt::Key_Delete);
+        QCOMPARE(shown(1, 0), "");
+    }
+    void doubleClickAndMistake() {
+        put("A1", "5");
+        click(0, 0);
+        QTest::mouseDClick(vp(), Qt::LeftButton, {}, g()->cellRect(0, 0).center());
+        QVERIFY(g()->editing());
+        type("5");
+        QCOMPARE(shown(0, 0), "55");
+        w->goTo("B1");
+        type("=SUM(A1");
+        // Missing closing brackets are either fixed or explained, and never lost
+        if (g()->editing()) { QVERIFY(!w->problem().isEmpty()); w->cancelEdit(); }
+        w->goTo("B2");
+        type("=1+*2");
+        QVERIFY(g()->editing());
+        QVERIFY(!w->problem().isEmpty());
+        click(5, 5);  // clicking away keeps the edit open
+        QVERIFY(g()->editing());
+        w->cancelEdit();
+        QVERIFY(!g()->editing());
+        QVERIFY(w->problem().isEmpty());
+    }
+    void clickingReferences() {
+        put("A1", "10");
+        put("A2", "20");
+        w->goTo("C1");
+        type("=SUM(", 0);
+        drag(g()->cellRect(0, 0).center(), g()->cellRect(1, 0).center());
+        QCOMPARE(g()->editor()->text(), "=SUM(A1:A2");
+        QCOMPARE(w->formulaBar()->text(), "=SUM(A1:A2");
+        type(")+", 0);
+        click(1, 0);
+        QCOMPARE(g()->editor()->text(), "=SUM(A1:A2)+A2");
+        click(0, 0);  // a second click replaces the reference
+        QCOMPARE(g()->editor()->text(), "=SUM(A1:A2)+A1");
+        type("");
+        QCOMPARE(shown(0, 2), "40");
+        QCOMPARE(g()->row(), 1);
+    }
+    void linkedSheets() {
+        put("A1", "10");
+        const int one = sheet();
+        const int two = w->workbook().addSheet("My data");
+        w->grid()->refresh();
+        QTest::keyClick(w, Qt::Key_F11, Qt::ShiftModifier);  // adds a sheet, and the tabs catch up
+        QCOMPARE(w->tabs()->count(), 3);
+        w->tabs()->setCurrentIndex(1);
+        QCOMPARE(sheet(), two);
+        put("B2", "32");
+        w->tabs()->setCurrentIndex(0);
+        w->goTo("A2");
+        type("=A1+", 0);
+        w->tabs()->setCurrentIndex(1);
+        QVERIFY(g()->editing());
+        click(1, 1);
+        QCOMPARE(w->formulaBar()->text(), "=A1+'My data'!B2");
+        type("");
+        QCOMPARE(sheet(), one);
+        QCOMPARE(shown(1, 0), "42");
+        QCOMPARE(g()->row(), 2);
+        std::string why;
+        w->workbook().renameSheet(two, "Data", &why);
+        QCOMPARE(input(1, 0), "=A1+Data!B2");
+    }
+    void formulaBarEditing() {
+        put("A1", "abc");
+        click(0, 0);
+        QTest::mouseClick(w->formulaBar()->viewport(), Qt::LeftButton);
+        QVERIFY(g()->editing());
+        QTest::keyClick(w->formulaBar(), Qt::Key_End);
+        type("def");
+        QCOMPARE(shown(0, 0), "abcdef");
+    }
+    void suggestions() {
+        type("=SU", 0);
+        type("", Qt::Key_Tab);  // SUM is the first suggestion that starts with SU, or another SU function
+        QVERIFY(g()->editor()->text().startsWith("=SU") && g()->editor()->text().endsWith("("));
+        shot("suggest-hint");
+        w->cancelEdit();
+    }
+    void oneFormulaFillsSeveralCells() {
+        const QStringList names{"Pine", "Oak", "Pine", "Elm"}, counts{"4", "9", "6", "2"};
+        put("A1", "Tree"); put("B1", "Count");
+        for (int i = 0; i < 4; ++i) { put("A" + QString::number(i + 2), names[i]); put("B" + QString::number(i + 2), counts[i]); }
+        put("D2", "=SORT(FILTER(A2:B5,B2:B5>3),2,-1)");
+        QCOMPARE(shown(1, 3), "Oak"); QCOMPARE(shown(2, 4), "6"); QCOMPARE(shown(3, 3), "Pine"); QCOMPARE(shown(4, 3), "");
+        w->goTo("E3");
+        bool said = false;
+        for (auto* l : w->findChildren<QLabel*>()) said = said || l->text() == "Filled in by the formula in D2";
+        QVERIFY(said);
+        shot("spill");
+        put("D3", "note");  // in the way
+        QCOMPARE(shown(1, 3), "#SPILL!");
+        w->goTo("D3");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Delete);
+        QCOMPARE(shown(1, 3), "Oak"); QCOMPARE(shown(2, 3), "Pine");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Delete);  // a filled cell can't be cleared by itself
+        QCOMPARE(shown(2, 3), "Pine");
+    }
+    void columnTitles() {
+        auto title = [&](int c) { const auto& m = w->workbook().sheet(sheet())->colTitle; const auto i = m.find(c); return i == m.end() ? QString() : QString::fromStdString(i->second); };
+        auto open = [&](int c) { QTest::mouseDClick(vp(), Qt::LeftButton, {}, g()->headerRect(c).center()); return g()->titleEditor()->isVisible() && QApplication::focusWidget() == g()->titleEditor(); };
+        put("A1", "Pens"); put("B1", "1.5"); put("C1", "12"); put("D1", "=B1*C1");
+        const int top = g()->cellRect(0, 0).top();
+        QVERIFY(open(0));
+        type("Item", Qt::Key_Tab);  // on to the next column
+        type("Unit price", Qt::Key_Tab);
+        type("Quantity on hand", Qt::Key_Return);
+        QCOMPARE(title(0), "Item"); QCOMPARE(title(1), "Unit price"); QCOMPARE(title(2), "Quantity on hand");
+        QVERIFY(!g()->titleEditor()->isVisible() && g()->hasFocus());
+        QVERIFY(g()->cellRect(0, 0).top() > top);  // taller headers
+        QVERIFY(open(3));
+        type("Total", 0);
+        shot("title-editing");
+        click(4, 4);  // clicking away keeps it
+        QCOMPARE(title(3), "Total"); QCOMPARE(g()->row(), 4);
+        shot("titles");
+        QVERIFY(open(3));
+        type("No", Qt::Key_Escape);
+        QCOMPARE(title(3), "Total");
+        type("9");  // typing goes to the cells again
+        QCOMPARE(shown(0, 3), "9");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shown(0, 3), "18");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(title(3), "");
+        QVERIFY(open(0));
+        QTest::keyClick(g()->titleEditor(), Qt::Key_Delete);
+        w->workbook().addSheet("Two"); w->goTo("Two");  // so does going to another sheet
+        QCOMPARE(g()->cellRect(0, 0).top(), top);
+        w->goTo("Sheet1!A1");
+        QCOMPARE(title(0), "");
+        for (int c : {1, 2}) { QVERIFY(open(c)); QTest::keyClick(g()->titleEditor(), Qt::Key_Delete); QTest::keyClick(g()->titleEditor(), Qt::Key_Return); }
+        QCOMPARE(g()->cellRect(0, 0).top(), top);  // no titles, small headers
+    }
+    void filterRows() {
+        tasks();
+        w->goTo("B3");
+        QTest::mouseClick(topButton("filterButton"), Qt::LeftButton);
+        QVERIFY(w->viewPanel()->isVisible());
+        press("addCondition");
+        QCOMPARE(part<QComboBox>("column-1.0")->currentText(), "Status  (B)");  // the column of the selected cell
+        QCOMPARE(lines(), "all");  // nothing to look for yet
+        choose("op-1.0", "is");
+        write("value-1.0", "open");
+        QCOMPARE(lines(), "1 2 4 7 9");
+        QCOMPARE(topButton("filterButton")->text(), "Filtered by Status");
+        QCOMPARE(w->findChild<QLabel*>("shownRows")->text(), "4 of 8 rows match");
+        press("addCondition");
+        choose("column-1.1", "Hours");
+        choose("op-1.1", ">");
+        write("value-1.1", "2");
+        QCOMPARE(lines(), "1 2 4 7");
+        choose("join-1", "or");
+        QCOMPARE(lines(), "1 2 4 7 9");
+        choose("join-1", "and");
+        press("addSet");
+        choose("column0.0", "Owner"); choose("op0.0", "is"); write("value0.0", "Ann");
+        press("addTo0");
+        choose("column0.1", "Due"); choose("op0.1", "is after"); 
+        part<QComboBox>("value0.1")->setEditText("1/8/2027"); w->viewPanel()->flush();
+        QCOMPARE(lines(), "1 2 4 7");
+        shot("filter");
+        write("value0.0", "Cy");
+        QCOMPARE(lines(), "1 4");
+        press("removeSet0");
+        QCOMPARE(lines(), "1 2 4 7");
+        press("remove-1.1");
+        choose("op-1.0", "is any of");
+        auto* list = part<QPushButton>("value-1.0")->findChild<QListWidget*>("choices");
+        QVERIFY(list); QCOMPARE(list->count(), 3);
+        for (int i = 0; i < 3; ++i) list->item(i)->setCheckState(list->item(i)->text() == "Open" ? Qt::Unchecked : Qt::Checked);
+        QCOMPARE(lines(), "1 3 5 6 8");
+        // With the mouse: lists that open over the box don't close it
+        {
+            auto* b = part<QComboBox>("column-1.0");
+            b->showPopup(); QTest::qWait(30);
+            QTest::mouseClick(b->view()->viewport(), Qt::LeftButton, {}, b->view()->visualRect(b->model()->index(2, 0)).center());
+            QCOMPARE(b->currentText(), "Owner  (C)"); QVERIFY(w->viewPanel()->isVisible());
+            auto* values = part<QPushButton>("value-1.0");
+            QTimer::singleShot(50, [values] { auto* l = values->findChild<QListWidget*>("choices"); const QRect q = l->visualItemRect(l->item(1)); QTest::mouseClick(l->viewport(), Qt::LeftButton, {}, QPoint(q.left() + 16, q.center().y())); QTimer::singleShot(30, [values] { values->menu()->close(); }); });
+            QTest::mouseClick(values, Qt::LeftButton);
+            QCOMPARE(lines(), "1 3 4 9"); QVERIFY(w->viewPanel()->isVisible());
+            QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier); QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier);
+            QCOMPARE(lines(), "1 3 5 6 8"); QCOMPARE(part<QComboBox>("column-1.0")->currentText(), "Status  (B)");
+            choose("headerRows", "2"); QCOMPARE(lines(), "1 2 3 5 6 8"); choose("headerRows", "1"); QCOMPARE(lines(), "1 3 5 6 8");
+        }
+        QTest::keyClick(w->viewPanel(), Qt::Key_Escape);
+        QVERIFY(!w->viewPanel()->isVisible() && g()->hasFocus());
+        // The arrow keys go from one visible row to the next
+        click(2, 0);
+        QTest::keyClick(g(), Qt::Key_Down); QCOMPARE(g()->row(), 4);
+        QTest::keyClick(g(), Qt::Key_Down, Qt::ControlModifier); QCOMPARE(g()->row(), 7);
+        QTest::keyClick(g(), Qt::Key_Up, Qt::ControlModifier); QCOMPARE(g()->row(), 0);
+        // What is done to a selection leaves hidden rows alone
+        click(2, 3); click(7, 3, Qt::ShiftModifier);
+        QTest::qWait(80);
+        QTest::keyClick(g(), Qt::Key_Delete);
+        QCOMPARE(shown(2, 3) + shown(4, 3) + shown(5, 3) + shown(7, 3), ""); QCOMPARE(shown(3, 3), "10"); QCOMPARE(shown(6, 3), "4");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shown(4, 3), "2");
+        click(2, 3); click(5, 3, Qt::ShiftModifier);
+        QTest::keyClick(g(), Qt::Key_B, Qt::ControlModifier);
+        QVERIFY(w->workbook().styleAt(sheet(), 4, 3).bold && !w->workbook().styleAt(sheet(), 3, 3).bold);
+        w->copy(false);
+        QCOMPARE(QApplication::clipboard()->text(), "1.5\n2\n2\n");
+        click(2, 6); w->paste(false);
+        QCOMPARE(shown(2, 6) + "," + shown(3, 6) + "," + shown(4, 6) + "," + shown(5, 6), "1.5,,2,2");
+        QApplication::clipboard()->setText("a\nb\nc");
+        click(4, 7); w->paste(false);
+        QCOMPARE(shown(4, 7) + shown(5, 7) + shown(6, 7) + shown(7, 7), "abc");
+        put("H3", "=D3*2");
+        click(2, 7);
+        const QRect q = g()->cellRect(2, 7);
+        drag(q.bottomRight() - QPoint(1, 1), g()->cellRect(7, 7).center());
+        QCOMPARE(input(7, 7), "=D8*2"); QCOMPARE(input(4, 7), "=D5*2"); QCOMPARE(input(3, 7), "");
+        // Cutting rows apart isn't possible, and says so
+        click(2, 0); click(7, 0, Qt::ShiftModifier); w->copy(true);
+        QCOMPARE(shown(2, 0), "Sand deck");
+        // A row being filled in stays until the person leaves it
+        click(4, 1);
+        type("Open", Qt::Key_Tab);
+        QCOMPARE(g()->row(), 4); QCOMPARE(lines(), "1 3 5 6 8");
+        QTest::keyClick(g(), Qt::Key_Return);
+        QCOMPARE(g()->row(), 5); QCOMPARE(lines(), "1 3 6 8");
+        QTest::qWait(5);
+        click(5, 1); type("Waiting", Qt::Key_Tab);  // undo while the row is still held in place
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(lines(), "1 3 6 8"); QCOMPARE(shown(5, 1), "Done");
+        // Typing under the data makes a new row
+        click(9, 0);
+        type("Rake", Qt::Key_Tab);
+        QCOMPARE(g()->row(), 9); QCOMPARE(g()->col(), 1);
+        type("Done");
+        QCOMPARE(lines(), "1 3 6 8 10"); QCOMPARE(g()->row(), 10);
+        // Going to a hidden row shows it for a while
+        w->goTo("A4");
+        QCOMPARE(lines(), "1 3 4 6 8 10");
+        click(2, 0);
+        QCOMPARE(lines(), "1 3 6 8 10");
+        w->sort(true);  // whole rows, with the hidden ones
+        QCOMPARE(shown(1, 0), "Buy paint"); QCOMPARE(shown(1, 3), "10"); QCOMPARE(shown(0, 0), "Task");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        // Deleting what matches
+        QTest::keyClick(g(), Qt::Key_Home, Qt::ControlModifier);
+        w->clearRules(true, false);
+        QCOMPARE(lines(), "all"); QCOMPARE(topButton("filterButton")->text(), "Filter"); QVERIFY(!w->findChild<QLabel*>("shownRows")->isVisible());
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(lines(), "1 3 6 8 10");
+        QTemporaryDir d; const QString file = d.filePath("tasks.cells");
+        QVERIFY(w->saveTo(file)); QVERIFY(w->workbook().flush());
+        { Workbook b; std::string e; const QString copy = d.filePath("copy.cells"); QVERIFY(w->workbook().saveCopy(ss(copy), &e)); QPointer<MainWindow> o = MainWindow::openWorkbook(copy); QVERIFY(o); QVERIFY(o->grid()->arranged()); QCOMPARE(o->grid()->arrangement().matching, 4); QCOMPARE(o->findChild<QToolButton*>("filterButton")->text(), "Filtered by Status"); o->close(); }
+        w->activateWindow(); g()->setFocus();
+        w->workbook().addSheet("Two"); w->goTo("Two"); QCOMPARE(lines(), "all"); w->goTo("Sheet1!A1"); QCOMPARE(lines(), "1 3 6 8 10");
+    }
+    void groupRows() {
+        tasks();
+        QTest::mouseClick(topButton("groupButton"), Qt::LeftButton);
+        shot("group-choose");
+        auto* l = part<QListWidget>("groupColumns");
+        QVERIFY(l); QCOMPARE(l->count(), 5);
+        QTest::mouseClick(l->viewport(), Qt::LeftButton, {}, l->visualItemRect(l->item(1)).center());
+        QCOMPARE(lines(), "1 [Done 2] 3 6 [Open 4] 2 4 7 9 [Waiting 2] 5 8");
+        QCOMPARE(shown(2, 0), "Sand deck");  // nothing moved
+        choose("order0", "Z to A");
+        QCOMPARE(lines(), "1 [Waiting 2] 5 8 [Open 4] 2 4 7 9 [Done 2] 3 6");
+        choose("order0", "A to Z");
+        press("addGroup");
+        QCOMPARE(lines(), "1 [Done 2] [Bo 1] 3 [Cy 1] 6 [Open 4] [Ann 2] 2 7 [Bo 2] 4 9 [Waiting 2] [Ann 1] 5 [Cy 1] 8");
+        QCOMPARE(topButton("groupButton")->text(), "Grouped by 2 columns");
+        shot("group-two");
+        press("removeGroup1");
+        press("closeAll");
+        QCOMPARE(lines(), "1 [Done 2] [Open 4] [Waiting 2]");
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->cellRect(0, 0).center());  // a click elsewhere closes the box
+        QVERIFY(!w->viewPanel()->isVisible());
+        clickGroup(1);
+        QCOMPARE(lines(), "1 [Done 2] [Open 4] 2 4 7 9 [Waiting 2]");
+        clickGroup(0); clickGroup(2);
+        QCOMPARE(lines(), "1 [Done 2] 3 6 [Open 4] 2 4 7 9 [Waiting 2] 5 8");
+        shot("group");
+        // Each group has a color, and its menu picks another
+        {
+            auto color = [&](int n) { return g()->arrangement().groups[n].color; };
+            QVERIFY(color(0) != color(1) && color(1) != color(2) && color(0) != color(2));
+            const int was = color(1), pick = kGroupColors[6];
+            int line = 0; for (int n = 1; !g()->arrangement().groupAt(line) || n--; ++line) {}
+            const QPoint at(300, g()->lineY(line) + 15);
+            auto menu = [&](std::function<void(QMenu*)> fn) {
+                QTimer::singleShot(120, [=, this] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; if (const auto d = qEnvironmentVariable("CELLS_SHOTS"); !d.isEmpty()) m->grab().save(d + "/group-menu.png"); fn(m); });
+                QContextMenuEvent e(QContextMenuEvent::Mouse, at, vp()->mapToGlobal(at));
+                QApplication::sendEvent(vp(), &e);
+            };
+            menu([](QMenu* m) { QTest::mouseClick(m->findChild<QToolButton*>("groupColor6"), Qt::LeftButton); });
+            QCOMPARE(color(1), pick); QVERIFY(g()->arrangement().groups[1].picked);
+            const QImage now = vp()->grab().toImage();
+            QCOMPARE(now.pixelColor(1, at.y()).rgb() & 0xFFFFFF, QRgb(pick)); QCOMPARE(now.pixelColor(1, g()->cellRect(1, 0).center().y()).rgb() & 0xFFFFFF, QRgb(pick));
+            shot("group-colors");
+            QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(color(1), was);
+            QTest::keyClick(g(), Qt::Key_Y, Qt::ControlModifier); QCOMPARE(color(1), pick);
+            menu([](QMenu* m) { for (auto* x : m->actions()) if (x->text() == "Automatic color") { x->trigger(); break; } m->close(); });
+            QCOMPARE(color(1), was);
+        }
+        // Selecting across a heading, in the order on the screen
+        click(5, 0); click(3, 0, Qt::ShiftModifier);
+        w->copy(false);
+        QCOMPARE(QApplication::clipboard()->text(), "Wax floor\nPaint fence\nBuy paint\n");
+        QTest::keyClick(g(), Qt::Key_Escape);
+        click(5, 0);
+        QTest::keyClick(g(), Qt::Key_Down); QCOMPARE(g()->row(), 1);
+        // A changed value moves the row once the person leaves it
+        click(3, 1);
+        type("Done", 0); QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+        QCOMPARE(lines(), "1 [Done 2] 3 6 [Open 4] 2 4 7 9 [Waiting 2] 5 8");
+        QTest::keyClick(g(), Qt::Key_Down);
+        QCOMPARE(g()->row(), 6); QCOMPARE(lines(), "1 [Done 3] 3 4 6 [Open 3] 2 7 9 [Waiting 2] 5 8");
+        // Closing the group with the selected cell takes the selection out of it
+        click(6, 0); clickGroup(1);
+        QVERIFY(g()->arrangement().lineOf(g()->row()) >= 0);
+        w->goTo("A7");  // and going there opens it
+        QCOMPARE(g()->row(), 6); QVERIFY(lines().contains("[Open 3] 2 7 9"));
+        const int s = sheet();
+        // Rows deleted from two groups, then put back
+        click(5, 0); click(1, 0, Qt::ShiftModifier);
+        QTimer::singleShot(200, [] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; for (auto* a : m->actions()) if (a->text() == "Delete 2 rows") { a->trigger(); break; } m->close(); });
+        emit g()->menuRequested(vp()->mapToGlobal(g()->cellRect(5, 0).center()), 0);
+        QCOMPARE(shown(1, 0, s), "Sand deck"); QCOMPARE(shown(4, 0, s), "Fix door"); QCOMPARE(lines(), "1 [Done 2] 2 3 [Open 2] 5 7 [Waiting 2] 4 6");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shown(1, 0), "Paint fence");
+        // A row added above another joins its group
+        click(6, 0);
+        QTimer::singleShot(200, [] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; for (auto* a : m->actions()) if (a->text() == "Insert row above") { a->trigger(); break; } m->close(); });
+        emit g()->menuRequested(vp()->mapToGlobal(g()->cellRect(6, 0).center()), 0);
+        QCOMPARE(shown(6, 1), "Open"); QCOMPARE(g()->row(), 6); QCOMPARE(lines(), "1 [Done 3] 3 4 6 [Open 4] 2 7 8 10 [Waiting 2] 5 9");
+        type("New one");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        // A row added below another joins its group too, also at the end of the group
+        click(8, 0); pick("Insert row below");
+        QCOMPARE(shown(9, 1), "Open"); QCOMPARE(shown(9, 0), ""); QCOMPARE(g()->row(), 9); QCOMPARE(lines(), "1 [Done 3] 3 4 6 [Open 4] 2 7 9 10 [Waiting 2] 5 8");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        // Below the row of names there is no group to join, and the names stay on top
+        click(0, 0); pick("Insert row below");
+        QCOMPARE(shown(0, 0), "Task"); QCOMPARE(shown(1, 1), ""); QCOMPARE(shown(2, 0), "Paint fence"); QCOMPARE(g()->row(), 1); QVERIFY(g()->arrangement().lineOf(1) >= 0);
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        // A filter as well, with column titles, frozen names and dark colors
+        w->workbook().setFreeze(s, 1, 1);
+        w->showViewPanel(0, 3);
+        choose("op-1.0", "≥"); write("value-1.0", "2");
+        QCOMPARE(lines(), "1 [Done 2] 4 6 [Open 2] 2 7 [Waiting 1] 5");
+        MainWindow::applyTheme(2); shot("filter-group-dark"); MainWindow::applyTheme(1);
+        w->viewPanel()->shut();
+        w->workbook().setColumnTitle(s, 1, "State"); g()->refresh(); w->clearRules(true, false);
+        QCOMPARE(topButton("groupButton")->text(), "Grouped by State");
+        shot("group-titles");
+    }
+    void anythingGoes() {  // many random steps with filters and groups on: nothing may crash, or leave the selection out of sight
+        tasks();
+        unsigned seed = 11;
+        auto rnd = [&](int n) { seed = seed * 1103515245 + 12345; return int((seed >> 8) % unsigned(n)); };
+        const Match ops[] = {Match::Contains, Match::IsNot, Match::Greater, Match::Empty, Match::AnyOf, Match::Within, Match::NotEmpty};
+        const char* values[] = {"o", "Open", "2", "", "Done\nOpen", "the past year", "Ann"};
+        const int keys[] = {Qt::Key_Up, Qt::Key_Down, Qt::Key_Left, Qt::Key_Right, Qt::Key_PageDown, Qt::Key_PageUp, Qt::Key_Home, Qt::Key_End, Qt::Key_Return, Qt::Key_Tab};
+        for (int i = 0; i < 700; ++i) {
+            switch (rnd(12)) {
+                case 0: {
+                    View v; v.header = rnd(3); v.all = rnd(2);
+                    for (int k = rnd(3); k > 0; --k) v.conditions.push_back({rnd(6), ops[rnd(7)], values[rnd(7)]});
+                    if (rnd(4) == 0) v.sets.push_back({rnd(2) == 0, {{rnd(6), ops[rnd(7)], values[rnd(7)]}}});
+                    for (int k = rnd(4); k > 0; --k) v.groupBy.push_back({rnd(6), rnd(2) == 0});
+                    w->workbook().setView(sheet(), v); g()->refresh();
+                    break;
+                }
+                case 1: QTest::keyClick(g(), Qt::Key_Z, rnd(3) ? Qt::ControlModifier : Qt::ControlModifier | Qt::ShiftModifier); break;
+                case 2: type(values[rnd(3)], rnd(2) ? Qt::Key_Return : Qt::Key_Tab); break;
+                case 3: w->copy(rnd(3) == 0); break;
+                case 4: w->paste(rnd(3) == 0); break;
+                case 5: if (rnd(3) == 0) QTest::keyClick(g(), Qt::Key_Delete); else QTest::keyClick(g(), rnd(2) ? Qt::Key_D : Qt::Key_R, Qt::ControlModifier); break;
+                case 6: if (g()->arranged() && !g()->arrangement().groups.empty()) clickGroup(rnd(int(g()->arrangement().groups.size()))); else g()->openGroups(rnd(2)); break;
+                case 7: if (rnd(4) == 0) w->sort(rnd(2)); else w->goTo("A" + QString::number(rnd(14) + 1)); break;
+                case 8: {
+                    const char* what[] = {"Insert", "Delete", "Hide", "Show hidden"};
+                    const QString t = what[rnd(4)];
+                    QTimer::singleShot(0, [t] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; for (auto* a : m->actions()) if (a->text().startsWith(t)) { a->trigger(); break; } m->close(); });
+                    emit g()->menuRequested(vp()->mapToGlobal(QPoint(80, 80)), 1);
+                    break;
+                }
+                case 9: drag(QPoint(60 + rnd(500), 40 + rnd(400)), QPoint(60 + rnd(500), 40 + rnd(400))); break;
+                default: QTest::keyClick(g(), Qt::Key(keys[rnd(10)]), rnd(3) ? Qt::NoModifier : rnd(2) ? Qt::ShiftModifier : Qt::ControlModifier);
+            }
+            if (g()->editing()) w->cancelEdit();
+            vp()->repaint();
+            const auto& a = g()->arrangement();
+            QVERIFY2(!a.on || a.lineOf(g()->row()) >= 0, qPrintable(QString("step %1").arg(i)));
+            if (a.on) for (int l = 0; l < a.header + int(a.lines.size()) + 3; ++l) QVERIFY((a.rowOf(l) < 0) == (a.groupAt(l) != nullptr) && (a.rowOf(l) < 0 || a.lineOf(a.rowOf(l)) == l));
+        }
+    }
+    void arrangedSheetStaysQuick() {
+        auto& b = w->workbook();
+        b.begin();
+        for (int c = 0; c < 10; ++c) for (int r = 0; r < 50000; ++r) { Cell x; x.value = Value::number(c == 1 ? r % 500 : r * c); b.setCell(sheet(), r, c, x); }
+        b.commit();
+        QElapsedTimer t;
+        t.start();
+        b.setView(sheet(), {0, true, {{2, Match::Greater, "100"}}, {}, {{1, false}}});
+        g()->refresh();
+        qInfo() << "ms to filter and group 50,000 rows:" << t.elapsed();
+        QCOMPARE(g()->arrangement().groups.size(), size_t(500));
+        t.restart();
+        type("5");
+        qInfo() << "ms to type into it:" << t.elapsed();
+        QVERIFY(t.elapsed() < 2000);
+        t.restart();
+        for (int i = 0; i < 30; ++i) { g()->select(i * 1500 + 60, 3); vp()->repaint(); }
+        qInfo() << "ms to scroll and redraw:" << double(t.elapsed()) / 30;
+    }
+    void mouseSelectFillResize() {
+        put("A1", "1");
+        put("A2", "2");
+        drag(g()->cellRect(0, 0).center(), g()->cellRect(1, 0).center());
+        QCOMPARE(g()->selection(), (Range{0, 0, 1, 0}));
+        const QRect q = g()->cellRect(1, 0);
+        drag(q.bottomRight() - QPoint(1, 1), g()->cellRect(4, 0).center());
+        QCOMPARE(shown(4, 0), "5");
+        const int before = g()->cellRect(0, 0).width();
+        const QPoint edge(g()->cellRect(0, 0).right(), 10);
+        drag(edge, edge + QPoint(40, 0));
+        QCOMPARE(g()->cellRect(0, 0).width(), before + 40);
+        // Selecting a whole column by its header
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(g()->cellRect(0, 1).center().x(), 8));
+        QCOMPARE(g()->selection().r1, kMaxRows - 1);
+        QCOMPARE(g()->col(), 1);
+    }
+    void clipboard() {
+        put("A1", "1");
+        put("B1", "=A1*2");
+        w->goTo("B1");
+        w->copy(false);
+        QCOMPARE(QApplication::clipboard()->text(), "2");
+        w->goTo("B2:B4");
+        w->paste(false);
+        QCOMPARE(input(3, 1), "=A4*2");
+        w->goTo("C1");
+        w->paste(true);
+        QCOMPARE(input(0, 2), "2");
+        w->goTo("A1:B1");
+        w->copy(true);
+        w->goTo("D5");
+        w->paste(false);
+        QCOMPARE(input(4, 4), "=D5*2");
+        QCOMPARE(input(0, 0), "");
+        QApplication::clipboard()->setText("x\t\"two\nlines\"\n3\t=1+1\n");
+        w->goTo("A10");
+        w->paste(false);
+        QCOMPARE(input(9, 1), "two\nlines");
+        QCOMPARE(shown(10, 1), "2");
+        QCOMPARE(g()->selection(), (Range{9, 0, 10, 1}));
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);  // one paste is one step
+        QCOMPARE(input(9, 0), "");
+        QCOMPARE(input(10, 1), "");
+    }
+    void formatting() {
+        put("A1", "1234.5");
+        w->goTo("A1");
+        QTest::keyClick(g(), Qt::Key_B, Qt::ControlModifier);
+        QVERIFY(w->workbook().styleAt(sheet(), 0, 0).bold);
+        for (auto* c : w->findChildren<QComboBox*>())
+            if (c->accessibleName() == "Number format") { c->setCurrentIndex(3); emit c->activated(3); }
+        QCOMPARE(shown(0, 0), "$1,234.50");
+    }
+    QAction* borderAction(const QString& t) { for (auto* a : w->findChild<QMenu*>("borderMenu")->actions()) if (a->text() == t) return a; return nullptr; }
+    QString edges(const QString& at) {  // what shows on the top, right, bottom and left of a cell
+        const Range r = findRefs(ss(at))[0].range;
+        QStringList o;
+        for (Side e : {Top, Right, Bottom, Left}) { const Line l = w->workbook().lineAt(sheet(), r.r0, r.c0, e); o << (l ? QString(kLineNames[int(l.kind)]) + (l.color < 0 ? QString() : QColor(QRgb(l.color)).name()) : "-"); }
+        return o.join(' ');
+    }
+    QImage picture() { QTest::qWait(30); return vp()->grab().toImage().convertToFormat(QImage::Format_RGB32); }
+    void borderPresets() {
+        QStringList names;
+        for (auto* a : w->findChild<QMenu*>("borderMenu")->actions()) if (!a->isSeparator()) names << a->text();
+        QCOMPARE(names.size(), 19);
+        // Each has a picture that shows in the menu, and no two are the same
+        auto* menu = w->findChild<QMenu*>("borderMenu");
+        menu->popup(w->mapToGlobal(QPoint(560, 90)));
+        const QImage drawn = menu->grab().toImage();
+        QList<QImage> seen;
+        for (auto* a : menu->actions()) if (!a->isSeparator()) {
+            const QRect at = menu->actionGeometry(a);
+            const QImage i = drawn.copy(at.left() + 8, at.top() + 1, 38, 24);
+            std::set<QRgb> colors;
+            for (int y = 0; y < i.height(); ++y) for (int x = 0; x < i.width(); ++x) colors.insert(i.pixel(x, y));
+            QVERIFY2(colors.size() > 1, qPrintable(a->text()));
+            QVERIFY2(!seen.contains(i), qPrintable(a->text()));
+            seen << i;
+        }
+        menu->close();
+        w->goTo("B2:C3");
+        borderAction("Outside borders")->trigger();
+        QCOMPARE(edges("B2") + "," + edges("C3"), QString("thin - - thin,- thin thin -"));
+        borderAction("Top and double bottom border")->trigger();
+        QCOMPARE(edges("C3"), QString("- thin double -"));
+        borderAction("Thick outside borders")->trigger();
+        QCOMPARE(edges("C3"), QString("- thick thick -"));
+        // The button repeats the last one
+        QToolButton* b = nullptr;
+        for (auto* x : w->findChildren<QToolButton*>()) if (x->accessibleName() == "Thick outside borders") b = x;
+        QVERIFY(b);
+        w->goTo("F6");
+        b->click();
+        QCOMPARE(edges("F6"), QString("thick thick thick thick"));
+        // Excel's keys
+        QTest::keyClick(g(), Qt::Key_Underscore, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(edges("F6"), QString("- - - -"));
+        QTest::keyClick(g(), Qt::Key_Ampersand, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(edges("F6"), QString("thin thin thin thin"));
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(edges("F6"), QString("- - - -"));
+        // Whole columns
+        w->goTo("H:H");
+        borderAction("Right border")->trigger();
+        QCOMPARE(edges("H9000"), QString("- thin - -"));
+    }
+    void borderPixels() {
+        // Lines are as wide as in Excel, corners are closed, and the first row and column show theirs
+        auto& b = w->workbook();
+        w->goTo("K20");
+        const QRect q = g()->cellRect(2, 2);
+        const QPoint e(q.right(), q.bottom());  // the pixel where the gridline is
+        const QRgb ink = Theme::current().ink.rgb(), bg = Theme::current().bg.rgb();
+        auto across = [&](LineKind k) {
+            b.setBorders(sheet(), {{2, 2, 2, 2}}, BorderChange::outside({k})); w->goTo("K20"); vp()->update();
+            const QImage m = picture();
+            QString o;
+            for (int d = -3; d <= 2; ++d) { const QRgb c = m.pixel(e.x() + d, q.center().y()); o += c == ink ? '#' : c == bg ? '.' : '?'; }
+            for (int d = -3; d <= 2; ++d) if (o[d + 3] == '#') { bool ok = true; for (int f = -3; f <= 2; ++f) if (o[f + 3] == '#') ok = ok && (k == LineKind::Double ? true : m.pixel(e.x() + d, e.y() + f) == ink); if (!ok) o += " corner"; }
+            if (k == LineKind::Double) { if (m.pixel(e.x() + 1, e.y() + 1) != ink || m.pixel(e.x() - 1, e.y() - 1) != ink || m.pixel(e.x(), e.y()) == ink) o += " corner"; }
+            return o;
+        };
+        QCOMPARE(across(LineKind::Thin), QString("...#.."));
+        QCOMPARE(across(LineKind::Medium), QString("..##.."));
+        QCOMPARE(across(LineKind::Thick), QString("..###."));
+        QCOMPARE(across(LineKind::Double), QString("..#.#."));
+        b.setBorders(sheet(), {{0, 0, 0, 0}}, BorderChange::outside({LineKind::Thick}));
+        w->goTo("K20");
+        const QRect f = g()->cellRect(0, 0);
+        const QImage m = picture();
+        for (int d = 0; d < 3; ++d) { QCOMPARE(m.pixel(f.left() + d - 0, f.center().y()) == ink, d < 3); QCOMPARE(m.pixel(f.center().x(), f.top() + d) == ink, d < 3); }
+    }
+    void borderPencil() {
+        borderAction("Draw border")->trigger();
+        QVERIFY(borderAction("Draw border")->isChecked());
+        auto at = [&](int r, int c) { return g()->cellRect(r, c); };
+        drag(at(1, 1).center(), at(3, 2).center());
+        QCOMPARE(edges("B2") + "," + edges("C4"), QString("thin - - thin,- thin thin -"));
+        // From corner to corner is the same block, not the cells the corners touch
+        drag(at(5, 1).topLeft() + QPoint(-2, -2), at(7, 3).topLeft() + QPoint(2, 2));
+        QCOMPARE(edges("B6") + "," + edges("C7") + "," + edges("A5") + "," + edges("D8"), QString("thin - - thin,- thin thin -,- - - -,- - - -"));
+        // Along an edge, and a click next to one
+        drag(at(10, 1).bottomLeft() + QPoint(20, -1), at(10, 4).bottomLeft() + QPoint(20, 1));
+        QCOMPARE(edges("B11") + "," + edges("E11") + "," + edges("F11"), QString("- - thin -,- - thin -,- - - -"));
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(at(12, 1).right() - 3, at(12, 1).center().y()));
+        QCOMPARE(edges("B13"), QString("- thin - -"));
+        borderAction("Draw border grid")->trigger();
+        QVERIFY(!borderAction("Draw border")->isChecked());
+        drag(at(14, 1).center(), at(15, 2).center());
+        QCOMPARE(edges("B15") + "," + edges("C16"), QString("thin thin thin thin,thin thin thin thin"));
+        QTest::mousePress(vp(), Qt::LeftButton, {}, at(1, 4).center());
+        QTest::mouseMove(vp(), at(3, 6).center());
+        shot("border-drawing");
+        QTest::mouseRelease(vp(), Qt::LeftButton, {}, at(3, 6).center());
+        borderAction("Erase border")->trigger();
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(at(14, 2).left() + 3, at(14, 2).center().y()));  // the edge B15 shares with C15
+        QCOMPARE(edges("B15"), QString("thin - thin thin"));
+        drag(at(14, 1).center(), at(15, 2).center());
+        QCOMPARE(edges("B15") + "," + edges("C16"), QString("- - - -,- - - -"));
+        const QPoint was(g()->col(), g()->row());
+        QTest::keyClick(g(), Qt::Key_Escape);
+        QVERIFY(!borderAction("Erase border")->isChecked() && g()->pencil() == GridView::NoPencil);
+        QCOMPARE(QPoint(g()->col(), g()->row()), was);
+        click(5, 5);
+        QCOMPARE(g()->row(), 5);
+    }
+    void borderWindow() {
+        auto& b = w->workbook();
+        w->goTo("B2:C4");
+        b.setBorders(sheet(), {{1, 1, 1, 1}}, BorderChange::outside({LineKind::Thin}));
+        auto with = [&](std::function<void(BorderDialog*)> fn) {
+            QTimer::singleShot(0, this, [fn] { auto* d = qobject_cast<BorderDialog*>(QApplication::activeModalWidget()); QVERIFY(d); fn(d); });
+            borderAction("More borders...")->trigger();
+        };
+        with([&](BorderDialog* d) {
+            auto* p = d->findChild<BorderPreview*>();
+            QVERIFY(!p->edges[BorderPreview::ETop] && !p->edges[BorderPreview::EInsideH]);  // the cells differ
+            QVERIFY(p->edges[BorderPreview::ERight] && !*p->edges[BorderPreview::ERight]);
+            d->findChild<QAbstractButton*>("line-double")->click();
+            QTest::mouseClick(p, Qt::LeftButton, {}, p->middle(BorderPreview::EBottom));
+            d->findChild<QAbstractButton*>("line-dashed")->click();
+            for (auto* a : d->findChild<QToolButton*>("borderColor")->menu()->actions()) if (a->text() == "Red") a->trigger();
+            d->findChild<QToolButton*>("presetInside")->click();
+            QTest::mouseClick(p, Qt::LeftButton, {}, p->middle(BorderPreview::EDown));
+            d->findChild<QAbstractButton*>("line-thick")->click();
+            QTest::mouseClick(p, Qt::LeftButton, {}, p->middle(BorderPreview::ERight));
+            QTest::mouseClick(p, Qt::LeftButton, {}, p->middle(BorderPreview::ERight));  // a second click takes it off
+            QVERIFY(!*p->edges[BorderPreview::ERight]);
+            QTest::mouseClick(p, Qt::LeftButton, {}, p->middle(BorderPreview::ERight));
+            if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) { d->show(); QTest::qWait(60); d->grab().save(s + "/border-window.png"); }
+            d->accept();
+        });
+        QCOMPARE(edges("B2"), QString("thin dashed#b3261e dashed#b3261e thin"));  // the top and left weren't touched
+        QCOMPARE(edges("C4"), QString("dashed#b3261e thick#b3261e double dashed#b3261e"));
+        QVERIFY(b.styleAt(sheet(), 2, 2).borders.down && !b.styleAt(sheet(), 2, 2).borders.up);
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(edges("C4"), QString("- - - -"));
+        // Its line is used by the menu too, as is the line style from there
+        borderAction("Bottom border")->trigger();
+        QCOMPARE(edges("C4"), QString("- - thick#b3261e -"));
+        with([&](BorderDialog* d) { d->findChild<QToolButton*>("presetNone")->click(); d->accept(); });
+        QCOMPARE(edges("B2") + edges("C4"), QString("- - - -- - - -"));
+        auto* styles = w->findChild<QMenu*>("lineStyles");
+        styles->findChild<QAbstractButton*>("line-hair")->click();
+        QVERIFY(borderAction("Draw border")->isChecked());
+        borderAction("All borders")->trigger();
+        QVERIFY(!borderAction("Draw border")->isChecked());
+        QCOMPARE(edges("B2"), QString("hair#b3261e hair#b3261e hair#b3261e hair#b3261e"));
+        w->goTo("E5");
+        with([&](BorderDialog* d) { QVERIFY(!d->findChild<QToolButton*>("presetInside")->isEnabled()); d->reject(); });
+    }
+    void borderPictures() {
+        if (qEnvironmentVariable("CELLS_SHOTS").isEmpty()) return;
+        auto& b = w->workbook();
+        const int s = sheet();
+        b.begin();
+        const char* t[][5] = {{"Quarterly report", "", "", "", ""}, {"Region", "Q1", "Q2", "Q3", "Total"}, {"North", "1200", "1350", "1500", "=SUM(C4:E4)"}, {"South", "980", "1010", "1190", "=SUM(C5:E5)"}, {"West", "1430", "1390", "1620", "=SUM(C6:E6)"}, {"Total", "=SUM(C4:C6)", "=SUM(D4:D6)", "=SUM(E4:E6)", "=SUM(F4:F6)"}};
+        for (int r = 0; r < 6; ++r) for (int c = 0; c < 5; ++c) if (*t[r][c]) b.setInput(s, r + 1, c + 1, t[r][c]);
+        b.restyle(s, {1, 1, 1, 1}, [](Style& x) { x.bold = true; x.size = 14; });
+        b.restyle(s, {2, 1, 2, 5}, [](Style& x) { x.bold = true; x.fill = 0xD0ECF2; x.color = 0x14384A; });
+        b.restyle(s, {2, 2, 2, 5}, [](Style& x) { x.align = 3; });
+        b.restyle(s, {3, 2, 6, 5}, [](Style& x) { x.format = "#,##0"; });
+        b.restyle(s, {6, 1, 6, 5}, [](Style& x) { x.bold = true; });
+        BorderChange in; in.insideH = Line{LineKind::Hair}; in.insideV = Line{LineKind::Thin, 0xB7BFC7};
+        b.setBorders(s, {{2, 1, 6, 5}}, in);
+        BorderChange tot; tot.top = Line{LineKind::Thin}; tot.bottom = Line{LineKind::Double}; b.setBorders(s, {{6, 1, 6, 5}}, tot);
+        b.setBorders(s, {{2, 1, 2, 5}}, BorderChange::outside({LineKind::Medium, 0x0B6A80}));
+        int n = 0;
+        for (LineKind k : {LineKind::Thin, LineKind::Hair, LineKind::Dotted, LineKind::Dashed, LineKind::DashDot, LineKind::DashDotDot, LineKind::Double, LineKind::Medium, LineKind::MediumDashed, LineKind::MediumDashDot, LineKind::MediumDashDotDot, LineKind::SlantDashDot, LineKind::Thick}) {
+            const int r = 9 + n / 5 * 2, c = 1 + n % 5 * 2;
+            b.setInput(s, r, c, ss(lineTitle(k)));
+            b.setBorders(s, {{r, c, r, c}}, BorderChange::outside({k, n % 3 == 1 ? 0xB3261E : n % 3 == 2 ? 0x1F5FC4 : -1}));
+            ++n;
+        }
+        BorderChange d; d.down = Line{LineKind::Thin}; b.setBorders(s, {{2, 7, 3, 7}}, d); d.up = d.down = Line{LineKind::Medium, 0xB3261E}; b.setBorders(s, {{5, 7, 6, 8}}, d);
+        b.setBorders(s, {{5, 7, 6, 8}}, BorderChange::all({LineKind::Double}));
+        for (int c : {0, 2, 4, 6}) b.setSize(s, false, c, c, c ? 100 : 40);
+        for (int c : {1, 3, 5, 7, 9}) b.setSize(s, false, c, c, 160);
+        b.commit();
+        w->goTo("H15");
+        QTest::keyClick(w, Qt::Key_F9);
+        shot("borders");
+        applyLook(2); shot("borders-dark"); applyLook(1);
+        g()->setZoom(2); shot("borders-200"); g()->setZoom(1);
+        auto* m = w->findChild<QMenu*>("borderMenu");
+        m->popup(w->mapToGlobal(QPoint(560, 90)));
+        QTest::qWait(100);
+        m->grab().save(qEnvironmentVariable("CELLS_SHOTS") + "/border-menu.png");
+        m->close();
+        w->findChild<QMenu*>("lineStyles")->findChild<QAbstractButton*>("line-dashed")->click();
+        applyLook(2);
+        m->popup(w->mapToGlobal(QPoint(560, 90)));
+        QTest::qWait(100);
+        m->grab().save(qEnvironmentVariable("CELLS_SHOTS") + "/border-menu-dark.png");
+        applyLook(1);
+        auto* st = w->findChild<QMenu*>("lineStyles");
+        st->popup(w->mapToGlobal(QPoint(760, 90)));
+        QTest::qWait(100);
+        st->grab().save(qEnvironmentVariable("CELLS_SHOTS") + "/border-styles.png");
+        st->close(); m->close();
+    }
+    void sortKeepsHeader() {
+        QApplication::clipboard()->setText("Name\tQty\nPear\t3\nApple\t1\nFig\t2");
+        w->goTo("A1");
+        w->paste(false);
+        w->goTo("B2");
+        w->sort(true);
+        QCOMPARE(shown(0, 0), "Name");
+        QCOMPARE(shown(1, 0), "Apple");
+        QCOMPARE(shown(3, 0), "Pear");
+        w->goTo("A3");
+        w->sort(false);
+        QCOMPARE(shown(1, 0), "Pear");
+    }
+    void customFunctions() {
+        w->showPanel(true);
+        auto* p = w->functions();
+        p->newFunction();
+        p->code()->setPlainText("cells.defineFunction({ name: \"MYTAX\", description: \"Sales tax on an amount\",\n  params: [{ name: \"amount\", type: \"number\" }, { name: \"rate\", type: \"number\", default: 0.08 }],\n"
+                                "  run(amount, rate) {\n    // Round to cents\n    return cells.call(\"ROUND\", amount * rate, 2);\n  }\n});\n");
+        auto ready = [&] { for (auto* e : p->findChildren<QLineEdit*>()) if (e->accessibleName() == "amount") return true; return false; };
+        QTRY_VERIFY(ready());
+        for (auto* e : p->findChildren<QLineEdit*>()) if (e->accessibleName() == "amount") e->setText("100");
+        p->runTest();
+        QCOMPARE(p->result()->text(), "Result: 8");
+        QVERIFY(p->saveDraft());
+        w->goTo("A1");
+        type("=MYTAX(50)");
+        QCOMPARE(shown(0, 0), "4");
+        w->goTo("B2");
+        type("=MYT", 0);
+        shot("functions");
+        w->cancelEdit();
+        // The code can be broken, and says how
+        p->code()->setPlainText("cells.defineFunction({");
+        p->runTest();
+        QVERIFY(p->result()->objectName() == "bad" && !p->result()->text().isEmpty());
+        p->code()->setPlainText(QString::fromStdString(w->workbook().scripts()[0].source));
+        w->showPanel(false);
+        // Saved to the library, it works in every workbook
+        QVERIFY(Library::save("TRIPLE", "cells.defineFunction({name:'TRIPLE',params:[{name:'x',type:'number'}],run(x){return x*3}})", nullptr));
+        auto* w2 = MainWindow::newWorkbook();
+        w2->workbook().setInput(w2->grid()->sheet(), 0, 0, "=TRIPLE(4)");
+        QCOMPARE(w2->workbook().display(w2->grid()->sheet(), 0, 0), "12");
+        w2->close();
+        Library::remove("TRIPLE");
+    }
+    void saveReopenAndBlockStrangers() {
+        put("A1", "41");
+        w->workbook().setScripts({{0, "INC", "cells.defineFunction({name:'INC',params:[{name:'x',type:'number'}],run(x){return x+1}})"}});
+        put("A2", "=INC(A1)");
+        QCOMPARE(shown(1, 0), "42");
+        const QString f = dir.filePath("test.cells");
+        QVERIFY(w->saveTo(f));
+        put("B1", "after");
+        w->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(!w);
+        QSettings().remove("allowedFunctions");  // as on someone else's computer
+        w = MainWindow::openWorkbook(f);
+        QVERIFY(w);
+        QCOMPARE(shown(0, 1), "after");
+        QVERIFY(!w->workbook().scriptsAllowed());
+        QVERIFY(w->findChild<QPushButton*>("allow")->isVisible());
+        shot("notice");
+        put("A1", "50");
+        QVERIFY(shown(1, 0) != "51");
+        w->allowScripts();
+        QVERIFY(!w->findChild<QPushButton*>("allow")->isVisible());
+        QCOMPARE(shown(1, 0), "51");
+        w->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        w = MainWindow::openWorkbook(f);
+        QVERIFY(w->workbook().scriptsAllowed());  // remembered
+    }
+    void insertRows() {
+        for (int i = 1; i <= 4; ++i) put(QString("A%1").arg(i), QString::number(i));
+        put("B1", "=SUM(A1:A4)"); put("B2", "=A3");
+        click(1, 0); pick("Insert row below");
+        QCOMPARE(shown(1, 0), "2"); QCOMPARE(shown(2, 0), ""); QCOMPARE(shown(3, 0), "3");
+        QCOMPARE(input(0, 1), "=SUM(A1:A5)"); QCOMPARE(input(1, 1), "=A4"); QCOMPARE(g()->selection(), (Range{2, 0, 2, 0}));
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(shown(2, 0), "3");
+        click(1, 0); pick("Insert row above");
+        QCOMPARE(shown(1, 0), ""); QCOMPARE(shown(2, 0), "2"); QCOMPARE(g()->row(), 1);
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        // As many as are selected, below the last of them
+        click(0, 0); click(1, 0, Qt::ShiftModifier); pick("Insert 2 rows below");
+        QCOMPARE(shown(1, 0), "2"); QCOMPARE(shown(2, 0), ""); QCOMPARE(shown(3, 0), ""); QCOMPARE(shown(4, 0), "3"); QCOMPARE(g()->selection(), (Range{2, 0, 3, 0}));
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(shown(2, 0), "3");
+        // From the Insert menu, in the middle of typing
+        auto fromMenu = [&](const QString& t) { for (auto* a : w->findChildren<QAction*>()) if (a->text() == t) { a->trigger(); return; } QFAIL("no such action"); };
+        w->goTo("A4"); type("40", 0); fromMenu("Rows &below");
+        QCOMPARE(shown(3, 0), "40"); QCOMPARE(shown(4, 0), ""); QCOMPARE(g()->row(), 4);
+        // Nothing can go below the very last row
+        w->goTo("A1048576"); fromMenu("Rows &below");
+        QCOMPARE(g()->row(), kMaxRows - 1); QCOMPARE(shown(3, 0), "40");
+        // Under a filter the row goes right below the one picked, and shows
+        QTest::keyClick(g(), Qt::Key_A, Qt::ControlModifier); QTest::keyClick(g(), Qt::Key_Delete);
+        tasks(); w->showViewPanel(0, 1); choose("op-1.0", "is"); write("value-1.0", "Open");
+        QCOMPARE(lines(), "1 2 4 7 9");
+        click(3, 0); pick("Insert row below");
+        QCOMPARE(lines(), "1 2 4 5 8 10"); QCOMPARE(shown(4, 0), ""); QCOMPARE(shown(5, 0), "Clean gutters"); QCOMPARE(g()->row(), 4);
+    }
+    void keyboardMoves() {
+        put("A1", "1");
+        put("A2", "2");
+        put("A9", "3");
+        w->goTo("A1");
+        QTest::keyClick(g(), Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(g()->row(), 1);
+        QTest::keyClick(g(), Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(g()->row(), 8);
+        QTest::keyClick(g(), Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(g()->row(), kMaxRows - 1);
+        QVERIFY(vp()->rect().contains(g()->cellRect(kMaxRows - 1, 0)));
+        QTest::keyClick(g(), Qt::Key_Home, Qt::ControlModifier);
+        QCOMPARE(g()->row(), 0);
+        QTest::keyClick(g(), Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(g()->selection(), (Range{0, 0, 0, 1}));
+        w->goTo("XFD1048576");
+        QCOMPARE(g()->col(), kMaxCols - 1);
+        QVERIFY(vp()->rect().contains(g()->cellRect(kMaxRows - 1, kMaxCols - 1)));
+    }
+    void findAndReplace() {
+        put("A1", "red apple");
+        put("B4", "Apple pie");
+        put("A9", "pear");
+        w->goTo("A1");
+        QTest::keyClick(g(), Qt::Key_F, Qt::ControlModifier);
+        auto* d = w->findChild<QDialog*>();
+        QVERIFY(d);
+        const auto boxes = d->findChildren<QLineEdit*>();
+        auto press = [&](const QString& t) { for (auto* b : d->findChildren<QPushButton*>()) if (b->text().remove('&') == t) b->click(); };
+        boxes[0]->setText("apple");
+        press("Next");
+        QCOMPARE(g()->row(), 3);
+        press("Next");
+        QCOMPARE(g()->row(), 0);  // round again
+        press("Previous");
+        QCOMPARE(g()->row(), 3);
+        boxes[1]->setText("plum");
+        press("Replace");
+        QCOMPARE(shown(3, 1), "plum pie");
+        press("Replace all");
+        QCOMPARE(shown(0, 0), "red plum");
+        d->close();
+        w->activateWindow();
+        g()->setFocus();
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shown(0, 0), "red apple");
+    }
+    void functionsPanelAndUndo() {
+        w->showPanel(true);
+        auto* p = w->functions();
+        QVERIFY(p->saveDraft());  // the starter function
+        put("A1", "=DOUBLE(21)");
+        QCOMPARE(shown(0, 0), "42");
+        w->goTo("A1");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(w->workbook().scripts().empty());
+        QTest::keyClick(g(), Qt::Key_Y, Qt::ControlModifier);
+        QTest::keyClick(g(), Qt::Key_Y, Qt::ControlModifier);
+        QCOMPARE(shown(0, 0), "42");
+        // Undoing the function while it is open in the panel, then saving it again
+        p->code()->setPlainText(p->code()->toPlainText().replace("value * 2", "value * 3"));
+        QVERIFY(p->saveDraft());
+        QCOMPARE(shown(0, 0), "63");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shown(0, 0), "42");
+        QVERIFY(p->code()->toPlainText().contains("value * 2"));
+        w->showPanel(false);
+    }
+    void copyFormatAndWrap() {
+        put("A1", "one");
+        put("B2", "a long piece of text that needs several lines to show");
+        w->workbook().restyle(sheet(), {0, 0, 0, 0}, [](Style& s) { s.bold = true; s.fill = 0xFFF2CC; });
+        w->goTo("A1");
+        for (auto* a : w->actions()) if (a->text().startsWith("Copy formatting")) a->trigger();
+        drag(g()->cellRect(2, 2).center(), g()->cellRect(3, 3).center());
+        QVERIFY(w->workbook().styleAt(sheet(), 3, 3).bold);
+        w->goTo("B2");
+        const int before = g()->cellRect(1, 1).height();
+        for (auto* a : w->actions()) if (a->text() == "&Wrap text") a->trigger();
+        QVERIFY(w->workbook().styleAt(sheet(), 1, 1).wrap);
+        QVERIFY(g()->cellRect(1, 1).height() > before * 2);
+    }
+    void emptyDraftsAreRemoved() {
+        const QString f = qs(w->workbook().path());
+        QVERIFY(QFile::exists(f));
+        w->close();
+        QVERIFY(!QFile::exists(f));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        w = MainWindow::newWorkbook();
+        put("A1", "keep");
+        const QString k = qs(w->workbook().path());
+        w->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(QFile::exists(k));
+        MainWindow::restoreSession({});
+        w = MainWindow::openWorkbook(k);  // it is already open again, so this finds the window
+        QCOMPARE(shown(0, 0), "keep");
+    }
+    void badFiles() {
+        const QString f = dir.filePath("bad.cells");
+        QFile x(f);
+        QVERIFY(x.open(QIODevice::WriteOnly));
+        x.write("this is not a workbook");
+        x.close();
+        QString said;
+        QTimer::singleShot(200, [&] { if (auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) { said = m->text(); m->accept(); } });
+        QVERIFY(!MainWindow::openWorkbook(f));
+        QVERIFY(said.contains("bad.cells"));
+        QVERIFY(x.open(QIODevice::ReadOnly));
+        QCOMPARE(x.readAll(), QByteArray("this is not a workbook"));
+        put("A1", "still fine");
+    }
+    void bigSheetStaysQuick() {
+        auto& b = w->workbook();
+        b.begin();
+        for (int c = 0; c < 10; ++c) for (int r = 0; r < 50000; ++r) { Cell x; x.value = Value::number(r * c); b.setCell(sheet(), r, c, x); }
+        b.commit();
+        g()->refresh();
+        QElapsedTimer t;
+        t.start();
+        for (int i = 0; i < 30; ++i) { g()->select(i * 1500, 3); vp()->repaint(); }
+        const double each = double(t.elapsed()) / 30;
+        qInfo() << "ms to scroll and redraw:" << each;
+        t.restart();
+        type("5");
+        qInfo() << "ms to type into a sheet of 500,000 cells:" << t.elapsed();
+        QVERIFY(each < 200);
+    }
+    void pictures() {
+        if (qEnvironmentVariable("CELLS_SHOTS").isEmpty()) return;
+        auto& b = w->workbook();
+        const int s = sheet();
+        std::string why;
+        b.begin();
+        b.renameSheet(s, "Budget", &why);
+        const int rates = b.addSheet("Rates");
+        b.addSheet("Assumptions");
+        b.setInput(rates, 0, 0, "Sales tax");
+        b.setInput(rates, 0, 1, "8.25%");
+        const char* rows[][6] = {{"Operating budget", "", "", "", "", ""}, {"Item", "Q1", "Q2", "Q3", "Q4", "Year"}, {"Subscriptions", "42000", "48500", "55200", "61000", ""}, {"Services", "18000", "16500", "21000", "19500", ""},
+            {"Total income", "", "", "", "", ""}, {"Payroll", "-31000", "-31000", "-34500", "-34500", ""}, {"Hosting", "-4200", "-4600", "-5100", "-5600", ""}, {"Travel and team events", "-1500", "-3200", "-900", "-2800", ""}, {"Total costs", "", "", "", "", ""},
+            {"Net", "", "", "", "", ""}, {"Sales tax", "", "", "", "", ""}};
+        for (int r = 0; r < 11; ++r) for (int c = 0; c < 6; ++c) if (*rows[r][c]) b.setInput(s, r, c, rows[r][c]);
+        for (int c = 1; c < 6; ++c) {
+            const std::string k = colName(c);
+            b.setInput(s, 4, c, "=SUM(" + k + "3:" + k + "4)");
+            b.setInput(s, 8, c, "=SUM(" + k + "6:" + k + "8)");
+            b.setInput(s, 9, c, "=" + k + "5+" + k + "9");
+            b.setInput(s, 10, c, "=" + k + "5*Rates!$B$1");
+        }
+        for (int r : {2, 3, 5, 6, 7}) b.setInput(s, r, 5, "=SUM(B" + std::to_string(r + 1) + ":E" + std::to_string(r + 1) + ")");
+        b.restyle(s, {2, 1, 10, 5}, [](Style& x) { x.format = "$#,##0;[Red]-$#,##0"; });
+        b.restyle(s, {0, 0, 0, 0}, [](Style& x) { x.bold = true; x.size = 14; });
+        b.restyle(s, {1, 0, 1, 5}, [](Style& x) { x.bold = true; x.fill = 0x0B6A80; x.color = 0xFFFFFF; });
+        b.restyle(s, {1, 1, 1, 5}, [](Style& x) { x.align = 3; });
+        for (int r : {4, 8, 9}) { b.restyle(s, {r, 0, r, 5}, [](Style& x) { x.bold = true; }); }
+        { BorderChange e; e.top = Line{LineKind::Thin}; e.bottom = Line{LineKind::Double}; b.setBorders(s, {{9, 0, 9, 5}}, e); }
+        b.setSize(s, false, 0, 0, 180);
+        b.setSize(s, true, 0, 0, 36);
+        b.setFreeze(s, 2, 1);
+        b.commit();
+        w->goTo("A1");
+        QTest::keyClick(w, Qt::Key_F9);
+        w->goTo("B3:E4");
+        shot("main-light");
+        w->goTo("G5");
+        type("=SUM(B5:E5)-SUM(B9:E9)*Rates!B1", 0);
+        shot("editing-light");
+        w->cancelEdit();
+        w->workbook().setScripts({{0, "MYTAX", "cells.defineFunction({\n  name: \"MYTAX\",\n  description: \"Sales tax on an amount\",\n  params: [\n    { name: \"amount\", type: \"number\" },\n"
+            "    { name: \"rate\", type: \"number\", default: 0.08 }\n  ],\n  run(amount, rate) {\n    // Round to cents\n    return cells.call(\"ROUND\", amount * rate, 2);\n  }\n});\n"}});
+        w->showPanel(true);
+        for (auto* e : w->functions()->findChildren<QLineEdit*>()) if (e->accessibleName() == "amount") e->setText("100");
+        w->functions()->runTest();
+        w->goTo("H5");
+        type("=MYTAX(F5)");
+        w->goTo("H5");
+        shot("functions-light");
+        w->showPanel(false);
+        MainWindow::applyTheme(2);
+        w->goTo("B3:F11");
+        shot("main-dark");
+        MainWindow::applyTheme(1);
+        QTest::keyClick(w, Qt::Key_F, Qt::ControlModifier);
+        QTest::qWait(50);
+        if (auto* d = w->findChild<QDialog*>()) { d->grab().save(qEnvironmentVariable("CELLS_SHOTS") + "/find.png"); d->close(); }
+    }
+
+    // ---- the assistant ----
+
+    void assistantFormats_data() {
+        QTest::addColumn<QString>("id");
+        for (auto n : {"claude", "openai", "gemini", "ollama"}) QTest::newRow(n) << n;
+    }
+    // Each provider: a tool is called, its result goes back with the provider's notes, and the chat goes on
+    void assistantFormats() {
+        QFETCH(QString, id);
+        FakeAi ai;
+        AiSettings s;
+        s.provider = *aiProvider(id);
+        s.provider.url = ai.url();
+        s.model = "m1";
+        s.key = "secret";
+        AiClient c;
+        c.setUp("Be brief", AiTools::list());
+        c.setSettings(s);
+        std::vector<AiCall> calls;
+        QString text, problem;
+        int done = 0;
+        connect(&c, &AiClient::said, this, [&](const QString& t) { text += t; });
+        connect(&c, &AiClient::called, this, [&](auto& l) { calls = l; });
+        connect(&c, &AiClient::finished, this, [&] { ++done; });
+        connect(&c, &AiClient::failed, this, [&](const QString& w) { problem = w; });
+        const auto f = s.provider.format;
+        script(ai, f);
+        c.ask("Hello");
+        QTRY_VERIFY2(calls.size() == 2, qPrintable(problem));
+        QCOMPARE(toolProblem(ai.asked[0], f, AiTools::list()), QString());
+        QCOMPARE(text, QString("Let me look."));
+        QCOMPARE(calls[0].name, QString("read_cells"));
+        QCOMPARE(calls[0].input["range"].toString(), QString("A1:B2"));
+        c.answer({{calls[0], "one", false}, {calls[1], "two", true}});
+        QTRY_VERIFY2(done == 1, qPrintable(problem));
+        QCOMPARE(text, QString("Let me look.Done"));
+        const auto wire = [](const QJsonObject& o) { return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); };
+        const QString second = wire(ai.asked[1]);
+        for (auto x : {"SIG==", "\"one\"", "\"two\"", "Hello", "Be brief"}) QVERIFY2(second.contains(x), x);
+        QVERIFY(second.contains(f == AiProvider::Ollama ? "\"tool_name\":\"read_cells\"" : "t1"));
+        QCOMPARE(second.contains("num_ctx"), f == AiProvider::Ollama);
+        const QByteArray head = ai.heads[0].toLower();
+        QVERIFY(head.contains(f == AiProvider::Claude ? "x-api-key: secret" : "authorization: bearer secret"));
+        QCOMPARE(head.left(head.indexOf(" http")), QByteArray("post ") + (f == AiProvider::Claude ? "/messages" : f == AiProvider::Responses ? "/responses" : f == AiProvider::Chat ? "/chat/completions" : "/api/chat"));
+        // What was sent before is sent again unchanged; providers check that
+        const char* const list = f == AiProvider::Responses ? "input" : "messages";
+        ai.answers << FakeAi::Answer{401, R"({"error":{"message":"bad key"}})"};
+        c.ask("More");
+        QTRY_VERIFY(!problem.isEmpty());
+        QVERIFY(problem.contains("bad key") && c.canRetry());
+        const auto a = ai.asked[1][list].toArray(), b = ai.asked[2][list].toArray();
+        for (int i = 0; i < a.size(); ++i) QCOMPARE(b[i], a[i]);
+        // Another model gets the words, not the notes
+        s.model = "m2";
+        c.setSettings(s);
+        c.ask("Again");
+        QTRY_COMPARE(ai.asked.size(), 4);
+        const QString last = wire(ai.asked[3]);
+        QVERIFY(!last.contains("SIG==") && last.contains("Let me look.\\n\\nDone") && last.contains("More") && last.contains("Again"));
+        c.stop();
+        QVERIFY(!c.busy());
+    }
+    void assistantChanges() {
+        tasks();
+        FakeAi ai;
+        w->showAssistant(true);
+        QVERIFY(bit<QPushButton>("setUpAssistant"));
+        shot("assistant-setup");
+        ready(ai);
+        QTest::qWait(10);
+        shot("assistant-empty");
+        put("G1", "mine");
+        ai.answers << FakeAi::Answer{200, toolCall("read_cells", R"j({"range":"A1:E9"})j")}
+                   << FakeAi::Answer{200, toolCall("write_cells", R"j({"start":"C11","rows":[["Total","=SUM(D2:D9)"],["Average",null]]})j")}
+                   << FakeAi::Answer{200, toolCall("fill_formula", R"j({"range":"F2:F9","formula":"=D2*20"})j")}
+                   << words("The hours add up to **24**.\\n\\n| Owner | Hours |\\n|---|---|\\n| Ann | 9 |\\n\\n<b>x</b> ![p](file:///etc/passwd) [go](https://evil.example)");
+        w->goTo("D2");
+        auto* input = w->assistant()->findChild<QPlainTextEdit*>("assistantInput");
+        input->setPlainText("Add up the hours");
+        QTest::keyClick(input, Qt::Key_Return);
+        QTRY_VERIFY(!w->assistant()->client()->busy());
+        QCOMPARE(shown(10, 3), QString("24"));
+        QCOMPARE(this->input(8, 5), QString("=D9*20"));
+        const QString first = ai.asked[0]["messages"].toArray()[1].toObject()["content"].toString();
+        QVERIFY2(first.contains("D = Hours (numbers)") && first.contains("rows 2 to 9") && first.contains("Selected: D2") && first.endsWith("Add up the hours"), qPrintable(first));
+        const QString read = ai.asked[1]["messages"].toArray()[3].toObject()["content"].toString();
+        QVERIFY2(read.contains("\n2\tPaint fence\tOpen\tAnn\t3\t1/5/2027"), qPrintable(read));
+        QVERIFY(ai.asked[2]["messages"].toArray()[5].toObject()["content"].toString().contains("D11 = 24"));
+        const QString html = bit<QLabel>("answer")->text();
+        QVERIFY(!html.contains("<img") && !html.contains("<a ") && !html.contains("evil") && html.contains("&lt;b&gt;"));
+        shot("assistant-chat");
+        // Both changes are one undo step, and what came before stays
+        QTest::mouseClick(bit<QPushButton>("undoAnswer"), Qt::LeftButton);
+        QCOMPARE(shown(10, 3) + shown(8, 5) + shown(0, 6), QString("mine"));
+        QVERIFY(!bit<QPushButton>("undoAnswer")->isEnabled());
+        w->workbook().redo();
+        QCOMPARE(shown(10, 3) + shown(8, 5), QString("2420"));
+        w->assistant()->newChat();
+        QVERIFY(!bit<QLabel>("answer") && bit<QPushButton>("example"));
+    }
+    void assistantAsksFirst() {
+        FakeAi ai;
+        ready(ai);
+        bit<QCheckBox>("askFirst")->setChecked(true);
+        ai.answers << FakeAi::Answer{200, toolCall("write_cells", R"j({"start":"A1","rows":[["no"]]})j")} << FakeAi::Answer{200, toolCall("write_cells", R"j({"start":"A1","rows":[["yes"]]})j")} << words("ok");
+        w->assistant()->ask("go");
+        QTRY_VERIFY(bit<QPushButton>("refuseChange"));
+        shot("assistant-asks");
+        QTest::mouseClick(bit<QPushButton>("refuseChange"), Qt::LeftButton);
+        QTRY_VERIFY(ai.asked.size() == 2 && bit<QPushButton>("allowChange"));
+        QCOMPARE(shown(0, 0), QString());
+        QVERIFY(ai.asked[1]["messages"].toArray().last().toObject()["content"].toString().contains("did not allow"));
+        QTest::mouseClick(bit<QPushButton>("allowChange"), Qt::LeftButton);
+        QTRY_VERIFY(!w->assistant()->client()->busy());
+        QCOMPARE(shown(0, 0), QString("yes"));
+        bit<QCheckBox>("askFirst")->setChecked(false);
+        // Someone typing in a cell is never interrupted
+        ai.answers << FakeAi::Answer{200, toolCall("write_cells", R"j({"start":"B1","rows":[["late"]]})j")} << words("ok");
+        w->assistant()->ask("go");
+        w->goTo("C1");
+        g()->setFocus();
+        type("half", 0);
+        QTest::qWait(500);
+        QCOMPARE(shown(0, 1), QString());
+        QVERIFY(g()->editing());
+        type(" done");
+        QTRY_COMPARE(shown(0, 1), QString("late"));
+        QCOMPARE(shown(0, 2), QString("half done"));
+        QTRY_VERIFY(!w->assistant()->client()->busy());
+    }
+    void assistantProblems() {
+        FakeAi ai;
+        ready(ai);
+        // Cut off in the middle, then tried again
+        ai.answers << FakeAi::Answer{200, "{\"message\":{\"content\":\"Hal\"},\"done\":false}\n", true} << words("Whole");
+        w->assistant()->ask("go");
+        QTRY_VERIFY(bit<QPushButton>("retry"));
+        QVERIFY2(bit<QLabel>("problem")->text().contains("broke off"), qPrintable(bit<QLabel>("problem")->text()));
+        shot("assistant-problem");
+        QTest::mouseClick(bit<QPushButton>("retry"), Qt::LeftButton);
+        QTRY_VERIFY(!w->assistant()->client()->busy());
+        QCOMPARE(ai.asked[1], ai.asked[0]);
+        // A model without tools, one that never answers, and mistakes in a call
+        ai.answers << FakeAi::Answer{400, R"({"error":"registry/x does not support tools"})"};
+        w->assistant()->newChat();
+        w->assistant()->ask("go");
+        QTRY_VERIFY(bit<QLabel>("problem"));
+        QVERIFY(bit<QLabel>("problem")->text().contains("doesn't support tools"));
+        w->assistant()->newChat();
+        w->assistant()->ask("go");
+        QTRY_COMPARE(ai.asked.size(), 4);
+        QTest::mouseClick(bit<QPushButton>("sendMessage"), Qt::LeftButton);
+        QVERIFY(!w->assistant()->client()->busy());
+        w->assistant()->newChat();
+        ai.answers << FakeAi::Answer{200, toolCall("write_cells", R"j({"start":"nowhere","rows":[["x"]]})j")} << words("Sorry");
+        w->assistant()->ask("go");
+        QTRY_COMPARE(ai.asked.size(), 6);
+        QVERIFY(ai.asked[5]["messages"].toArray().last().toObject()["content"].toString().contains("not a range"));
+        QTRY_VERIFY(!w->assistant()->client()->busy());
+        QVERIFY(!w->workbook().canUndo() && !bit<QPushButton>("undoAnswer"));
+        // Nothing listening
+        ai.close();
+        w->assistant()->ask("go");
+        QTRY_VERIFY(bit<QPushButton>("retry"));
+        QVERIFY(w->assistant()->findChildren<QLabel*>("problem").last()->text().contains("isn't running"));
+        // Closing the window in the middle of an answer
+        FakeAi silent;
+        ready(silent);
+        w->assistant()->ask("go");
+        QTRY_COMPARE(silent.asked.size(), 1);
+        w->close();
+    }
+    // With a real model: CELLS_OLLAMA=<model> ui_tests assistantLive
+    void assistantLive() {
+        const QString model = qEnvironmentVariable("CELLS_OLLAMA");
+        if (model.isEmpty()) QSKIP("CELLS_OLLAMA isn't set");
+        tasks();
+        QSettings q;
+        q.setValue("assistant/provider", "ollama");
+        q.setValue("assistant/ollama/address", "http://localhost:11434");
+        q.setValue("assistant/ollama/model", model);
+        w->goTo("A1");
+        w->showAssistant(true);
+        w->assistant()->reload();
+        for (const QString& t : qEnvironmentVariable("CELLS_ASK", "Put the total of the hours in D11, as a formula.|Which task takes the most hours?").split('|')) {
+            QElapsedTimer clock;
+            clock.start();
+            w->assistant()->ask(t);
+            QTRY_VERIFY_WITH_TIMEOUT(!w->assistant()->client()->busy(), 1200000);
+            qInfo() << clock.elapsed() / 1000 << "seconds";
+        }
+        shot("assistant-live");
+        for (auto* l : w->assistant()->findChildren<QLabel*>()) if (QStringList{"asked", "step", "answer", "problem"}.contains(l->objectName())) { QTextDocument d; l->objectName() == "answer" ? d.setHtml(l->text()) : d.setPlainText(l->text()); qInfo().noquote() << l->objectName() + ":" << d.toPlainText(); }
+        QVERIFY(!w->assistant()->findChild<QLabel*>("problem"));
+        if (!qEnvironmentVariableIsSet("CELLS_ASK")) QCOMPARE(shown(10, 3), QString("24"));
+    }
+    void columnTypes() {
+        QApplication::clipboard()->setText("Client\tStatus\tTags\tDue\tPaid\tPhone\tEmail\tWebsite\tNotes\nRiver Cafe\tIn progress\tDesign, Print\t1/8/2027\tyes\t5550142290\thello@rivercafe.example\trivercafe.example\t\n"
+            "Oak Dental\tWaiting\tWeb\t1/12/2027\tno\t555 014 8831\tdesk@oakdental.example\thttps://oakdental.example\tWants photos of the new office.\nBluebird Books\tDone\tPrint\t12/18/2026\tyes\t(555) 014-3307\tnot an email\tbluebird.example/shop\t\n"
+            "Pine Yoga\tIn progress\tWeb, Design\t1/20/2027\t\t5550147712\tpine@yoga.example\tpineyoga.example\t\nHarbor Bikes\tNew\t\t2/2/2027\t\t5550149054\tride@harbor.example\tharborbikes.example\t");
+        w->goTo("A1");
+        w->paste(false);
+        // The window for the type, from the column's menu
+        w->editColumn(1);
+        auto* d = w->findChild<QDialog*>("columnDialog");
+        QVERIFY(d && d->isVisible());
+        auto* kind = d->findChild<QComboBox*>("columnKind");
+        QCOMPARE(kind->count(), kKindCount);
+        kind->setCurrentIndex(int(Kind::Select));
+        QCOMPARE(d->findChild<QLineEdit*>("option0")->text(), QString("In progress"));
+        QCOMPARE(d->findChild<QComboBox*>("typeHeader")->currentText(), QString("1"));
+        QVERIFY(d->findChild<QLineEdit*>("option3") && !d->findChild<QLineEdit*>("option4"));
+        QTest::mouseClick(d->findChild<QAbstractButton*>("optionUp3"), Qt::LeftButton);
+        QTest::qWait(20);
+        QCOMPARE(d->findChild<QLineEdit*>("option2")->text(), QString("New"));
+        if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) { QTest::qWait(60); d->grab().save(s + "/column-type.png"); }
+        auto* e = d->findChild<QLineEdit*>("option1");
+        e->setFocus(); e->selectAll(); QTest::keyClicks(e, "New");
+        QVERIFY(!d->findChild<QPushButton*>("columnSave")->isEnabled());  // two with one name
+        e->selectAll(); QTest::keyClicks(e, "On hold");
+        QTest::mouseClick(d->findChild<QPushButton*>("columnSave"), Qt::LeftButton);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(shown(2, 1), QString("On hold"));
+        QCOMPARE(shown(0, 1), QString("Status"));
+        auto set = [&](int c, Kind k) { ColumnType t = typed(k, c); if (k == Kind::Date) t.format = "mmm d, yyyy"; w->workbook().setColumnType(sheet(), c, t); };
+        set(2, Kind::MultiSelect); set(3, Kind::Date); set(4, Kind::Checkbox); set(5, Kind::Phone); set(6, Kind::Email); set(7, Kind::Url); set(8, Kind::LongText);
+        const int widths[] = {120, 120, 150, 118, 64, 130, 190, 180, 270};
+        for (int c = 0; c < 9; ++c) w->workbook().setSize(sheet(), false, c, c, widths[c]);
+        w->workbook().restyle(sheet(), {0, 0, 0, 8}, [](Style& s) { s.bold = true; });
+        g()->refresh();
+        QCOMPARE(shown(1, 5), QString("(555) 014-2290"));
+        QCOMPARE(shown(1, 3), QString("Jan 8, 2027"));
+
+        // Select: type to find, Enter takes it; a new name is added
+        click(1, 1);
+        type("wai", 0);
+        QVERIFY(boxOpen());
+        QCOMPARE(boxed<QListWidget>("options")->count(), 1);  // only "Add wai"
+        boxed<QLineEdit>("findOption")->setText("don");
+        type("");
+        QVERIFY(!boxOpen());
+        QCOMPARE(shown(1, 1), QString("Done"));
+        w->workbook().undo(); g()->refresh();
+        QTest::keyClick(g(), Qt::Key_F2);
+        QCOMPARE(boxed<QListWidget>("options")->currentRow(), 0);
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+        QCOMPARE(shown(1, 1), QString("In progress"));
+        QVERIFY(g()->hasFocus());
+        click(5, 1); type("Paused");
+        QCOMPARE(shown(5, 1), QString("Paused"));
+        QCOMPARE(w->workbook().typeAt(sheet(), 1, 1)->options.size(), size_t(5));
+        // The button at the edge of the cell opens it too
+        click(3, 1);
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(g()->cellRect(3, 1).right() - 12, g()->cellRect(3, 1).center().y()));
+        QVERIFY(boxOpen());
+        shot("select");
+        click(4, 0);  // elsewhere closes it, and still selects
+        QVERIFY(!boxOpen());
+        QCOMPARE(g()->col(), 0);
+        // Multiple select stays open, and is one step to undo
+        click(5, 2);
+        QTest::keyClick(g(), Qt::Key_Return, Qt::NoModifier);  // moves down, as everywhere
+        QCOMPARE(g()->row(), 6);
+        click(5, 2);
+        type("web");
+        QVERIFY(boxOpen());
+        QTest::keyClicks(QApplication::focusWidget(), "Rush");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+        shot("multi-select");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);  // a second Enter ends it
+        QVERIFY(!boxOpen());
+        QCOMPARE(shown(5, 2), QString("Web, Rush"));
+        w->workbook().undo(); g()->refresh(); QCOMPARE(shown(5, 2), QString()); w->workbook().redo(); g()->refresh();
+
+        // Check boxes: a click, the space bar, and several at once
+        const QPoint tick = g()->cellRect(4, 4).center();
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, tick);
+        QCOMPARE(shown(4, 4), QString("TRUE"));
+        QTest::keyClick(g(), Qt::Key_Space);
+        QCOMPARE(shown(4, 4), QString("FALSE"));
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->cellRect(4, 4).topLeft() + QPoint(4, 4));  // beside the box
+        QCOMPARE(shown(4, 4), QString("FALSE"));
+        g()->selectRange({1, 4, 5, 4}, 2, 4);
+        QTest::keyClick(g(), Qt::Key_Space);
+        for (int r = 1; r < 6; ++r) QCOMPARE(shown(r, 4), QString("TRUE"));
+        w->workbook().undo(); g()->refresh(); QCOMPARE(shown(2, 4), QString("FALSE"));
+
+        // Dates: a calendar, or typing
+        click(5, 3);
+        QTest::keyClick(g(), Qt::Key_F2);
+        QVERIFY(boxOpen());
+        auto* cal = boxed<QCalendarWidget>("calendar");
+        QCOMPARE(cal->selectedDate(), QDate(2027, 2, 2));
+        shot("date");
+        emit cal->clicked(QDate(2027, 2, 14));
+        QVERIFY(!boxOpen());
+        QCOMPARE(shown(5, 3), QString("Feb 14, 2027"));
+        type("3/1/2027");
+        QCOMPARE(shown(5, 3), QString("Mar 1, 2027"));
+        click(5, 3); QTest::keyClick(g(), Qt::Key_F2);
+        QTest::mouseClick(boxed<QToolButton>("clearDate"), Qt::LeftButton);
+        QCOMPARE(shown(5, 3), QString());
+
+        // Long text
+        click(1, 8);
+        type("K", 0);
+        auto* t = boxed<RichEdit>("richEdit");
+        QVERIFY(t && t->hasFocus());
+        QTest::keyClicks(t, "ickoff notes");
+        t->toggle(RichEdit::Heading);
+        QTest::keyClick(t, Qt::Key_Return);
+        QTest::keyClicks(t, "Menu is due ");
+        QTest::keyClick(t, Qt::Key_B, Qt::ControlModifier);
+        QTest::keyClicks(t, "before Friday");
+        QTest::keyClick(t, Qt::Key_B, Qt::ControlModifier);
+        QTest::keyClicks(t, ". Still to do:");
+        QTest::keyClick(t, Qt::Key_Return);
+        QTest::keyClicks(t, "- Pick the paper");
+        QTest::keyClick(t, Qt::Key_Return);
+        QTest::keyClicks(t, "Send the proof to ");
+        QTest::keyClick(t, Qt::Key_K, Qt::ControlModifier);
+        QTest::keyClicks(QApplication::focusWidget(), "javascript:x");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+        auto* link = boxed<QLineEdit>("linkAddress");
+        QVERIFY(link->isVisible());  // refused
+        link->setText("printer.example");
+        QTest::keyClick(link, Qt::Key_Return);
+        QVERIFY(t->hasFocus());
+        shot("long-text");
+        QVERIFY(!w->workbook().styleAt(sheet(), 1, 8).bold);  // Ctrl+B was for the text
+        QTest::keyClick(t, Qt::Key_Return, Qt::ControlModifier);
+        QVERIFY(!boxOpen());
+        QCOMPARE(shown(1, 8), QString("Kickoff notes\nMenu is due before Friday. Still to do:\nPick the paper\nSend the proof to printer.example"));
+        const std::string rich = "<h2>Kickoff notes</h2><p>Menu is due <b>before Friday</b>. Still to do:</p><ul><li>Pick the paper</li><li>Send the proof to <a href=\"https://printer.example\">printer.example</a></li></ul>";
+        QCOMPARE(*w->workbook().sheet(sheet())->at(1, 8).rich, rich);
+        click(1, 8); QTest::keyClick(g(), Qt::Key_F2);  // opens the same, and closing without a change changes nothing
+        QCOMPARE(toRich(boxed<RichEdit>("richEdit")->document()), rich);
+        const auto step = w->workbook().lastChange();
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+        QCOMPARE(w->workbook().lastChange(), step);
+        // Formatting from other places is cut down to what a cell can hold
+        QTest::keyClick(g(), Qt::Key_F2);
+        t = boxed<RichEdit>("richEdit");
+        t->selectAll();
+        auto* mime = new QMimeData;
+        mime->setHtml("<style>p{color:red}</style><h1 style='font-size:60px'>Big</h1><table><tr><td><b>x</b></td></tr></table><img src='file:///etc/passwd'><a href='javascript:x'>bad</a>");
+        QApplication::clipboard()->setMimeData(mime);
+        t->paste();
+        const std::string cut = toRich(t->document());
+        QVERIFY2(cut.find("<h2>Big</h2>") != cut.npos && cut.find("<b>x</b>") != cut.npos && cut.find("javascript") == cut.npos && cut.find("img") == cut.npos, cut.c_str());
+        QCOMPARE(richToPlain(cut), plainOf(t->document()));
+        QTest::keyClick(t, Qt::Key_Escape);
+        w->workbook().undo(); g()->refresh();
+        QCOMPARE(*w->workbook().sheet(sheet())->at(1, 8).rich, rich);
+        click(4, 8); type("Prefers calls after 3.", 0); QTest::mouseClick(boxed<QPushButton>("textDone"), Qt::LeftButton);
+        QVERIFY(!w->workbook().sheet(sheet())->at(4, 8).rich);
+
+        // Links open, but only web and email addresses
+        Links links;
+        QDesktopServices::setUrlHandler("https", &links, "open");
+        QTest::mouseClick(vp(), Qt::LeftButton, Qt::ControlModifier, g()->cellRect(1, 7).topLeft() + QPoint(20, 12));
+        QCOMPARE(links.all, QStringList{"https://rivercafe.example"});
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(g()->cellRect(1, 7).right() - 12, g()->cellRect(1, 7).center().y()));
+        QCOMPARE(links.all.size(), 2);
+        QDesktopServices::unsetUrlHandler("https");
+
+        w->workbook().setSize(sheet(), true, 1, 1, 104);
+        w->workbook().setInput(sheet(), 5, 3, "2/14/2027"); w->workbook().setInput(sheet(), 5, 8, "Asked for a quote.");
+        g()->refresh();
+        click(4, 1);
+        w->resize(1500, 560);
+        g()->horizontalScrollBar()->setValue(0);
+        shot("types");
+        applyLook(2); shot("types-dark"); applyLook(1);
+        w->showViewPanel(1, 1);
+        QTest::qWait(30);
+        w->viewPanel()->shut();
+        QCOMPARE(lines(), QString("1 [In progress 2] 2 5 [On hold 1] 3 [Done 1] 4 [Paused 1] 6"));  // in the order of the options
+        shot("types-grouped");
+        // Filling in a cell moves its row only once the person leaves it
+        click(1, 1); type("Done");
+        QCOMPARE(g()->row(), 1);
+        QVERIFY(lines().startsWith("1 [In progress 2] 2 5"));
+        click(3, 1);
+        QCOMPARE(lines(), QString("1 [In progress 1] 5 [On hold 1] 3 [Done 2] 2 4 [Paused 1] 6"));
+        // The header's icon opens the window again
+        w->clearRules(true, true);
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(g()->headerRect(3).left() + 12, 13));
+        d = w->findChild<QDialog*>("columnDialog");
+        QVERIFY(d && d->findChild<QComboBox*>("dateFormat")->isVisible());
+        d->findChild<QCheckBox*>("includeTime")->setChecked(true);
+        d->accept();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(shown(2, 3), QString("Jan 12, 2027 12:00 AM"));
+        click(2, 3); QTest::keyClick(g(), Qt::Key_F2);
+        boxed<QTimeEdit>("time")->setTime(QTime(14, 30));
+        QTest::keyClick(boxed<QLineEdit>("dateText"), Qt::Key_Return);
+        QCOMPARE(shown(2, 3), QString("Jan 12, 2027 2:30 PM"));
+        while (w->workbook().canUndo()) w->workbook().undo();
+        QVERIFY(w->workbook().sheet(sheet())->colType.empty());
+    }
+    // Notes that wrap keep all their lines, whatever the desktop's font is
+    void columnWindowFits() {
+        QApplication::clipboard()->setText("Pay From\tDue\nAccount 1\tsoon\nAccount 2\tlater");
+        w->goTo("A1"); w->paste(false);
+        const int here = sheet(), other = w->workbook().addSheet("Accounts"), longName = w->workbook().addSheet("Savings Accounts and Cards");
+        w->workbook().setInput(other, 0, 0, "Account"); w->workbook().setInput(other, 1, 0, "Everyday");
+        w->workbook().setInput(longName, 0, 0, "A much longer name for the account"); w->workbook().setInput(longName, 1, 0, "Everyday");
+        w->goTo(qs(w->workbook().sheetName(here)) + "!A1");
+        const QFont was = QApplication::font();
+        for (auto [family, size] : {std::pair("Inter", 10), std::pair("Noto Sans", 11), std::pair("DejaVu Sans", 13), std::pair("DejaVu Sans", 18)}) {
+            QApplication::setFont(QFont(family, size));
+            w->editColumn(1);
+            auto* d = w->findChild<QDialog*>("columnDialog");
+            auto check = [&](const QString& at) {
+                QTest::qWait(20);
+                for (auto* l : d->findChildren<QLabel*>()) if (l->isVisible()) {
+                    const int need = l->wordWrap() ? l->heightForWidth(l->width()) : l->sizeHint().height();
+                    QVERIFY2(l->height() >= need, qPrintable(QString("%1 %2, %3: %4 high, needs %5: %6").arg(family).arg(size).arg(at).arg(l->height()).arg(need).arg(l->text())));
+                    QVERIFY2(l->wordWrap() || l->width() >= l->sizeHint().width(), qPrintable(QString("%1 %2: too narrow: %3").arg(family).arg(size).arg(l->text())));
+                }
+                for (auto* b : d->findChildren<QCheckBox*>()) QVERIFY2(!b->isVisible() || b->width() >= b->sizeHint().width(), qPrintable(QString("%1 %2: too narrow: %3").arg(family).arg(size).arg(b->text())));
+            };
+            auto* kind = d->findChild<QComboBox*>("columnKind");
+            for (int k = 0; k < kKindCount; ++k) { kind->setCurrentIndex(k); check(kindName(Kind(k))); if (QTest::currentTestFailed()) return; }
+            auto* target = d->findChild<QComboBox*>("linkSheet");
+            for (int i = 0; i < target->count(); ++i) { target->setCurrentIndex(i); check(target->currentText()); if (QTest::currentTestFailed()) return; }
+            target->setCurrentIndex(0);
+            d->resize(d->minimumWidth(), 10); check("small"); if (QTest::currentTestFailed()) return;
+            if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) d->grab().save(QString("%1/fits-%2-%3.png").arg(s, QString(family).left(4)).arg(size));
+            d->reject();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+        QApplication::setFont(was);
+    }
+    void numberAndLinkColumns() {
+        Workbook& wb = w->workbook();
+        const int jobs = sheet();
+        wb.renameSheet(jobs, "Projects", nullptr);
+        QApplication::clipboard()->setText("Project\tClient\tBudget\tMargin\tHours\tRating\nMenu redesign\tRiver Cafe\t4800\t0.32\t64\t4.75\nNew website\tOak Dental\t12500\t0.41\t180\t4.5\n"
+            "Poster refund\tBluebird Books\t-350\t-0.08\t3\t3.25\nClass cards\tPine Yoga\t950\t0.27\t12\t5\nShop signs\tRiver Cafe, Harbor Bikes\t2300\t0.18\t38\t4");
+        w->goTo("A1"); w->paste(false);
+        const int clients = wb.addSheet("Clients");
+        QApplication::clipboard()->setText("No\tClient\tCity\n101\tRiver Cafe\tAustin\n102\tOak Dental\tBoston\n103\tBluebird Books\tDenver\n104\tPine Yoga\tAustin\n105\tHarbor Bikes\tSeattle");
+        w->goTo("Clients!A1"); w->paste(false);
+        QCOMPARE(sheet(), clients);
+        wb.setPrimary(clients, 1);
+        w->goTo("Projects!A1");
+        auto open = [&](int c, Kind k) { w->editColumn(c); auto* d = w->findChild<QDialog*>("columnDialog"); d->findChild<QComboBox*>("columnKind")->setCurrentIndex(int(k)); return d; };
+        auto save = [&](QDialog* d) { QTest::mouseClick(d->findChild<QPushButton*>("columnSave"), Qt::LeftButton); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); w->activateWindow(); QTest::qWait(20); g()->setFocus(); };
+        auto grab = [&](QDialog* d, const char* n) { if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) { QTest::qWait(60); d->grab().save(s + "/" + n + ".png"); } };
+        // Money: a symbol, decimals and negative amounts
+        auto* d = open(2, Kind::Currency);
+        auto* neg = d->findChild<QComboBox*>("negativeFormat");
+        QCOMPARE(neg->count(), 4);
+        QCOMPARE(neg->itemText(1), QString("($1,234.50)"));
+        QVERIFY(neg->isVisible() && !d->findChild<QComboBox*>("linkSheet")->isVisible());
+        d->findChild<QComboBox*>("currencySymbol")->setEditText(QString::fromUtf8("\u20AC"));
+        QCOMPARE(neg->itemText(1), QString::fromUtf8("(\u20AC1,234.50)"));
+        neg->setCurrentIndex(3);
+        grab(d, "currency-type");
+        save(d);
+        QCOMPARE(shown(1, 2), QString::fromUtf8("\u20AC4,800.00"));
+        QCOMPARE(shown(3, 2), QString::fromUtf8("(\u20AC350.00)"));
+        QCOMPARE(shown(0, 2), QString("Budget"));
+        // The toolbar's buttons change the whole column
+        click(1, 2);
+        for (auto* b : w->findChildren<QToolButton*>()) if (b->text() == ".0") QTest::mouseClick(b, Qt::LeftButton);
+        QCOMPARE(shown(3, 2), QString::fromUtf8("(\u20AC350.0)"));
+        wb.undo();
+        d = open(3, Kind::Percent); d->findChild<QSpinBox*>("decimals")->setValue(1); grab(d, "percent-type"); save(d);
+        QCOMPARE(shown(1, 3), QString("32.0%"));
+        click(5, 3); type("45"); QCOMPARE(shown(5, 3), QString("45.0%"));
+        d = open(4, Kind::Whole); QVERIFY(!d->findChild<QSpinBox*>("decimals")->isVisible()); save(d);
+        QCOMPARE(shown(2, 4), QString("180"));
+        click(2, 4); for (auto* b : w->findChildren<QComboBox*>()) if (b->accessibleName() == "Number format") QVERIFY(b->currentText() != "Text");
+        d = open(5, Kind::Decimal); QCOMPARE(d->findChild<QSpinBox*>("decimals")->value(), 2); save(d);
+        QCOMPARE(shown(4, 5), QString("5.00"));
+        click(4, 4); type("2.5"); QCOMPARE(shown(4, 4), QString("2.5"));  // keeps what was typed
+        // A link to the other sheet
+        d = open(1, Kind::Link);
+        QCOMPARE(d->findChild<QComboBox*>("linkSheet")->currentText(), QString("Clients"));
+        QVERIFY(d->findChild<QLabel*>("linkNames")->text().contains("column B, Client, with 5 names"));
+        d->findChild<QCheckBox*>("severalLinks")->setChecked(true);
+        grab(d, "link-type");
+        save(d);
+        const int widths[] = {130, 200, 120, 90, 90, 90};
+        for (int c = 0; c < 6; ++c) wb.setSize(jobs, false, c, c, widths[c]);
+        wb.restyle(jobs, {0, 0, 0, 5}, [](Style& s) { s.bold = true; }); wb.restyle(clients, {0, 0, 0, 2}, [](Style& s) { s.bold = true; });
+        g()->refresh();
+        shot("number-columns");
+        click(4, 1); QTest::keyClick(g(), Qt::Key_F2);
+        QVERIFY(boxOpen());
+        QCOMPARE(boxed<QListWidget>("options")->count(), 5);
+        QTest::keyClicks(QApplication::focusWidget(), "har");
+        shot("link");
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return); QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+        QCOMPARE(shown(4, 1), QString("Pine Yoga, Harbor Bikes"));
+        // A name that isn't there becomes a row there, in one step
+        click(2, 1); QTest::keyClick(g(), Qt::Key_F2);
+        QTest::keyClicks(QApplication::focusWidget(), "Lake Hotel"); QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return); QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+        QCOMPARE(shown(2, 1), QString("Oak Dental, Lake Hotel"));
+        QCOMPARE(shown(6, 1, clients), QString("Lake Hotel"));
+        wb.undo(); g()->refresh(); QCOMPARE(shown(2, 1), QString("Oak Dental")); QCOMPARE(shown(6, 1, clients), QString());
+        // Ctrl+click goes to the row
+        const QRect cell = g()->cellRect(2, 1);
+        QTest::mouseClick(vp(), Qt::LeftButton, Qt::ControlModifier, QPoint(cell.left() + 20, cell.center().y()));
+        QCOMPARE(sheet(), clients); QCOMPARE(g()->row(), 2); QCOMPARE(g()->col(), 1);
+        shot("primary");
+        type("Oak Dentists"); QCOMPARE(shown(2, 1, jobs), QString("Oak Dentists"));
+        // Another primary column, from the window
+        w->editColumn(0); d = w->findChild<QDialog*>("columnDialog"); auto* key = d->findChild<QCheckBox*>("primaryColumn"); QVERIFY(key->isEnabled() && !key->isChecked()); key->setChecked(true); save(d);
+        QCOMPARE(wb.sheet(clients)->primary, 0); QCOMPARE(shown(2, 1, jobs), QString("102")); QCOMPARE(shown(5, 1, jobs), QString("101, 105"));
+        wb.undo();
+        // The assistant can set them too
+        AiTools t; t.wb = &wb; t.sheet = [&] { return jobs; }; t.change = [](const std::function<void()>& f) { f(); return true; }; bool bad = false;
+        auto run = [&](const char* name, const char* args) { return t.run(name, QJsonDocument::fromJson(args).object(), &bad); };
+        run("set_column", R"({"column":"C","currency_symbol":"$","decimals":0,"negative":"minus"})"); QVERIFY(!bad); QCOMPARE(shown(3, 2, jobs), QString("-$350"));
+        run("write_cells", R"({"start":"D2","rows":[[0.5]]})"); QCOMPARE(shown(1, 3, jobs), QString("50.0%"));
+        run("set_column", R"({"column":"A","type":"link","link_to":"Clients"})"); QVERIFY(!bad); QCOMPARE(wb.sheet(jobs)->colType.at(0).target, clients); wb.undo();
+        QVERIFY(run("describe_workbook", "{}").contains("primary column: B")); QVERIFY(run("describe_workbook", "{}").contains("type link to the rows of sheet Clients"));
+        run("set_column", R"({"column":"B","decimals":2})"); QVERIFY(bad);
+        w->goTo("Projects!A8"); applyLook(2); shot("number-columns-dark"); applyLook(1);
+    }
+    void assistantTools() {
+        tasks();
+        auto* p = w->assistant();
+        AiTools t;
+        t.wb = &w->workbook();
+        t.sheet = p->sheet;
+        t.change = p->change;
+        bool bad = false;
+        auto run = [&](const char* name, const char* args) {
+            QJsonParseError e;
+            const auto o = QJsonDocument::fromJson(args, &e).object();
+            if (e.error) qWarning() << e.errorString() << args;
+            return t.run(name, o, &bad);
+        };
+        QString r = run("describe_workbook", "{}");
+        QVERIFY2(r.contains("A1:E9") && r.contains("D: Hours, numbers") && r.contains("E: Due, dates"), qPrintable(r));
+        const int extra = w->workbook().addSheet("Spare");
+        QVERIFY(run("describe_workbook", "{}").contains("Sheet Spare: empty"));
+        QCOMPARE(run("describe_workbook", R"j({"sheet":"Spare"})j"), QString("Sheet Spare: empty\n"));
+        QVERIFY(run("describe_workbook", R"j({"sheet":"Nope"})j").contains("no sheet called Nope") && bad);
+        w->workbook().removeSheet(extra);
+        r = run("find_cells", R"j({"text":"paint"})j");
+        QVERIFY2(r.startsWith("Found 2.") && r.contains("!A4\tBuy paint"), qPrintable(r));
+        QVERIFY(run("list_functions", R"j({"search":"XLOOKUP"})j").startsWith("XLOOKUP("));
+        r = run("write_cells", R"j({"start":"H1","rows":[["=1+","ok",true,1.5,"\u0027007"]]})j");
+        QVERIFY2(r.contains("Wrote 4 cells") && r.contains("H1: "), qPrintable(r));
+        QCOMPARE(shown(0, 8) + shown(0, 9) + shown(0, 10) + shown(0, 11), QString("okTRUE1.5007"));
+        r = run("write_cells", R"j({"start":"H2","rows":[["=1/0"]]})j");
+        QVERIFY2(r.contains("1 of them show an error: H2 #DIV/0!"), qPrintable(r));
+        run("clear_cells", R"j({"range":"H1:L2"})j");
+        QCOMPARE(shown(0, 8), QString());
+        run("sort_range", R"j({"range":"A2:E9","column":"d","descending":true})j");
+        QCOMPARE(shown(1, 0), QString("Buy paint"));
+        run("sort_range", R"j({"range":"A2:E9","column":"H"})j");
+        QVERIFY(bad);
+        run("format_cells", R"j({"range":"A1:E1","bold":true,"fill_color":"yellow","align":"center","borders":"bottom"})j");
+        const Style s = w->workbook().styleAt(sheet(), 0, 2);
+        QVERIFY(!bad && s.bold && s.fill == 0xFFFF00 && s.align == 2 && s.borders.mask() == 4);
+        run("format_cells", R"j({"range":"D:D","number_format":"0.00"})j");
+        QCOMPARE(shown(1, 3), QString("10.00"));
+        run("format_cells", R"j({"range":"A1","text_color":"nope"})j");
+        QVERIFY(bad);
+        r = run("set_view", R"j({"match":"all","filters":[{"column":"B","test":"is","value":"Open"},{"column":"D","test":"greater","value":2}],"group_by":[{"column":"C"}]})j");
+        QCOMPARE(r, QString("3 of 8 rows show."));
+        QCOMPARE(lines().count('['), 2);
+        run("set_view", R"j({"filters":[],"group_by":[]})j");
+        QCOMPARE(lines(), QString("all"));
+        run("change_rows_or_columns", R"j({"action":"insert","kind":"rows","at":1,"count":2})j");
+        QCOMPARE(shown(2, 0), QString("Task"));
+        run("change_rows_or_columns", R"j({"action":"delete","kind":"columns","at":"A"})j");
+        QCOMPARE(shown(2, 0), QString("Status"));
+        run("set_column", R"j({"column":"A","title":"State","width":150})j");
+        QCOMPARE(w->workbook().sheet(sheet())->colTitle.at(0), std::string("State"));
+        r = run("set_column", R"j({"column":"A","type":"select","options":["Done","Open"]})j");
+        QVERIFY2(!bad && r.startsWith("Done. 2 cells don't fit"), qPrintable(r));
+        QVERIFY(run("describe_workbook", "{}").contains("A: State, type select with options Done / Open"));
+        run("set_column", R"j({"column":"A","type":"nope"})j");
+        QVERIFY(bad);
+        run("set_column", R"j({"column":"A","type":"any"})j");
+        const int home = sheet();
+        r = run("change_sheet", R"j({"action":"add","name":"My notes"})j");
+        QVERIFY2(!bad && r.contains("My notes"), qPrintable(r));
+        run("change_sheet", R"j({"action":"add","name":"my NOTES"})j");
+        QVERIFY(bad);
+        run("write_cells", R"j({"sheet":"My notes","start":"A1","rows":[[7]]})j");
+        run("write_cells", R"j({"start":"H9","rows":[["='My notes'!A1+1"]]})j");
+        QCOMPARE(sheet(), home);
+        QCOMPARE(shown(8, 7), QString("8"));
+        QVERIFY(run("read_cells", R"j({"range":"'My notes'!A1:C3"})j").endsWith("\n1\t7"));
+        run("change_sheet", R"j({"action":"rename","sheet":"My notes","name":"Plans"})j");
+        QVERIFY(run("read_cells", R"j({"range":"H9","formulas":true})j").contains("=Plans!A1+1"));
+        run("change_sheet", R"j({"action":"delete","sheet":"Plans"})j");
+        QVERIFY(!bad && w->workbook().order().size() == 1);
+        run("change_sheet", R"j({"action":"delete","sheet":"Sheet1"})j");
+        QVERIFY(bad);
+        for (auto x : {"fill_formula", "nonsense", "write_cells"}) { run(x, "{}"); QVERIFY(bad); }
+        run("fill_formula", R"j({"range":"J:J","formula":"=A1"})j");
+        QVERIFY(bad);
+        // A lot of rows stop where there is no more room
+        run("fill_formula", R"j({"range":"J1:J20000","formula":"=ROW()*1000"})j");
+        r = run("read_cells", R"j({"range":"J:J"})j");
+        QVERIFY(r.size() < 25000 && r.contains("The data goes on to row 20000"));
+        while (w->workbook().canUndo()) w->workbook().undo();
+        QCOMPARE(w->workbook().order().size(), size_t(1));
+        QCOMPARE(w->workbook().sheet(sheet())->used().r1, -1);
+    }
+    void assistantSettings() {
+        FakeAi ai;
+        w->showAssistant(true);
+        QTest::mouseClick(bit<QToolButton>("assistantSettings"), Qt::LeftButton);
+        auto* d = w->findChild<QDialog*>("assistantSetup");
+        QVERIFY(d);
+        auto at = [&](const char* n) { return d->findChild<QComboBox*>(n); };
+        auto* provider = at("aiProvider");
+        QTest::qWait(20);
+        if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) d->grab().save(s + "/assistant-settings.png");
+        provider->setCurrentIndex(provider->findData("other"));
+        QVERIFY(!d->findChild<QPushButton*>("aiSave")->isEnabled());
+        ai.answers << FakeAi::Answer{200, R"({"data":[{"id":"b-model"},{"id":"a-model"},{"id":"no","capabilities":{"function_calling":false}}]})"};
+        d->findChild<QLineEdit*>("aiAddress")->setText(ai.url().mid(7) + "/v1/");
+        auto* key = d->findChild<QLineEdit*>("aiKey");
+        QVERIFY(key->isVisible() && key->echoMode() == QLineEdit::Password);
+        QVERIFY(QTest::qWaitForWindowActive(d));
+        key->setFocus();
+        QTest::keyClicks(key, "k-123");
+        QTest::keyClick(key, Qt::Key_Tab);
+        QTRY_COMPARE(at("aiModel")->count(), 2);
+        QVERIFY(ai.heads[0].startsWith("GET /v1/models ") && ai.heads[0].toLower().contains("bearer k-123"));
+        QVERIFY(at("aiModel")->currentText().isEmpty());
+        at("aiModel")->setCurrentIndex(0);
+        QTest::mouseClick(d->findChild<QPushButton*>("aiSave"), Qt::LeftButton);
+        // With no password store the key isn't written anywhere, and the person is told
+        QTRY_VERIFY(d->findChild<QLabel*>("bad"));
+        QTest::mouseClick(d->findChild<QPushButton*>("aiSave"), Qt::LeftButton);
+        QTRY_VERIFY(bit<QToolButton>("assistantModel"));
+        QVERIFY(bit<QToolButton>("assistantModel")->text().contains("a-model"));
+        QSettings q;
+        q.sync();
+        QFile f(q.fileName());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray all = f.readAll();
+        QVERIFY(all.contains("a-model") && !all.contains("k-123"));
+        // The two panels take turns
+        w->showPanel(true);
+        QVERIFY(!w->assistant()->isVisible());
+        w->showAssistant(true);
+        QVERIFY(!w->functions()->isVisible());
+    }
+};
+
+int main(int argc, char** argv) {
+    QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir settings;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QApplication app(argc, argv);
+    std::setlocale(LC_NUMERIC, "C");
+    app.setOrganizationName("CellsTest");
+    app.setApplicationName("CellsTest");
+    app.setAttribute(Qt::AA_DontShowIconsInMenus);  // as the app does, or pictures show icons that nobody sees
+    AiKeys::memoryOnly = true;
+    Theme::apply(1);
+    // A message box nobody expects would wait forever: say what it was and close it
+    QTimer watch;
+    QObject::connect(&watch, &QTimer::timeout, [] {
+        if (auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) { qWarning() << "UNEXPECTED BOX:" << m->text(); m->reject(); }
+    });
+    watch.start(1500);
+    UiTests t;
+    return QTest::qExec(&t, argc, argv);
+}
+#include "ui_tests.moc"

@@ -1,0 +1,424 @@
+#include "columndialog.h"
+
+#include <QCheckBox>
+#include <QColorDialog>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QEvent>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSpinBox>
+#include <QTimer>
+#include <QToolButton>
+#include <QWidgetAction>
+#include <cmath>
+
+#include "arrange.h"
+#include "celleditors.h"
+#include "format.h"
+#include "theme.h"
+
+using namespace cells;
+
+static constexpr const char* kDates[] = {"m/d/yyyy", "d/m/yyyy", "yyyy-mm-dd", "mmm d, yyyy", "mmmm d, yyyy", "d mmm yyyy", "dddd, mmmm d, yyyy"};
+static QPixmap swatch(int color, qreal dpr, bool ticked = false) {
+    QPixmap px(QSize(20, 20) * dpr);
+    px.setDevicePixelRatio(dpr);
+    px.fill(Qt::transparent);
+    QPainter p(&px);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(QRgb(color)));
+    p.drawRoundedRect(QRectF(1, 1, 18, 18), 5, 5);
+    if (ticked) { p.setPen(QPen(Qt::white, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); p.setBrush(Qt::NoBrush); p.drawPolyline(QPolygonF({QPointF(6, 10.5), QPointF(9, 13.5), QPointF(14.5, 7)})); }
+    return px;
+}
+
+ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int col) : QDialog(parent), wb_(wb), sheet_(sheet), col_(col) {
+    setObjectName("columnDialog");
+    const Sheet* s = wb.sheet(sheet);
+    const auto now = s->colType.find(col);
+    if (now != s->colType.end()) had_ = now->second; else had_.header = guessHeader(wb, sheet);
+    setWindowTitle(tr("Column %1").arg(qs(colName(col))));
+    setMinimumWidth(430);
+    auto* v = new QVBoxLayout(this);
+    v->setContentsMargins(18, 16, 18, 14);
+    v->setSpacing(8);
+    auto label = [&](QLayout* to, const QString& t, QWidget* of) { auto* l = new QLabel(t); l->setObjectName("muted"); l->setBuddy(of); to->addWidget(l); };
+    const auto t = s->colTitle.find(col);
+    title_ = new QLineEdit(t == s->colTitle.end() ? QString() : qs(t->second));
+    title_->setObjectName("columnTitle");
+    title_->setMaxLength(200);
+    if (had_.header > 0) title_->setPlaceholderText(qs(wb.display(sheet, had_.header - 1, col)).simplified());
+    label(v, tr("&Title"), title_);
+    v->addWidget(title_);
+    kind_ = new QComboBox;
+    kind_->setObjectName("columnKind");
+    kind_->setMaxVisibleItems(kKindCount);
+    kind_->setIconSize({18, 18});
+    for (int i = 0; i < kKindCount; ++i) kind_->addItem(icon(kindIcon(Kind(i))), kindTitle(Kind(i)), i);
+    kind_->setCurrentIndex(int(had_.kind));
+    v->addSpacing(4);
+    label(v, tr("T&ype"), kind_);
+    v->addWidget(kind_);
+    about_ = new QLabel;
+    about_->setObjectName("muted");
+    about_->setWordWrap(true);
+    v->addWidget(about_);
+
+    // Options
+    optionPart_ = new QWidget;
+    auto* ov = new QVBoxLayout(optionPart_);
+    ov->setContentsMargins(0, 4, 0, 0);
+    ov->setSpacing(6);
+    scroll_ = new QScrollArea;
+    scroll_->setObjectName("optionRows");
+    scroll_->setFrameShape(QFrame::NoFrame);
+    scroll_->setWidgetResizable(true);
+    scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    ov->addWidget(scroll_, 1);
+    auto* add = new QPushButton(icon("plus"), tr("Add option"));
+    add->setObjectName("addOption");
+    add->setAutoDefault(false);
+    connect(add, &QPushButton::clicked, this, &ColumnDialog::addOption);
+    ov->addWidget(add, 0, Qt::AlignLeft);
+    v->addWidget(optionPart_, 1);
+
+    // Dates
+    datePart_ = new QWidget;
+    auto* dv = new QVBoxLayout(datePart_);
+    dv->setContentsMargins(0, 4, 0, 0);
+    date_ = new QComboBox;
+    date_->setObjectName("dateFormat");
+    const double today = std::floor(nowSerial());
+    for (auto* f : kDates) date_->addItem(qs(formatValue(Value::number(today), f)), QString(f));
+    time_ = new QCheckBox(tr("Include the &time"));
+    time_->setObjectName("includeTime");
+    label(dv, tr("&Format"), date_);
+    dv->addWidget(date_);
+    dv->addWidget(time_);
+    v->addWidget(datePart_);
+
+    // Phone numbers
+    phonePart_ = new QWidget;
+    auto* pv = new QVBoxLayout(phonePart_);
+    pv->setContentsMargins(0, 4, 0, 0);
+    phone_ = new QComboBox;
+    phone_->setObjectName("phoneFormat");
+    for (auto* f : kPhoneFormats) phone_->addItem(*f ? qs(tidyPhone("5551234567", f)) : tr("As typed"), QString(f));
+    label(pv, tr("&Format"), phone_);
+    pv->addWidget(phone_);
+    v->addWidget(phonePart_);
+
+    // Numbers
+    numberPart_ = new QWidget;
+    auto* nv = new QVBoxLayout(numberPart_);
+    nv->setContentsMargins(0, 4, 0, 0);
+    nv->setSpacing(8);
+    moneyPart_ = new QWidget;
+    auto* mv = new QVBoxLayout(moneyPart_);
+    mv->setContentsMargins(0, 0, 0, 0);
+    mv->setSpacing(8);
+    symbol_ = new QComboBox;
+    symbol_->setObjectName("currencySymbol");
+    symbol_->setEditable(true);
+    symbol_->setInsertPolicy(QComboBox::NoInsert);
+    symbol_->setMaxVisibleItems(12);
+    symbol_->lineEdit()->setMaxLength(8);
+    for (auto* s : {"$", "\u20AC", "\u00A3", "\u00A5", "\u20B9", "\u20A9", "\u20BA", "\u20AA", "\u20B1", "\u20AB", "\u20BF", "R$", "CA$", "A$", "CHF", "kr", "z\u0142"}) symbol_->addItem(QString::fromUtf8(s));
+    label(mv, tr("&Symbol (choose one or type your own)"), symbol_);
+    mv->addWidget(symbol_);
+    negative_ = new QComboBox;
+    negative_->setObjectName("negativeFormat");
+    label(mv, tr("&Negative amounts"), negative_);
+    for (int i = 0; i < 4; ++i) negative_->addItem({}, i);
+    mv->addWidget(negative_);
+    nv->addWidget(moneyPart_);
+    auto* dh = new QHBoxLayout;
+    decimals_ = new QSpinBox;
+    decimals_->setObjectName("decimals");
+    decimals_->setRange(0, 10);
+    decimals_->setFixedWidth(84);
+    label(dh, tr("&Decimal places"), decimals_);
+    dh->addWidget(decimals_);
+    nv->addLayout(dh);
+    commas_ = new QCheckBox(tr("Commas between t&housands"));
+    commas_->setObjectName("thousands");
+    nv->addWidget(commas_);
+    sample_ = new QLabel;
+    sample_->setObjectName("numberSample");
+    nv->addWidget(sample_);
+    v->addWidget(numberPart_);
+
+    // Links
+    linkPart_ = new QWidget;
+    auto* lv = new QVBoxLayout(linkPart_);
+    lv->setContentsMargins(0, 4, 0, 0);
+    lv->setSpacing(8);
+    target_ = new QComboBox;
+    target_->setObjectName("linkSheet");
+    for (int pass = 0; pass < 2; ++pass) for (int id : wb.order()) if ((id == sheet) == bool(pass)) target_->addItem(pass ? tr("%1 (this sheet)").arg(qs(wb.sheetName(id))) : qs(wb.sheetName(id)), id);
+    if (had_.kind == Kind::Link && !wb.sheet(had_.target)) target_->insertItem(0, tr("(a sheet that is gone)"), had_.target);
+    label(lv, tr("&Sheet"), target_);
+    lv->addWidget(target_);
+    names_ = new QLabel;
+    names_->setObjectName("linkNames");
+    names_->setWordWrap(true);
+    lv->addWidget(names_);
+    many_ = new QCheckBox(tr("Allow &several links in one cell"));
+    many_->setObjectName("severalLinks");
+    lv->addWidget(many_);
+    v->addWidget(linkPart_);
+
+    rowsPart_ = new QWidget;
+    auto* rh = new QHBoxLayout(rowsPart_);
+    rh->setContentsMargins(0, 6, 0, 0);
+    header_ = new QComboBox;
+    header_->setObjectName("typeHeader");
+    for (int i = 0; i <= std::max(10, had_.header); ++i) header_->addItem(QString::number(i), i);
+    header_->setCurrentIndex(had_.header);
+    header_->setFixedWidth(64);
+    auto* hl = new QLabel(tr("&Rows at the top that hold names, not data"));
+    hl->setObjectName("muted");
+    hl->setBuddy(header_);
+    rh->addWidget(hl, 1);
+    rh->addWidget(header_);
+    v->addWidget(rowsPart_);
+    primary_ = new QCheckBox(tr("&Primary column: it names each row when another sheet links here"));
+    primary_->setObjectName("primaryColumn");
+    primary_->setChecked(s->primary == col);
+    primary_->setEnabled(s->primary != col);
+    if (s->primary == col) primary_->setToolTip(tr("To change it, make another column the primary one"));
+    v->addWidget(primary_);
+    note_ = new QLabel;
+    note_->setObjectName("columnNote");
+    note_->setWordWrap(true);
+    v->addWidget(note_);
+    v->addStretch();
+    auto* box = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    save_ = box->addButton(tr("Save"), QDialogButtonBox::AcceptRole);
+    save_->setObjectName("columnSave");
+    save_->setProperty("primary", true);
+    save_->setDefault(true);
+    v->addWidget(box);
+    connect(box, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+    for (auto& o : had_.options) rows_.push_back({o.name, o.name, o.color});
+    auto start = [&](Kind k) { return had_.kind == k ? had_.format : wb_.suggestType(sheet_, col_, k, had_.header).format; };
+    std::string f = start(Kind::Date);
+    if (const size_t at = f.find(" h"); at != f.npos) { time_->setChecked(true); f.erase(at); }
+    if (date_->findData(qs(f)) < 0) date_->addItem(qs(formatValue(Value::number(today), f)), qs(f));
+    date_->setCurrentIndex(date_->findData(qs(f)));
+    phone_->setCurrentIndex(std::max(0, phone_->findData(qs(start(Kind::Phone)))));
+    connect(kind_, &QComboBox::currentIndexChanged, this, &ColumnDialog::changed);
+    connect(header_, &QComboBox::activated, this, [this] {
+        if (had_.picks()) { check(); return; }
+        if (type().picks()) rows_.clear();  // the names on top were read as options, or the other way round
+        changed();
+    });
+    if (had_.numeric()) showLook(had_.look());
+    if (had_.kind == Kind::Link) { target_->setCurrentIndex(std::max(0, target_->findData(had_.target))); many_->setChecked(had_.many); }
+    else target_->setCurrentIndex(std::max(0, target_->findData(wb_.suggestType(sheet_, col_, Kind::Link, had_.header).target)));
+    connect(kind_, &QComboBox::currentIndexChanged, this, [this] {
+        ColumnType t = had_;
+        t.kind = Kind(kind_->currentData().toInt());
+        if (t.numeric()) showLook(t.kind == had_.kind ? had_.look() : wb_.suggestType(sheet_, col_, t.kind, header_->currentData().toInt()).look());
+    });
+    connect(symbol_, &QComboBox::editTextChanged, this, &ColumnDialog::check);
+    connect(negative_, &QComboBox::currentIndexChanged, this, &ColumnDialog::check);
+    connect(decimals_, &QSpinBox::valueChanged, this, &ColumnDialog::check);
+    connect(commas_, &QCheckBox::toggled, this, &ColumnDialog::check);
+    connect(target_, &QComboBox::currentIndexChanged, this, &ColumnDialog::check);
+    connect(many_, &QCheckBox::toggled, this, &ColumnDialog::check);
+    for (auto* b : {date_, phone_}) connect(b, &QComboBox::activated, this, &ColumnDialog::check);
+    connect(time_, &QCheckBox::toggled, this, &ColumnDialog::check);
+    changed();
+    kind_->setFocus();
+}
+bool ColumnDialog::primary() const { return primary_->isChecked(); }
+void ColumnDialog::showLook(const NumberLook& l) {
+    symbol_->setEditText(qs(l.symbol));
+    decimals_->setValue(l.decimals);
+    negative_->setCurrentIndex(int(l.negative));
+    commas_->setChecked(l.commas);
+}
+void ColumnDialog::setKind(Kind k) { kind_->setCurrentIndex(int(k)); }
+QString ColumnDialog::title() const { return title_->text(); }
+ColumnType ColumnDialog::type() const {
+    ColumnType t;
+    t.kind = Kind(kind_->currentData().toInt());
+    t.header = header_->currentData().toInt();
+    if (t.kind == Kind::Date) t.format = ss(date_->currentData().toString()) + (time_->isChecked() ? " h:mm AM/PM" : "");
+    if (t.kind == Kind::Phone) t.format = ss(phone_->currentData().toString());
+    if (t.numeric()) t.setLook({ss(symbol_->currentText()), decimals_->value(), Negative(std::max(0, negative_->currentIndex())), commas_->isChecked()});
+    if (t.kind == Kind::Link) { t.target = target_->currentData().toInt(); t.many = many_->isChecked(); }
+    if (t.picks()) for (auto& r : rows_) t.options.push_back({r.name, r.color});
+    t.tidy();
+    return t;
+}
+std::map<std::string, std::string> ColumnDialog::renamed() const {
+    std::map<std::string, std::string> m;
+    if (type().picks()) for (auto& r : rows_) if (!r.was.empty() && !trim(r.name).empty() && r.was != trim(r.name)) m[r.was] = trim(r.name);
+    return m;
+}
+void ColumnDialog::fit(bool shrink) {
+    if (!layout()) return;
+    layout()->activate();
+    if (const int w = std::max(430, layout()->totalMinimumSize().width()); w != minimumWidth()) setMinimumWidth(w);
+    const int h = layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(width()) : layout()->totalMinimumSize().height();
+    if (h != minimumHeight()) setMinimumHeight(h);
+    if (shrink || height() < h) resize(width(), h);
+}
+bool ColumnDialog::event(QEvent* e) {
+    const bool done = QDialog::event(e);
+    if (e->type() == QEvent::LayoutRequest || e->type() == QEvent::Resize || e->type() == QEvent::Show || e->type() == QEvent::FontChange) fit(false);
+    return done;
+}
+void ColumnDialog::changed() {
+    const Kind k = Kind(kind_->currentData().toInt());
+    const ColumnType t = type();
+    static const char* const about[kKindCount] = {QT_TR_NOOP("Numbers, text, dates or formulas, as in any spreadsheet."), QT_TR_NOOP("One option from a list, shown as a colored tag."), QT_TR_NOOP("Any number of options from a list, shown as colored tags."),
+        QT_TR_NOOP("Notes with bold text, headings, lists and links, in an editor that opens on the cell."), QT_TR_NOOP("Dates, with a calendar to choose from."), QT_TR_NOOP("A box to check. In formulas it is TRUE or FALSE."),
+        QT_TR_NOOP("Phone numbers, all written the same way."), QT_TR_NOOP("Email addresses that open a new message."), QT_TR_NOOP("Web addresses that open in your browser."),
+        QT_TR_NOOP("Amounts of money."), QT_TR_NOOP("Percentages. Typing 45 gives 45%."), QT_TR_NOOP("Numbers without decimals."), QT_TR_NOOP("Numbers with a fixed number of decimals."),
+        QT_TR_NOOP("Rows of another sheet, shown by the name in its primary column.")};
+    about_->setText(tr(about[int(k)]));
+    optionPart_->setVisible(t.picks());
+    datePart_->setVisible(k == Kind::Date);
+    phonePart_->setVisible(k == Kind::Phone);
+    numberPart_->setVisible(t.numeric());
+    moneyPart_->setVisible(k == Kind::Currency);
+    for (auto* w : numberPart_->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) if (auto* l = qobject_cast<QLabel*>(w); w == decimals_ || (l && l->buddy() == decimals_)) w->setVisible(k != Kind::Whole);
+    linkPart_->setVisible(k == Kind::Link);
+    rowsPart_->setVisible(k != Kind::Any);
+    if (t.picks() && rows_.empty()) {
+        for (auto& o : wb_.suggestType(sheet_, col_, k, t.header).options) rows_.push_back({o.name, o.name, o.color});
+        if (rows_.empty()) rows_.push_back({{}, {}, kGroupColors[0]});
+    }
+    rebuild();
+    check();
+    fit(true);
+}
+void ColumnDialog::rebuild() {
+    const int at = scroll_->verticalScrollBar()->value();
+    auto* body = new QWidget;
+    body->setObjectName("viewBody");
+    auto* v = new QVBoxLayout(body);
+    v->setContentsMargins(0, 0, 4, 0);
+    v->setSpacing(4);
+    for (int i = 0; i < int(rows_.size()); ++i) {
+        auto* h = new QHBoxLayout;
+        h->setSpacing(2);
+        auto* color = new QToolButton;
+        color->setObjectName(QString("optionColor%1").arg(i));
+        color->setIconSize({20, 20});
+        color->setIcon(swatch(rows_[i].color, devicePixelRatioF()));
+        color->setToolTip(tr("Color"));
+        color->setAccessibleName(tr("Color of option %1").arg(i + 1));
+        color->setPopupMode(QToolButton::InstantPopup);
+        auto* m = new QMenu(color);
+        auto* box = new QWidget;
+        auto* g = new QGridLayout(box);
+        g->setContentsMargins(6, 4, 6, 4);
+        g->setSpacing(2);
+        auto set = [this, i, color](int c) { rows_[i].color = c; color->setIcon(swatch(c, devicePixelRatioF())); };
+        for (int k = 0; k < int(std::size(kGroupColors)); ++k) {
+            const int c = kGroupColors[k];
+            auto* b = new QToolButton;
+            b->setObjectName(QString("swatch%1").arg(k));
+            b->setIconSize({20, 20});
+            b->setIcon(swatch(c, devicePixelRatioF(), c == rows_[i].color));
+            b->setAccessibleName(QColor(QRgb(c)).name());
+            b->setStyleSheet("padding: 3px;");
+            connect(b, &QToolButton::clicked, m, [m, set, c] { m->close(); set(c); });
+            g->addWidget(b, k / 6, k % 6);
+        }
+        auto* wa = new QWidgetAction(m);
+        wa->setDefaultWidget(box);
+        m->addAction(wa);
+        m->addAction(tr("More colors..."), this, [this, i, set] { const QColor c = QColorDialog::getColor(QColor(QRgb(rows_[i].color)), this, tr("Option color")); if (c.isValid()) set(int(c.rgb() & 0xFFFFFF)); });
+        color->setMenu(m);
+        h->addWidget(color);
+        auto* name = new QLineEdit(qs(rows_[i].name));
+        name->setObjectName(QString("option%1").arg(i));
+        name->setPlaceholderText(tr("Option"));
+        name->setAccessibleName(tr("Name of option %1").arg(i + 1));
+        name->setMaxLength(200);
+        connect(name, &QLineEdit::textEdited, this, [this, i](const QString& t) { rows_[i].name = ss(t); check(); });
+        h->addWidget(name, 1);
+        auto small = [&](const char* ic, const QString& tip, const QString& id, bool on, std::function<void()> fn) {
+            auto* b = new QToolButton;
+            b->setIcon(icon(ic));
+            b->setIconSize({16, 16});
+            b->setObjectName(id + QString::number(i));
+            b->setToolTip(tip);
+            b->setAccessibleName(tip);
+            b->setEnabled(on);
+            connect(b, &QToolButton::clicked, this, [this, fn] { fn(); QTimer::singleShot(0, this, [this] { rebuild(); check(); }); });
+            h->addWidget(b);
+        };
+        small("up", tr("Move up"), "optionUp", i > 0, [this, i] { std::swap(rows_[i], rows_[i - 1]); });
+        small("down", tr("Move down"), "optionDown", i + 1 < int(rows_.size()), [this, i] { std::swap(rows_[i], rows_[i + 1]); });
+        small("bin", tr("Delete this option"), "optionRemove", true, [this, i] { rows_.erase(rows_.begin() + i); });
+        v->addLayout(h);
+    }
+    v->addStretch();
+    scroll_->setWidget(body);
+    scroll_->setMinimumHeight(std::clamp(int(rows_.size()), 2, 7) * 37);
+    scroll_->verticalScrollBar()->setValue(at);
+    fit(true);
+}
+void ColumnDialog::addOption() {
+    ColumnType t;
+    for (auto& r : rows_) t.options.push_back({r.name, r.color});
+    rows_.push_back({{}, {}, t.nextColor()});
+    rebuild();
+    if (auto* e = findChild<QLineEdit*>(QString("option%1").arg(rows_.size() - 1))) { e->setFocus(); QTimer::singleShot(0, e, [this, e] { scroll_->ensureWidgetVisible(e); }); }
+}
+void ColumnDialog::check() {
+    const ColumnType t = type();
+    std::vector<std::string> names;
+    QString bad;
+    if (t.picks()) for (auto& r : rows_) if (const std::string n = cells::lower(trim(r.name)); !n.empty()) { if (std::find(names.begin(), names.end(), n) != names.end()) bad = tr("Two options are called %1. Give one of them another name.").arg(qs(trim(r.name))); names.push_back(n); }
+    save_->setEnabled(bad.isEmpty());
+    if (t.numeric()) {
+        for (int i = 0; i < 4; ++i) {
+            ColumnType q = t;
+            NumberLook l = q.look();
+            l.negative = Negative(i);
+            q.setLook(l);
+            const QString s = qs(formatValue(Value::number(-1234.5), q.format));
+            negative_->setItemText(i, i >= 2 ? tr("%1 in red").arg(s) : s);
+        }
+        auto show = [&](double n) {
+            bool red = false;
+            const QString s = qs(formatValue(Value::number(n), t.format, &red)).toHtmlEscaped();
+            return red ? QString("<span style='color:%1'>%2</span>").arg(Theme::current().neg.name(), s) : s;
+        };
+        const double n = t.kind == Kind::Percent ? 0.12345 : t.kind == Kind::Whole ? 1234 : 1234.5;
+        sample_->setText(tr("Looks like: %1 and %2").arg("<b>" + show(n) + "</b>", "<b>" + show(-n) + "</b>"));
+    }
+    if (t.kind == Kind::Link) {
+        const Sheet* s = wb_.sheet(t.target);
+        const auto rows = s ? wb_.names(t.target)->list.size() : 0;
+        const std::string title = s ? columnTitle(wb_, t.target, s->primary, guessHeader(wb_, t.target)) : std::string();
+        const QString col = !s ? QString() : title.empty() ? tr("column %1").arg(qs(colName(s->primary))) : tr("column %1, %2").arg(qs(colName(s->primary)), qs(title));
+        names_->setText(!s ? tr("Choose a sheet to link to.") : tr("Its primary column is %1, with %2 names. To use another one, right-click that column in %3.").arg(col).arg(rows).arg(qs(wb_.sheetName(t.target))));
+    }
+    int left = 0;
+    if (bad.isEmpty() && t.kind != Kind::Any) {
+        ColumnType q = t;  // cells follow an option to its new name
+        for (auto& [was, name] : renamed()) if (q.option(was) < 0) q.options.push_back({was, 0});
+        left = wb_.misfits(sheet_, col_, q);
+    }
+    note_->setText(!bad.isEmpty() ? bad : !left ? QString() : t.kind == Kind::Link ? (left == 1 ? tr("1 cell has a name that isn't in that sheet. It keeps its text, in gray.") : tr("%1 cells have a name that isn't in that sheet. They keep their text, in gray.").arg(left)) : t.picks() ? (left == 1 ? tr("1 cell holds something that isn't an option. It keeps its text, in gray.") : tr("%1 cells hold something that isn't an option. They keep their text, in gray.").arg(left))
+                                                             : left == 1 ? tr("1 cell doesn't fit this type. It stays as it is, with a red corner.") : tr("%1 cells don't fit this type. They stay as they are, with a red corner.").arg(left));
+    note_->setVisible(!note_->text().isEmpty());
+    fit(false);
+}

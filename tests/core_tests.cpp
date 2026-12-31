@@ -1,0 +1,663 @@
+#include <sqlite3.h>
+
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <iostream>
+
+#include "arrange.h"
+#include "eval.h"
+#include "format.h"
+#include "workbook.h"
+#include "xlsx.h"
+
+using namespace cells;
+static int failed = 0, passed = 0;
+static void check(const std::string& got, const std::string& want, const std::string& what, int line) {
+    if (got == want) { ++passed; return; }
+    ++failed;
+    std::cout << "line " << line << ": " << what << "\n  got  [" << got << "]\n  want [" << want << "]\n";
+}
+#define EQ(got, want) check(got, want, #got, __LINE__)
+#define OK(x) check((x) ? "true" : "false", "true", #x, __LINE__)
+
+struct T {
+    Workbook wb;
+    int a, b;
+    T() { a = wb.addSheet("Budget"); b = wb.addSheet("Q1 Sales"); }
+    void set(const char* cell, const std::string& t, int s = 0) {
+        const auto r = findRefs(cell)[0].range;
+        if (auto e = wb.setInput(s ? s : a, r.r0, r.c0, t)) { ++failed; std::cout << "couldn't set " << cell << " to " << t << ": " << *e << "\n"; }
+    }
+    std::string get(const char* cell, int s = 0) { const auto r = findRefs(cell)[0].range; return wb.display(s ? s : a, r.r0, r.c0); }
+    std::string raw(const char* cell, int s = 0) { const auto r = findRefs(cell)[0].range; return valueToText(wb.valueAt(s ? s : a, r.r0, r.c0)); }
+    std::string in(const char* cell, int s = 0) { const auto r = findRefs(cell)[0].range; return wb.inputText(s ? s : a, r.r0, r.c0); }
+    std::string f(const std::string& formula) { set("Z100", formula); return raw("Z100"); }
+    std::string bad(const std::string& formula) { auto e = wb.setInput(a, 200, 0, formula); return e ? *e : "(accepted)"; }
+};
+
+static void operators() {
+    T t;
+#define F(x, y) check(t.f(x), y, x, __LINE__)
+    F("=1+2*3", "7"); F("=(1+2)*3", "9"); F("=-2^2", "4"); F("=2^3^2", "64"); F("=2^-1", "0.5"); F("=50%", "0.5"); F("=10-5-2", "3");
+    F("=\"5\"+3", "8"); F("=\"a\"&1&TRUE", "a1TRUE"); F("=\"a\"+1", "#VALUE!"); F("=1/0", "#DIV/0!"); F("=0.1+0.2=0.3", "TRUE"); F("=0.1+0.2", "0.3");
+    F("=\"ABC\"=\"abc\"", "TRUE"); F("=\"a\">1", "TRUE"); F("=TRUE>\"z\"", "TRUE"); F("=1<>2", "TRUE"); F("=2>=2", "TRUE"); F("=TRUE+1", "2");
+    F("=\"say \"\"hi\"\"\"", "say \"hi\""); F("=1e3", "1000"); F("=10^400", "#NUM!"); F("=0^0", "#NUM!"); F("=NOPE(1)", "#NAME?"); F("=\"$1,200.50\"+0", "1200.5");
+    F("=\"12%\"*100", "12"); F("=\"2027-01-14\"+0", "46401"); F("=--\"3\"", "3"); F("=#N/A", "#N/A"); F("=1&\"\"", "1"); F("=1/3", "0.333333333333333");
+    EQ(t.bad("=SUM(B6:D6"), "Missing a closing bracket"); EQ(t.bad("=1+"), "The formula ends too soon"); EQ(t.bad("=Nope!A1"), "There's no sheet called Nope");
+    EQ(t.bad("=1)"), "There's an extra closing bracket"); EQ(t.bad("=\"abc"), "Missing a closing quotation mark"); EQ(t.bad("=foo"), "Cells doesn't recognize \"foo\"");
+    EQ(t.bad("=" + std::string(5000, '(') + "1"), "This formula has too many levels of brackets"); EQ(t.bad("=" + std::string(5000, '-') + "1"), "This formula is too long");
+    // Thousands of operators in a row stay shallow enough to run, or give an error, but never crash.
+    std::string longSum = "=1"; for (int i = 0; i < 1400; ++i) longSum += "+1";
+    F(longSum, "1401");
+    longSum = "=1"; for (int i = 0; i < 16000; ++i) longSum += "+1";
+    F(longSum, "#NUM!");
+}
+
+static void functions() {
+    T t;
+    const char* names[] = {"north", "south", "North", "east", ""};
+    for (int i = 0; i < 4; ++i) { t.set(("A" + std::to_string(i + 1)).c_str(), names[i]); t.set(("B" + std::to_string(i + 1)).c_str(), std::to_string((i + 1) * 10)); }
+    t.set("B5", "text"); t.set("C1", "TRUE"); t.set("D1", "1"); t.set("D2", "3"); t.set("D3", "5"); t.set("D4", "7");
+    F("=SUM(B1:B5)", "100"); F("=SUM(B:B)", "100"); F("=SUM(1,\"2\",TRUE)", "4"); F("=SUM(C1)", "0"); F("=SUM(\"x\")", "#VALUE!"); F("=AVERAGE(B1:B5)", "25"); F("=AVERAGE(A1:A3)", "#DIV/0!");
+    F("=MIN(B1:B4,5)", "5"); F("=MAX(B1:B4)", "40"); F("=MAX(A1:A2)", "0"); F("=COUNT(B1:B5)", "4"); F("=COUNTA(B1:B6)", "5"); F("=COUNTBLANK(B1:B10)", "5");
+    F("=ROUND(2.675,2)", "2.68"); F("=ROUND(-2.5,0)", "-3"); F("=ROUND(1234,-2)", "1200"); F("=ROUNDUP(2.01,0)", "3"); F("=ROUNDDOWN(-2.9,0)", "-2"); F("=INT(-1.5)", "-2"); F("=ABS(-3)", "3");
+    F("=MOD(-3,2)", "1"); F("=MOD(3,-2)", "-1"); F("=MOD(3,0)", "#DIV/0!"); F("=POWER(2,10)", "1024"); F("=SQRT(16)", "4"); F("=SQRT(-1)", "#NUM!"); F("=PRODUCT(2,3,4)", "24");
+    F("=SUMPRODUCT(B1:B4,D1:D4)", "500"); F("=SUMPRODUCT((A1:A4=\"north\")*B1:B4)", "40"); F("=MEDIAN(1,3,2,4)", "2.5"); F("=LARGE(B1:B4,2)", "30"); F("=SMALL(B1:B4,1)", "10"); F("=LARGE(B1:B4,9)", "#NUM!");
+    F("=SUMIF(A1:A4,\"north\",B1:B4)", "40"); F("=SUMIF(B1:B4,\">15\")", "90"); F("=SUMIFS(B1:B4,A1:A4,\"*th\",B1:B4,\">10\")", "50"); F("=COUNTIF(A1:A4,\"?orth\")", "2"); F("=COUNTIF(A1:A10,\"\")", "6");
+    F("=COUNTIF(A1:A10,\"<>north\")", "8"); F("=COUNTIFS(A1:A4,\"north\",B1:B4,\"<=10\")", "1"); F("=AVERAGEIF(A1:A4,\"north\",B1:B4)", "20"); F("=AVERAGEIFS(B1:B4,A1:A4,\"zz\")", "#DIV/0!"); F("=COUNTIF(B1:B4,20)", "1");
+    F("=IF(1>2,\"y\",\"n\")", "n"); F("=IF(FALSE,1)", "FALSE"); F("=IF(TRUE,1,1/0)", "1"); F("=IFS(FALSE,1,TRUE,2)", "2"); F("=IFS(FALSE,1)", "#N/A"); F("=AND(TRUE,1)", "TRUE"); F("=OR(FALSE,0)", "FALSE"); F("=NOT(0)", "TRUE");
+    F("=IFERROR(1/0,\"oops\")", "oops"); F("=IFERROR(5,0)", "5"); F("=IFNA(MATCH(\"q\",A1:A4,0),\"none\")", "none"); F("=IFNA(1/0,2)", "#DIV/0!"); F("=SWITCH(2,1,\"a\",2,\"b\",\"c\")", "b"); F("=SWITCH(9,1,\"a\",\"c\")", "c");
+    F("=VLOOKUP(\"south\",A1:B4,2,FALSE)", "20"); F("=VLOOKUP(6,D1:D4,1)", "5"); F("=VLOOKUP(\"zz\",A1:B4,2,FALSE)", "#N/A"); F("=VLOOKUP(\"south\",A1:B4,3,FALSE)", "#REF!"); F("=HLOOKUP(\"north\",A1:B2,2,FALSE)", "south");
+    F("=XLOOKUP(\"east\",A1:A4,B1:B4)", "40"); F("=XLOOKUP(\"zz\",A1:A4,B1:B4,\"none\")", "none"); F("=XLOOKUP(6,D1:D4,B1:B4,,-1)", "30"); F("=XLOOKUP(6,D1:D4,B1:B4,,1)", "40"); F("=XLOOKUP(\"north\",A1:A4,B1:B4,,0,-1)", "30");
+    F("=INDEX(A1:B4,2,2)", "20"); F("=INDEX(B1:B4,3)", "30"); F("=SUM(INDEX(A1:B4,0,2))", "100"); F("=INDEX(A1:B4,9,1)", "#REF!"); F("=MATCH(5,D1:D4,0)", "3"); F("=MATCH(6,D1:D4)", "3"); F("=CHOOSE(2,\"a\",\"b\")", "b");
+    F("=LEFT(\"héllo\",2)", "hé"); F("=RIGHT(\"hello\",3)", "llo"); F("=MID(\"hello\",2,3)", "ell"); F("=LEN(\"héllo\")", "5"); F("=TRIM(\"  a   b \")", "a b"); F("=UPPER(\"é a\")", "É A"); F("=LOWER(\"ABC\")", "abc");
+    F("=CONCAT(A1:A2,\"!\")", "northsouth!"); F("=TEXTJOIN(\", \",TRUE,A1:A6)", "north, south, North, east"); F("=SUBSTITUTE(\"a-b-c\",\"-\",\"+\",2)", "a-b+c"); F("=FIND(\"l\",\"hello\")", "3"); F("=FIND(\"L\",\"hello\")", "#VALUE!"); F("=SEARCH(\"L?o\",\"hello\")", "3");
+    F("=TEXT(1234.5,\"$#,##0.00\")", "$1,234.50"); F("=TEXT(0.1235,\"0.0%\")", "12.4%"); F("=TEXT(46401,\"dddd, mmm d, yyyy\")", "Thursday, Jan 14, 2027"); F("=VALUE(\"1,000\")", "1000");
+    F("=DATE(2027,1,14)", "46401"); F("=DATE(2027,14,1)", "46784"); F("=DATE(1900,1,1)", "1"); F("=DATE(1900,3,1)", "61"); F("=DATE(1970,1,1)", "25569"); F("=YEAR(46401)", "2027"); F("=MONTH(46401)", "1"); F("=DAY(46401)", "14"); F("=DAY(60)", "29");
+    F("=WEEKDAY(46401)", "5"); F("=WEEKDAY(46401,2)", "4"); F("=WEEKDAY(46401,3)", "3"); F("=EDATE(DATE(2027,1,31),1)=DATE(2027,2,28)", "TRUE"); F("=EOMONTH(DATE(2028,2,3),0)=DATE(2028,2,29)", "TRUE");
+    F("=DATEDIF(DATE(2020,1,15),DATE(2027,1,14),\"Y\")", "6"); F("=DATEDIF(DATE(2020,1,15),DATE(2027,1,14),\"YM\")", "11"); F("=DATEDIF(DATE(2027,1,31),DATE(2027,3,1),\"MD\")", "1"); F("=TODAY()=INT(NOW())", "TRUE");
+    F("=ISBLANK(Q1)", "TRUE"); F("=ISNUMBER(B1)", "TRUE"); F("=ISNUMBER(\"1\")", "FALSE"); F("=ISERROR(1/0)", "TRUE"); F("=Q1", "0");
+    OK(builtinFunctions().size() > 400);
+    { std::string last; for (auto& f : builtinFunctions()) { OK(!f.name[0] || std::string(f.help).size() > 3); if (!findBuiltin(f.name) || findBuiltin(f.name)->help != f.help) { OK(!"listed twice"); std::cout << f.name << "\n"; } } }
+}
+
+static void formats() {
+    auto fm = [](double v, const char* f) { return formatValue(Value::number(v), f); };
+    EQ(fm(1234.5, "#,##0.00"), "1,234.50"); EQ(fm(-1234.5, "$#,##0.00"), "-$1,234.50"); EQ(fm(0.5, "0%"), "50%"); EQ(fm(-5, "0;(0)"), "(5)"); EQ(fm(0, "0;-0;\"zero\""), "zero"); EQ(fm(1234567, "0.0,,\"M\""), "1.2M");
+    EQ(fm(0.05, ".00"), ".05"); EQ(fm(5, "000"), "005"); EQ(fm(12345, "0.00E+00"), "1.23E+04"); EQ(fm(1.005, "0.00"), "1.01"); EQ(fm(-0.001, "0.00"), "0.00"); EQ(fm(1e15, "#,##0"), "1,000,000,000,000,000");
+    EQ(fm(46401.604166666664, "m/d/yyyy h:mm AM/PM"), "1/14/2027 2:30 PM"); EQ(fm(1.5, "[h]:mm"), "36:00"); EQ(fm(0.999999999, "h:mm:ss"), "0:00:00"); EQ(fm(46401, "yy-mm-dd ddd"), "27-01-14 Thu");
+    EQ(fm(123456789012.0, ""), "1.23457E+11"); EQ(fm(0.1 + 0.2, ""), "0.3"); EQ(fm(1.0 / 3, ""), "0.333333333"); EQ(fm(1e-10, ""), "1E-10"); EQ(fm(-1.0 / 3, ""), "-0.333333333"); EQ(fm(100000, ""), "100000");
+    EQ(changeDecimals("$#,##0", 1), "$#,##0.0"); EQ(changeDecimals("0.0%", -1), "0%"); EQ(changeDecimals("", 1), "0.0");
+    // Formats that Excel workbooks use
+    EQ(fm(123456789, "000-00-0000"), "123-45-6789"); EQ(fm(1234, "000-00-0000"), "000-00-1234"); EQ(fm(5551234567, "[<=9999999]###-####;(###) ###-####"), "(555) 123-4567"); EQ(fm(5551234, "[<=9999999]###-####;(###) ###-####"), "555-1234");
+    EQ(fm(-7, "[<0]\"low \"0;[>10]\"high \"0;0"), "low 7"); EQ(fm(20, "[<0]\"low \"0;[>10]\"high \"0;0"), "high 20"); EQ(fm(5, "[<0]\"low \"0;[>10]\"high \"0;0"), "5");
+    EQ(fm(2.75, "# ?/?"), "2 3/4"); EQ(fm(-0.5, "# ?/?"), "-1/2"); EQ(fm(3, "# ?/?"), "3"); EQ(fm(0.99, "# ?/?"), "1"); EQ(fm(0.36, "# ?\?/?\?"), "9/25"); EQ(fm(1.3, "# ?/8"), "1 2/8"); EQ(fm(1.5, "?/?"), "3/2");
+    EQ(fm(0, "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"?\?_);_(@_)"), " $-   "); EQ(fm(-1234.5, "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"?\?_);_(@_)"), " $(1,234.50)"); EQ(fm(1234.5, "#,##0.00 [$€-407]"), "1,234.50 €"); EQ(fm(5, "0_€"), "5 ");
+    EQ(fm(1.5, "0.0?"), "1.5 ");
+    auto in = [](const char* s) { const Input i = parseInput(s); return valueToText(i.value) + "|" + i.format; };
+    EQ(in("$1,234.50"), "1234.5|$#,##0.00"); EQ(in("12%"), "0.12|0%"); EQ(in("1/14/2027"), "46401|m/d/yyyy"); EQ(in("Jan 14, 2027"), "46401|mmm d, yyyy"); EQ(in("2:30 PM").substr(0, 9), "0.6041666"); EQ(in("'007"), "007|"); EQ(in("007"), "7|");
+    EQ(in("1,23"), "1,23|"); EQ(in("2/30/2027"), "2/30/2027|"); EQ(in("(50)"), "-50|"); EQ(in("1-2"), "1-2|"); EQ(in("-"), "-|"); EQ(in("e5"), "e5|"); EQ(in("nan"), "nan|"); EQ(in("0x10"), "0x10|");
+    EQ(editText(Value::text("123"), ""), "'123"); EQ(editText(Value::number(0.12), "0%"), "12%");
+    EQ(styleToJson(styleFromJson("{\"bold\":true,\"format\":\"\\\"a\\\" 0\",\"color\":255}")), "{\"bold\":true,\"color\":255,\"format\":\"\\\"a\\\" 0\"}");
+}
+
+// Values fill the cells beside and below a formula.
+static void blocks() {
+    T t;
+    const char* rows[][3] = {{"Bob", "3", "10"}, {"ann", "1", "20"}, {"Cy", "2", "30"}, {"Ann", "5", "40"}};
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 3; ++j) t.set((std::string(1, char('A' + j)) + std::to_string(i + 1)).c_str(), rows[i][j]);
+    auto all = [&](const std::string& f) { t.set("Z100", "=ARRAYTOTEXT(" + f + ",1)"); return t.raw("Z100"); };
+#define A(x, y) check(all(x), y, x, __LINE__)
+    A("SORT(A1:B4,2)", "{\"ann\",1;\"Cy\",2;\"Bob\",3;\"Ann\",5}"); A("SORT(A1:A4,1,-1)", "{\"Cy\";\"Bob\";\"ann\";\"Ann\"}"); A("SORT(A1:C4,{1,2},{1,-1})", "{\"Ann\",5,40;\"ann\",1,20;\"Bob\",3,10;\"Cy\",2,30}"); A("SORT({3,1,2},1,1,TRUE)", "{1,2,3}");
+    A("SORTBY(A1:A4,C1:C4,-1)", "{\"Ann\";\"Cy\";\"ann\";\"Bob\"}"); A("SORT(B1:B6)", "{1;2;3;5;;}"); F("=SORT(A1:A4,3)", "#VALUE!");
+    A("FILTER(A1:B4,C1:C4>15)", "{\"ann\",1;\"Cy\",2;\"Ann\",5}"); A("FILTER(A1:A4,C1:C4>99,\"none\")", "{\"none\"}"); F("=FILTER(A1:A4,C1:C4>99)", "#CALC!"); F("=FILTER(A1:A4,C1:C3>1)", "#VALUE!"); A("FILTER(A1:C2,{1,0,1})", "{\"Bob\",10;\"ann\",20}"); A("FILTER(B:B,(B:B>1)*(B:B<5))", "{3;2}"); A("FILTER(A1:A4,(B1:B4>1)*(C1:C4>10))", "{\"Cy\";\"Ann\"}");
+    A("UNIQUE(A1:A4)", "{\"Bob\";\"ann\";\"Cy\"}"); A("UNIQUE(A1:A4,FALSE,TRUE)", "{\"Bob\";\"Cy\"}"); A("UNIQUE({1,1,2},TRUE)", "{1,2}"); A("UNIQUE({1,2;1,2;1,3})", "{1,2;1,3}");
+    A("SEQUENCE(2,3)", "{1,2,3;4,5,6}"); A("SEQUENCE(3,1,10,-5)", "{10;5;0}"); A("TRANSPOSE(A1:B2)", "{\"Bob\",\"ann\";3,1}"); A("TAKE(B1:C4,-1)", "{5,40}"); A("TAKE(B1:C4,2,-1)", "{10;20}"); A("DROP(B1:C4,1,1)", "{20;30;40}"); A("DROP(B1:C4,-3)", "{3,10}"); F("=DROP(B1:C4,9)", "#CALC!");
+    A("CHOOSECOLS(A1:C2,3,1)", "{10,\"Bob\";20,\"ann\"}"); A("CHOOSEROWS(B1:C4,-1,1)", "{5,40;3,10}"); F("=CHOOSEROWS(A1:A4,5)", "#VALUE!"); A("VSTACK(B1:B2,{7,8})", "{3,#N/A;1,#N/A;7,8}"); A("HSTACK(B1:B2,C1:C2)", "{3,10;1,20}");
+    A("TOCOL(B1:C2)", "{3;10;1;20}"); A("TOROW(B1:C2,0,TRUE)", "{3,1,10,20}"); A("TOCOL(B3:B6,1)", "{2;5}"); A("WRAPROWS({1,2,3,4,5},2,0)", "{1,2;3,4;5,0}"); A("WRAPCOLS({1,2,3},2)", "{1,3;2,#N/A}"); A("EXPAND({1,2},2,3,0)", "{1,2,0;0,0,0}");
+    A("TEXTSPLIT(\"a,b;c\",\",\",\";\")", "{\"a\",\"b\";\"c\",#N/A}"); A("TEXTSPLIT(\"a--b-c\",\"-\",,TRUE)", "{\"a\",\"b\",\"c\"}"); F("=TEXTBEFORE(\"a-b-c\",\"-\",2)", "a-b"); F("=TEXTAFTER(\"a-b-c\",\"-\",-1)", "c"); F("=TEXTBEFORE(\"abc\",\"-\")", "#N/A"); F("=TEXTAFTER(\"aXb\",\"x\",1,1)", "b"); F("=TEXTBEFORE(\"abc\",\"-\",,,1)", "abc"); F("=TEXTAFTER(\"abc\",\"-\",,,,\"no\")", "no");
+    A("XMATCH({\"cy\",\"zed\"},A1:A4)", "{3,#N/A}"); F("=XMATCH(25,C1:C4,-1)", "2"); F("=XMATCH(25,C1:C4,1)", "3"); F("=XMATCH(\"a*\",A1:A4,2,-1)", "4"); A("VLOOKUP({\"Bob\";\"Cy\"},A1:C4,3,FALSE)", "{10;30}"); A("MODE.MULT({1,2,2,3,3})", "{2;3}"); F("=PERCENTOF(B1:B2,B1:B4)*11", "4");
+    A("UPPER(A1:A2)&\"!\"", "{\"BOB!\";\"ANN!\"}"); A("IF(B1:B4>2,\"hi\",\"lo\")", "{\"hi\";\"lo\";\"lo\";\"hi\"}"); A("IFERROR({1,0}/{1,0},9)", "{1,9}"); F("=SUM(LEN(A1:A4))", "11"); A("COUNTIF(A1:A4,{\"ann\",\"cy\"})", "{2,1}"); F("=ERF(1)=ERF(0,1)", "TRUE"); F("=CONCATENATE(A1:A2)", "Bob");
+    F("=AGGREGATE(9,6,{1,2})", "#VALUE!"); F("=AGGREGATE(14,6,B1:B4/(B1:B4>1),1)", "5"); F("=AGGREGATE(9,6,B1:B4)", "11");
+    // LET and LAMBDA
+    F("=LET(x,5,y,x+1,x*y)", "30"); F("=LET(x,1,LET(x,x+1,x)+x)", "3"); F("=LET(x,1/0,IFERROR(x,7))", "7"); F("=LET(r,B1:B4,SUM(r)/COUNT(r))", "2.75"); F("=REDUCE(0,B1:B4,LAMBDA(a,b,a+b^2))", "39"); A("SCAN(0,B1:B4,LAMBDA(a,b,a+b))", "{3;4;6;11}"); A("MAP(B1:B2,C1:C2,LAMBDA(x,y,x*y))", "{30;20}"); A("BYROW(B1:C2,LAMBDA(r,SUM(r)))", "{13;21}"); A("BYCOL(B1:C4,LAMBDA(c,MAX(c)))", "{5,40}"); A("MAKEARRAY(2,2,LAMBDA(r,c,r*10+c))", "{11,12;21,22}");
+    F("=LET(f,LAMBDA(x,x*2),f(4)+f(1))", "10"); F("=LAMBDA(x,x)", "#CALC!"); F("=MAP(B1:B4,3)", "#VALUE!"); EQ(t.bad("=x+1"), "Cells doesn't recognize \"x\""); EQ(t.bad("=LET(x,1)"), "LET ends with a calculation that uses its names"); EQ(t.bad("={1,2;3}"), "Every row in { } needs the same number of values"); EQ(t.bad("={A1}"), "Lists in { } can hold only plain values");
+    t.set("Z100", "=let(Total, 5, total*2)"); EQ(t.in("Z100"), "=LET(Total, 5, total*2)"); t.set("Z100", "=SUM({1,-2;\"a\",TRUE})"); EQ(t.in("Z100"), "=SUM({1,-2;\"a\",TRUE})"); EQ(t.raw("Z100"), "-1");
+    t.set("Z100", "");
+    // Filling cells
+    Workbook& w = t.wb;
+    t.set("E1", "=SORT(A1:B4)"); EQ(t.get("E1"), "ann"); EQ(t.get("F2"), "5"); EQ(t.get("E4"), "Cy"); EQ(t.in("F2"), "5"); OK(w.filledBy(t.a, 1, 5) == key(t.a, 0, 4)); OK(!w.filledBy(t.a, 0, 4));
+    t.set("H1", "=SUM(F1:F4)"); t.set("H2", "=F3*2"); t.set("H3", "=ROWS(E1#)"); t.set("H4", "=SUM(E1#)"); EQ(t.in("H3"), "=ROWS(E1#)"); EQ(t.raw("H1"), "11"); EQ(t.raw("H2"), "6"); EQ(t.raw("H3"), "4"); EQ(t.raw("H4"), "11");
+    t.set("B1", "30"); EQ(t.raw("H1"), "38"); EQ(t.raw("H2"), "60"); EQ(t.raw("H4"), "38"); w.undo(); EQ(t.raw("H2"), "6"); EQ(t.raw("F3"), "3"); w.redo(); EQ(t.raw("F3"), "30"); w.undo();
+    t.set("E1", "=FILTER(A1:B4,B1:B4>1)"); EQ(t.get("E4"), ""); EQ(t.get("F3"), "5"); EQ(t.raw("H3"), "3"); EQ(t.raw("H1"), "10"); t.set("B2", "9"); EQ(t.get("E4"), "Ann"); EQ(t.raw("H3"), "4"); w.undo(); EQ(t.get("E4"), ""); EQ(t.raw("H3"), "3");
+    // Something in the way
+    t.set("E3", "mine"); EQ(t.get("E1"), "#SPILL!"); EQ(t.get("E2"), ""); EQ(t.get("E3"), "mine"); EQ(t.raw("H1"), "0"); t.set("E3", ""); EQ(t.get("E1"), "Bob"); EQ(t.get("E3"), "Ann"); w.undo(); EQ(t.get("E1"), "#SPILL!"); w.redo(); EQ(t.get("E3"), "Ann"); EQ(t.raw("H1"), "10");
+    w.clear(t.a, {1, 4, 1, 5}); EQ(t.get("E2"), "Cy");  // clearing a filled cell leaves it to the formula
+    t.set("E1", "x"); EQ(t.get("E2"), ""); EQ(t.get("F1"), ""); EQ(t.raw("H3"), "#REF!"); w.undo(); EQ(t.get("F2"), "2"); EQ(t.raw("H3"), "3");
+    t.set("E6", "=SEQUENCE(2)"); t.set("E5", "=SEQUENCE(3)"); EQ(t.get("E5"), "#SPILL!"); t.set("E6", ""); EQ(t.get("E7"), "3"); t.set("E5", ""); EQ(t.get("E7"), "");
+    // Rows, columns, copies, sorting and sheets
+    w.insertLines(t.a, true, 1, 1); EQ(t.get("E2"), "Cy"); EQ(t.get("E3"), "Ann"); EQ(t.get("E4"), ""); EQ(t.in("E1"), "=FILTER(A1:B5, B1:B5>1)"); w.undo(); EQ(t.get("E2"), "Cy"); EQ(t.in("E1"), "=FILTER(A1:B4, B1:B4>1)");
+    w.deleteLines(t.a, true, 2, 1); EQ(t.get("E2"), "Ann"); EQ(t.get("E3"), ""); w.undo(); EQ(t.get("E3"), "Ann"); w.insertLines(t.a, false, 0, 1); EQ(t.get("G3"), "5"); EQ(t.get("F3"), "Ann"); EQ(t.get("E3"), ""); w.undo(); EQ(t.get("F3"), "5");
+    w.copyCells(t.a, {0, 4, 2, 5}, t.a, 19, 4); EQ(t.in("E20"), "=FILTER(A20:B23, B20:B23>1)"); w.undo(); w.copyCells(t.a, {1, 4, 2, 5}, t.a, 19, 4); EQ(t.in("E20"), "Cy"); EQ(t.get("F21"), "5"); OK(!w.filledBy(t.a, 19, 4)); w.undo();
+    w.moveCells(t.a, {0, 4, 0, 4}, t.a, 30, 4); EQ(t.get("E31"), "Bob"); EQ(t.get("F33"), "5"); EQ(t.get("E2"), ""); EQ(t.in("H3"), "=ROWS(E31#)"); EQ(t.raw("H3"), "3"); w.undo(); EQ(t.get("E33"), ""); EQ(t.get("E2"), "Cy");
+    const int d = w.duplicateSheet(t.a); EQ(t.get("F3", d), "5"); t.set("B4", "6", d); EQ(t.get("F3", d), "6"); EQ(t.get("F3"), "5");
+    t.set("J1", "=F3+1"); t.set("F9", "=SEQUENCE(J1)"); EQ(t.get("F14"), "6"); t.set("B4", "2"); EQ(t.get("F11"), "3"); EQ(t.get("F12"), ""); t.set("F9", "");
+    t.set("L1", "=SEQUENCE(L2)"); OK(t.raw("L1") != ""); t.set("L1", ""); t.set("M1", "=SEQUENCE(COUNT(M1:M9)+2)"); OK(t.raw("M1")[0] == '#'); t.set("M1", "");
+    // Cells read as they are picked
+    t.set("N1", "4"); t.set("N2", "=OFFSET(N1,0,0)*2"); t.set("N3", "=INDIRECT(\"N\"&2)+1"); EQ(t.raw("N3"), "9"); t.set("N1", "5"); EQ(t.raw("N2"), "10"); EQ(t.raw("N3"), "11"); t.set("N4", "=SUM(OFFSET(N1,0,0,3))"); EQ(t.raw("N4"), "26"); t.set("N1", "1"); EQ(t.raw("N4"), "6");
+    t.set("P1", "1"); t.set("P2", "2"); t.set("P3", "=SUBTOTAL(9,P1:P2)"); t.set("P4", "=SUBTOTAL(109,P1:P3)"); EQ(t.raw("P4"), "3"); w.setSize(t.a, true, 0, 0, 0); EQ(t.raw("P4"), "2"); EQ(t.raw("P3"), "3"); w.undo(); EQ(t.raw("P4"), "3");
+    t.set("Q1", "=ROW()&\",\"&COLUMN()"); EQ(t.raw("Q1"), "1,17"); t.set("Q2", "=@B1:B4"); EQ(t.raw("Q2"), "1"); EQ(t.in("Q2"), "=@B1:B4"); t.set("Q3", "=FORMULATEXT(Q2)"); EQ(t.raw("Q3"), "=@B1:B4"); t.set("Q4", "=CELL(\"address\",B2)"); EQ(t.raw("Q4"), "$B$2");
+    // Saved and opened again
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests";
+    fs::create_directories(dir);
+    const std::string p = (dir / "blocks.cells").string();
+    const std::string first = (dir / "blocks0.cells").string();
+    fs::remove(p); fs::remove(first);
+    std::string err;
+    OK(w.create(first, &err)); OK(w.saveCopy(p, &err)); EQ(err, "");
+    { Workbook v; OK(v.open(p, &err)); EQ(v.display(t.a, 1, 4), "Cy"); OK(v.filledBy(t.a, 1, 4) == key(t.a, 0, 4)); EQ(v.inputText(t.a, 1, 4), "Cy"); v.setInput(t.a, 0, 0, "Zoe"); EQ(v.display(t.a, 0, 4), "Zoe"); v.setInput(t.a, 0, 4, ""); EQ(v.display(t.a, 1, 4), ""); EQ(v.display(t.a, 0, 5), ""); OK(v.flush(&err)); }
+    { Workbook v; OK(v.open(p, &err)); EQ(v.display(t.a, 1, 4), ""); OK(!v.filledBy(t.a, 1, 4)); }
+    fs::remove(p);
+    // Random numbers stay until something changes them
+    t.set("R1", "=RANDARRAY(2,2,1,6,TRUE)"); OK(w.valueAt(t.a, 1, 18).isNumber()); t.set("R4", "=RANDBETWEEN(3,3)"); EQ(t.raw("R4"), "3");
+}
+
+static void workbook() {
+    T t;
+    // Links between sheets
+    t.set("B2", "100", t.b); t.set("B3", "$250.00", t.b);
+    t.set("A1", "=SUM('Q1 Sales'!B2:B3)"); t.set("A2", "=A1*2");
+    EQ(t.raw("A2"), "700");
+    t.set("B2", "150", t.b);
+    EQ(t.raw("A2"), "800");
+    std::string why;
+    OK(t.wb.renameSheet(t.b, "Sales", &why)); EQ(t.in("A1"), "=SUM(Sales!B2:B3)");
+    OK(!t.wb.renameSheet(t.b, "budget", &why)); EQ(why, "There's already a sheet called budget.");
+    t.wb.removeSheet(t.b); EQ(t.raw("A2"), "#REF!"); EQ(t.in("A1"), "=SUM(#REF!)");
+    t.wb.undo(); EQ(t.raw("A2"), "800"); EQ(t.in("A1"), "=SUM(Sales!B2:B3)");
+    t.wb.redo(); EQ(t.raw("A2"), "#REF!"); t.wb.undo();
+    const int other = t.wb.addSheet("Sales2"); (void)other;
+    // Undo and redo
+    t.set("C1", "1"); t.set("C1", "2"); t.wb.undo(); EQ(t.raw("C1"), "1"); t.wb.undo(); EQ(t.raw("C1"), ""); t.wb.redo(); t.wb.redo(); EQ(t.raw("C1"), "2");
+    // Loops
+    t.set("D1", "=D2+1"); t.set("D2", "=D1+1"); t.set("D3", "=D2"); EQ(t.raw("D1"), "#CIRC!"); EQ(t.raw("D3"), "#CIRC!"); t.set("D2", "5"); EQ(t.raw("D1"), "6"); EQ(t.raw("D3"), "5");
+    t.set("D4", "=D4"); EQ(t.raw("D4"), "#CIRC!"); t.set("D4", "=SUM(D:D)"); EQ(t.raw("D4"), "#CIRC!"); t.set("D4", "");
+    // Rows and columns
+    T u;
+    for (int i = 1; i <= 5; ++i) u.set(("A" + std::to_string(i)).c_str(), std::to_string(i));
+    u.set("B1", "=SUM(A1:A5)"); u.set("B2", "=A5"); u.set("B3", "=$A$3+A:A*0"); u.set("A1", "=Budget!A4", u.b);
+    u.wb.insertLines(u.a, true, 2, 2); EQ(u.in("B1"), "=SUM(A1:A7)"); EQ(u.in("B2"), "=A7"); EQ(u.in("A1", u.b), "=Budget!A6"); EQ(u.raw("B1"), "15"); EQ(u.raw("A1", u.b), "4");
+    u.wb.deleteLines(u.a, true, 5, 1); EQ(u.in("A1", u.b), "=#REF!"); EQ(u.raw("B1"), "11"); u.wb.undo(); EQ(u.raw("B1"), "15"); EQ(u.raw("A1", u.b), "4"); u.wb.undo(); EQ(u.in("B1"), "=SUM(A1:A5)");
+    u.wb.insertLines(u.a, false, 0, 1); EQ(u.in("C1"), "=SUM(B1:B5)"); u.wb.undo();
+    // Copy, cut and fill
+    u.wb.copyCells(u.a, {0, 1, 1, 1}, u.a, 0, 3); EQ(u.in("D2"), "=C5"); EQ(u.in("D1"), "=SUM(C1:C5)");
+    u.wb.moveCells(u.a, {0, 0, 4, 0}, u.a, 0, 6); EQ(u.in("B1"), "=SUM(G1:G5)"); EQ(u.raw("B1"), "15"); u.wb.undo();
+    u.wb.moveCells(u.a, {0, 1, 0, 1}, u.b, 4, 4); EQ(u.in("E5", u.b), "=SUM(Budget!A1:A5)"); u.wb.undo();
+    u.wb.fill(u.a, {0, 0, 1, 0}, {0, 0, 6, 0}); EQ(u.raw("A7"), "7"); u.set("F1", "1/31/2027"); u.wb.fill(u.a, {0, 5, 0, 5}, {0, 5, 2, 5}); EQ(u.get("F2"), "2/1/2027");
+    u.set("H1", "=A1*$B$1"); u.wb.fill(u.a, {0, 7, 0, 7}, {0, 7, 2, 7}); EQ(u.in("H3"), "=A3*$B$1");
+    // Sort
+    T s;
+    s.set("A1", "b"); s.set("B1", "=LEN(A1)*2"); s.set("A2", "ccc"); s.set("B2", "=LEN(A2)*3"); s.set("A4", "aa"); s.set("B4", "=LEN(A4)*4");
+    s.wb.sortRange(s.a, {0, 0, 3, 1}, 0, true); EQ(s.get("A1"), "aa"); EQ(s.in("B1"), "=LEN(A1)*4"); EQ(s.get("A3"), "ccc"); EQ(s.get("A4"), "");
+    // Styles
+    s.wb.restyle(s.a, {0, 2, kMaxRows - 1, 2}, [](Style& x) { x.format = "0.00"; }); s.set("C9", "2"); EQ(s.get("C9"), "2.00");
+    s.wb.restyle(s.a, {8, 2, 8, 2}, [](Style& x) { x.bold = true; }); OK(s.wb.styleAt(s.a, 8, 2).bold && s.wb.styleAt(s.a, 8, 2).format == "0.00"); OK(!s.wb.styleAt(s.a, 9, 2).bold);
+    // Find and replace
+    s.set("E1", "Red car"); s.set("E2", "red"); EQ(std::to_string(s.wb.find(s.a, "red", false, false).size()), "2"); EQ(std::to_string(s.wb.replaceAll(s.a, "red", "blue", false, false)), "2"); EQ(s.get("E1"), "blue car");
+    // Duplicate
+    const int d = s.wb.duplicateSheet(s.a); s.set("A1", "zzzz"); EQ(s.get("B1", d), "8"); EQ(s.get("B1"), "16");
+}
+
+static void titles() {
+    T t;
+    Workbook& w = t.wb;
+    auto all = [&](int s) { std::string o; for (auto& [c, n] : w.sheet(s)->colTitle) o += colName(c) + "=" + n + ";"; return o; };
+    t.set("B1", "5"); t.set("D1", "=SUM(B:B)");
+    w.setColumnTitle(t.a, 1, "  Unit\nprice "); w.setColumnTitle(t.a, 2, "Größe"); EQ(all(t.a), "B=Unit price;C=Größe;"); EQ(all(t.b), "");
+    w.undo(); EQ(all(t.a), "B=Unit price;"); w.redo(); w.setColumnTitle(t.a, 2, "Größe"); w.undo(); EQ(all(t.a), "B=Unit price;"); w.redo();
+    w.insertLines(t.a, false, 1, 1); EQ(all(t.a), "C=Unit price;D=Größe;"); EQ(t.in("E1"), "=SUM(C:C)"); w.deleteLines(t.a, false, 2, 1); EQ(all(t.a), "C=Größe;"); w.undo(); w.undo(); EQ(all(t.a), "B=Unit price;C=Größe;");
+    w.insertLines(t.a, true, 0, 3); EQ(all(t.a), "B=Unit price;C=Größe;"); w.undo();
+    w.moveCells(t.a, {0, 1, kMaxRows - 1, 1}, t.a, 0, 5); EQ(all(t.a), "C=Größe;F=Unit price;"); EQ(t.in("D1"), "=SUM(F:F)"); w.undo(); w.moveCells(t.a, {0, 1, kMaxRows - 1, 2}, t.a, 0, 2); EQ(all(t.a), "C=Unit price;D=Größe;"); w.undo();
+    w.moveCells(t.a, {0, 1, 0, 1}, t.a, 0, 5); EQ(all(t.a), "B=Unit price;C=Größe;"); w.undo(); w.moveCells(t.a, {0, 1, kMaxRows - 1, 1}, t.b, 0, 0); EQ(all(t.b), "A=Unit price;"); EQ(all(t.a), "C=Größe;"); w.undo();
+    EQ(all(w.duplicateSheet(t.a)), "B=Unit price;C=Größe;"); w.setColumnTitle(t.a, 2, " "); EQ(all(t.a), "B=Unit price;"); w.undo();
+    w.setSize(t.a, false, 1, 1, 150);
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests";
+    fs::create_directories(dir);
+    const std::string p = (dir / "titles.cells").string(), old = (dir / "old.cells").string();
+    std::string err;
+    fs::remove(p); fs::remove(old);
+    OK(w.create(p, &err)); OK(w.saveCopy(old, &err));
+    { Workbook v; OK(v.open(old, &err)); EQ(v.sheet(t.a)->colTitle.at(2), "Größe"); OK(v.sheet(t.a)->colSize.at(1) == 150 && v.sheet(t.a)->colTitle.at(1) == "Unit price"); v.setColumnTitle(t.a, 1, ""); OK(v.flush(&err)); }
+    // A file from before columns had titles
+    if (sqlite3* db = nullptr; sqlite3_open(old.c_str(), &db) == SQLITE_OK) { OK(sqlite3_exec(db, "ALTER TABLE axis DROP COLUMN title", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db); }
+    { Workbook v; OK(v.open(old, &err)); EQ(err, ""); OK(v.sheet(t.a)->colTitle.empty() && v.sheet(t.a)->colSize.at(1) == 150); v.setColumnTitle(t.a, 0, "New"); OK(v.flush(&err)); EQ(err, ""); }
+    { Workbook v; OK(v.open(old, &err)); EQ(v.sheet(t.a)->colTitle.at(0), "New"); OK(v.sheet(t.a)->colSize.at(1) == 150); }
+    fs::remove(old);
+}
+
+static void views() {
+    T t;
+    Workbook& w = t.wb;
+    const int a = t.a;
+    const char* rows[][5] = {{"Task", "Status", "Hours", "Due", "Owner"}, {"Paint", "Open", "3", "5/1/2026", "Ann"}, {"Sand", "done", "1.5", "5/3/2026", "Bo"}, {"Buy paint", "Open", "10", "5/3/2026", ""}, {"Clean", "", "2", "", "Ann"},
+        {"", "", "", "", ""}, {"Wax", "Done", "2", "6/1/2026", "Cy"}, {"Repair", "Open", "", "4/9/2026", "ann"}};
+    for (int r = 0; r < 8; ++r) for (int c = 0; c < 5; ++c) if (*rows[r][c]) w.setInput(a, r, c, rows[r][c]);
+    std::set<std::string> closed;
+    std::set<int> keep;
+    // Rows as numbers, group headings as [label count]
+    auto show = [&](const View& v) {
+        w.setView(a, v);
+        const Arrangement x = arrange(w, a, keep, closed);
+        std::string o;
+        if (!x.on) return std::string("off");
+        for (int l : x.lines) { if (!o.empty()) o += ' '; if (l >= 0) o += std::to_string(l + 1); else { auto& g = x.groups[~l]; o += std::string(g.level, '>') + "[" + (g.label.empty() ? "-" : g.label) + " " + std::to_string(g.count) + (g.open ? "]" : " closed]"); } }
+        for (int l = 0; l < x.header + int(x.lines.size()) + 3; ++l) { const int r = x.rowOf(l); if ((r < 0) != (x.groupAt(l) != nullptr) || (r >= 0 && x.lineOf(r) != l)) o += " BAD LINE " + std::to_string(l); }
+        return o;
+    };
+    auto one = [&](int c, Match m, const std::string& v = {}) { return show({1, true, {{c, m, v}}, {}, {}}); };
+    EQ(std::to_string(guessHeader(w, a)), "1"); EQ(columnTitle(w, a, 1, 1), "Status"); EQ(std::to_string(columnsInUse(w, a)), "5");
+    OK(columnKind(w, a, 0, 1) == ColumnKind::Text && columnKind(w, a, 2, 1) == ColumnKind::Number && columnKind(w, a, 3, 1) == ColumnKind::Date);
+    { std::string o; for (auto& c : columnChoices(w, a, 4, 1)) o += c + ";"; EQ(o, "Ann;Bo;Cy;"); }
+    EQ(one(0, Match::Contains, "PAINT"), "2 4"); EQ(one(0, Match::NotContains, "paint"), "3 5 7 8"); EQ(one(1, Match::Is, " done "), "3 7"); EQ(one(1, Match::IsNot, "Done"), "2 4 5 8");
+    EQ(one(1, Match::AnyOf, "done\nother"), "3 7"); EQ(one(1, Match::NoneOf, "Done\nOpen"), "5"); EQ(one(4, Match::Empty), "4"); EQ(one(4, Match::NotEmpty), "2 3 5 7 8");
+    EQ(one(2, Match::Greater, "2"), "2 4"); EQ(one(2, Match::AtLeast, "2"), "2 4 5 7"); EQ(one(2, Match::Less, "2"), "3"); EQ(one(2, Match::AtMost, "2"), "3 5 7"); EQ(one(2, Match::Is, "2.0"), "5 7"); EQ(one(2, Match::Greater, "x"), "");
+    EQ(one(3, Match::Is, "2026-05-03"), "3 4"); EQ(one(3, Match::Less, "5/3/2026"), "2 8"); EQ(one(3, Match::AtMost, "5/3/2026"), "2 3 4 8"); EQ(one(3, Match::Greater, "5/3/2026"), "7");
+    EQ(one(0, Match::Greater, "Paint"), "3 7 8");
+    // Unfinished rules change nothing
+    EQ(one(0, Match::Contains, " "), "off"); EQ(show({1, false, {{0, Match::Contains, ""}, {1, Match::Is, "Done"}}, {}, {}}), "3 7");
+    EQ(show({1, true, {{1, Match::Is, "open"}, {2, Match::NotEmpty, ""}}, {}, {}}), "2 4"); EQ(show({1, false, {{1, Match::Is, "done"}, {2, Match::Greater, "5"}}, {}, {}}), "3 4 7");
+    EQ(show({1, true, {{1, Match::Is, "open"}}, {{false, {{4, Match::Is, "Ann"}, {2, Match::Is, "10"}}}}, {}}), "2 4 8"); EQ(show({1, false, {{1, Match::Empty, ""}}, {{true, {{1, Match::Is, "Open"}, {4, Match::Is, "ann"}}}}, {}}), "2 5 8");
+    keep = {4}; EQ(one(1, Match::Is, "done"), "3 5 7"); keep.clear();
+    // Groups
+    EQ(show({1, true, {}, {}, {{1, false}}}), "[done 2] 3 7 [Open 3] 2 4 8 [- 1] 5"); EQ(show({1, true, {}, {}, {{1, true}}}), "[Open 3] 2 4 8 [done 2] 3 7 [- 1] 5");
+    EQ(show({1, true, {}, {}, {{1, false}, {4, false}}}), "[done 2] >[Bo 1] 3 >[Cy 1] 7 [Open 3] >[Ann 2] 2 8 >[- 1] 4 [- 1] >[Ann 1] 5");
+    EQ(show({1, true, {{2, Match::NotEmpty, ""}}, {}, {{2, true}}}), "[10 1] 4 [3 1] 2 [2 2] 5 7 [1.5 1] 3"); EQ(show({1, true, {}, {}, {{3, false}}}), "[4/9/2026 1] 8 [5/1/2026 1] 2 [5/3/2026 2] 3 4 [6/1/2026 1] 7 [- 1] 5");
+    const View two{1, true, {}, {}, {{1, false}, {4, false}}};
+    closed = {"1:done\n", "1:open\n4:ann\n"}; EQ(show(two), "[done 2 closed] [Open 3] >[Ann 2 closed] >[- 1] 4 [- 1] >[Ann 1] 5");
+    keep = {7}; EQ(show(two), "[done 2 closed] [Open 3] >[Ann 2] 2 8 >[- 1] 4 [- 1] >[Ann 1] 5"); EQ(std::to_string(closed.size()), "1"); keep.clear();
+    closed = {"1:done\n", "1:open\n", "1:\n"}; EQ(show(two), "[done 2 closed] [Open 3 closed] [- 1 closed]"); closed.clear();
+    // Colors: one for each value, the same under a filter, until the person picks another
+    auto colors = [&](const View& v) { show(v); std::string o; for (auto& g : arrange(w, a, keep, closed).groups) { char h[16]; std::snprintf(h, sizeof h, "%06X%s ", unsigned(g.color), g.picked ? "*" : ""); o += (g.label.empty() ? "-" : g.label) + "=" + h; } return o; };
+    View by{1, true, {}, {}, {{1, false}}};
+    EQ(colors(by), "done=F2802B Open=2D7FF9 -=8A94A0 ");
+    by.conditions = {{0, Match::Is, "Sand"}}; EQ(colors(by), "done=F2802B "); by.conditions.clear();
+    by.setColor(1, "DONE", 0x123456); by.setColor(1, "", 0xE5484D); EQ(colors(by), "done=123456* Open=2D7FF9 -=E5484D* ");
+    by.setColor(1, "", -1); by.groupBy = {}; EQ(colors(by), ""); OK(w.sheet(a)->view.empty() && w.sheet(a)->view.colors.size() == 1);  // kept for the next time
+    by.groupBy = {{4, false}, {1, false}}; OK(colors(by).find("done=123456*") != std::string::npos);
+    w.insertLines(a, false, 0, 1); OK(w.sheet(a)->view.colors[0].col == 2); w.undo(); w.deleteLines(a, false, 1, 1); OK(w.sheet(a)->view.colors.empty()); w.undo();
+    // Words for dates
+    const double d = serialFromDate(2026, 3, 31);
+    auto days = [&](const char* x) { double p, q; if (!dateWords(x, d, p, q)) return std::string("no"); return formatValue(Value::number(p), "m/d/yyyy") + (p == q ? "" : " to " + formatValue(Value::number(q), "m/d/yyyy")); };
+    EQ(days("Today"), "3/31/2026"); EQ(days("3 days ago"), "3/28/2026"); EQ(days("one week from now"), "4/7/2026"); EQ(days("one month ago"), "2/28/2026"); EQ(days("the past week"), "3/24/2026 to 3/31/2026"); EQ(days("this week"), "3/29/2026 to 4/4/2026");
+    EQ(days("this month"), "3/1/2026 to 3/31/2026"); EQ(days("the next year"), "3/31/2026 to 3/31/2027"); EQ(days("this year"), "1/1/2026 to 12/31/2026"); EQ(days("soon"), "no"); EQ(days("9 lives from now"), "no"); EQ(days("one s ago"), "no"); EQ(days(""), "no");
+    t.set("D5", "=TODAY()-3"); EQ(one(3, Match::Within, "the past week"), "5"); EQ(one(3, Match::Is, "3 days ago"), "5"); w.undo(); w.undo(); w.undo();
+    // Undo, columns that move, and copies
+    auto cols = [&](int s) { const View& v = w.sheet(s)->view; std::string o = std::to_string(v.header) + ":"; for (auto& c : v.conditions) o += colName(c.col); o += '|'; for (auto& g : v.sets) for (auto& c : g.conditions) o += colName(c.col); o += '|'; for (auto& g : v.groupBy) o += colName(g.col); return o; };
+    const View full{1, false, {{1, Match::Is, "Open"}, {3, Match::Within, "this year"}}, {{true, {{4, Match::AnyOf, "Ann\nBo"}, {2, Match::Empty, ""}}}}, {{1, true}, {4, false}}, {{1, "it's open", 0x00FF7F}, {4, "", 0}}};
+    w.setView(a, full); EQ(cols(a), "1:BD|EC|BE"); w.setView(a, {}); EQ(cols(a), "0:||"); w.undo(); EQ(cols(a), "1:BD|EC|BE");
+    w.insertLines(a, false, 2, 1); EQ(cols(a), "1:BE|FD|BF"); w.undo(); w.deleteLines(a, false, 1, 1); EQ(cols(a), "1:C|DB|D"); w.undo();
+    w.insertLines(a, true, 0, 2); EQ(cols(a), "3:BD|EC|BE"); w.undo(); w.insertLines(a, true, 1, 2); EQ(cols(a), "1:BD|EC|BE"); w.undo(); w.deleteLines(a, true, 0, 1); EQ(cols(a), "0:BD|EC|BE"); w.undo();
+    w.moveCells(a, {0, 1, kMaxRows - 1, 1}, a, 0, 3); EQ(cols(a), "1:D|EC|DE"); w.undo(); w.moveCells(a, {0, 1, kMaxRows - 1, 1}, t.b, 0, 0); EQ(cols(a), "1:D|EC|E"); w.undo();
+    EQ(cols(w.duplicateSheet(a)), "1:BD|EC|BE"); w.undo();
+    // Copying and filling rows that aren't next to each other
+    t.set("G2", "=C2*2"); t.set("G4", "=C4*2"); w.copyRows(a, {1, 3}, 2, 6, t.b, {0, 5}, 0); EQ(t.in("E1", t.b), "=A1*2"); EQ(t.get("E6", t.b), "20"); EQ(t.get("A2", t.b), ""); w.undo();
+    w.copyRows(a, {1, 3}, 2, 6, a, {3, 1}, 2, true); EQ(t.in("G2"), "20"); EQ(t.in("G4"), "6"); EQ(t.get("C2"), "10"); w.undo();
+    w.fill(a, {0, 6, 0, 6}, {0, 6, 2, 6}, {1, 3, 7}); EQ(t.in("G8"), "=C8*2"); EQ(t.in("G4"), "=C4*2"); EQ(t.in("G3"), ""); w.undo();
+    // Saved with the file, and an older file gets the tables when it needs them
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests";
+    fs::create_directories(dir);
+    const std::string p = (dir / "views.cells").string();
+    std::string err;
+    fs::remove(p);
+    w.setView(a, {}); OK(w.create(p, &err)); OK(w.flush(&err));
+    auto tables = [&] { int n = 0; if (sqlite3* db = nullptr; sqlite3_open(p.c_str(), &db) == SQLITE_OK) { sqlite3_exec(db, "SELECT 1 FROM sqlite_master WHERE name LIKE 'view%'", [](void* x, int, char**, char**) { ++*static_cast<int*>(x); return 0; }, &n, nullptr); sqlite3_close(db); } return std::to_string(n); };
+    w.saveAs((dir / "views2.cells").string(), &err); EQ(tables(), "0");
+    { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view.empty()); v.setView(a, full); OK(v.flush(&err)); EQ(err, ""); }
+    EQ(tables(), "2");
+    { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view == full); OK(v.sheet(t.b)->view.empty()); View only; only.colors = full.colors; v.setView(a, only); OK(v.flush(&err)); }
+    { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view.empty() && v.sheet(a)->view.colors == full.colors); v.setView(a, {}); OK(v.flush(&err)); }
+    { Workbook v; OK(v.open(p, &err)); OK(v.sheet(a)->view.empty()); v.setView(a, full); v.removeSheet(a); OK(v.flush(&err)); EQ(err, ""); }
+    { Workbook v; OK(v.open(p, &err)); OK(!v.sheet(a)); }
+    fs::remove(p);
+}
+
+static void scripts() {
+    T t;
+    const std::string tax = "cells.defineFunction({name:'MYTAX',description:'Sales tax',params:[{name:'amount',type:'number'},{name:'rate',type:'number',default:0.08}],run(amount,rate){return amount*rate;}});";
+    t.wb.setScripts({{0, "MYTAX", tax}});
+    F("=MYTAX(100)", "8"); F("=mytax(100,0.1)+1", "11"); F("=MYTAX()", "#VALUE!"); F("=MYTAX(\"x\")", "#VALUE!"); F("=MYTAX(1/0)", "#DIV/0!"); F("=MYTAX(1,2,3)", "#VALUE!");
+    t.set("A1", "50"); t.set("A2", "=MYTAX(A1)"); t.set("A1", "200"); EQ(t.raw("A2"), "16");
+    auto list = t.wb.scripts();
+    list[0].source = "cells.defineFunction({name:'MYTAX',params:['x'],run:x=>x*2});"; t.wb.setScripts(list); EQ(t.raw("A2"), "400"); t.wb.undo(); EQ(t.raw("A2"), "16");
+    list.push_back({0, "more", "function f(r){return r.flat().filter(x=>typeof x==='number').length}\ncells.defineFunction({name:'NUMS',params:[{name:'r',type:'range'}],run:f});"
+        "cells.defineFunction({name:'BUILTIN',params:['r'],run:r=>cells.call('SUM',r)});cells.defineFunction({name:'FOREVER',params:[],run(){for(;;);}});cells.defineFunction({name:'HUGE',params:[],run(){let a=[];for(;;)a.push('x'.repeat(1e6)+a.length);}});"
+        "cells.defineFunction({name:'DEEP',params:[],run(){const f=()=>f()+1;return f();}});\ncells.defineFunction({name:'THROWS',params:[],run(){\nthrow new Error('no rate');}});"
+        "cells.defineFunction({name:'WHAT',params:[],run(){return [typeof std,typeof os,typeof require,typeof process,typeof fetch,typeof XMLHttpRequest].join()}});cells.defineFunction({name:'NOTHING',params:[],run(){}});"});
+    t.wb.engine().setLimits(200, 64);
+    t.wb.setScripts(list);
+    F("=NUMS(A1:B3)", "2"); F("=BUILTIN(A1:A2)", "600"); F("=THROWS()", "#ERROR!"); EQ(t.wb.valueAt(t.a, 99, 25).str(), "Error: no rate (line 4)");
+    F("=FOREVER()", "#ERROR!"); OK(t.wb.valueAt(t.a, 99, 25).str().find("took longer") != std::string::npos); F("=HUGE()", "#ERROR!"); std::cout << "  memory: " << t.wb.valueAt(t.a, 99, 25).str() << "\n"; F("=DEEP()", "#ERROR!"); F("=MYTAX(100)", "200"); F("=NOTHING()", "#ERROR!");
+    F("=WHAT()", "undefined,undefined,undefined,undefined,undefined,undefined");
+    ScriptEngine e;
+    EQ(e.load("x", "cells.defineFunction({name:'SUM',run(){}})", false).substr(0, 41), "TypeError: SUM is already a built-in name"); EQ(e.load("x", "cells.defineFunction({name:'TAX1',run(){}})", false).substr(0, 34), "TypeError: TAX1 looks like a cell,"); OK(!e.load("x", "let a = ;", false).empty()); std::cout << "  syntax: " << e.load("x", "let b = 1;\nlet a = ;", false) << "\n";
+}
+
+static void files() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests";
+    fs::remove_all(dir); fs::create_directories(dir);
+    const std::string p = (dir / "a.cells").string(), q = (dir / "b.cells").string();
+    std::string err;
+    int a, b;
+    {
+        Workbook w;
+        OK(w.create(p, &err));
+        a = w.order()[0]; b = w.addSheet("Other one");
+        w.setInput(b, 4, 1, "42"); w.setInput(a, 0, 0, "='Other one'!B5*2"); w.setInput(a, 1, 0, "héllo \"x\""); w.setInput(a, 2, 0, "$5.50"); w.setInput(a, 3, 0, "=1/0"); w.setInput(a, 4, 0, "TRUE");
+        w.restyle(a, {0, 0, 0, 0}, [](Style& s) { s.bold = true; s.fill = 0xFF0000; }); w.setSize(a, false, 2, 3, 200); w.setFreeze(a, 1, 1); w.restyle(a, {0, 5, kMaxRows - 1, 5}, [](Style& s) { s.italic = true; });
+        w.setScripts({{0, "DOUBLE", "cells.defineFunction({name:'DOUBLE',params:['x'],run:x=>x*2})"}}); w.setInput(a, 5, 0, "=DOUBLE(21)"); w.renameSheet(b, "Ünï", nullptr);
+        OK(w.flush(&err)); EQ(err, "");
+        Workbook again; OK(!again.open(p, &err)); EQ(err, "This workbook is already open in another window.");
+        OK(w.saveCopy(q, &err));
+    }
+    {
+        Workbook w;
+        w.setScriptsAllowed(false);
+        OK(w.open(q, &err)); EQ(err, "");
+        EQ(w.inputText(a, 0, 0), "='Ünï'!B5*2" == w.inputText(a, 0, 0) ? "='Ünï'!B5*2" : "=Ünï!B5*2"); EQ(w.display(a, 0, 0), "84"); EQ(w.display(a, 1, 0), "héllo \"x\""); EQ(w.display(a, 2, 0), "$5.50"); EQ(w.display(a, 3, 0), "#DIV/0!"); EQ(w.display(a, 4, 0), "TRUE");
+        OK(w.styleAt(a, 0, 0).bold && w.styleAt(a, 0, 0).fill == 0xFF0000 && w.styleAt(a, 77, 5).italic); OK(w.sheet(a)->colSize.at(3) == 200 && w.sheet(a)->freezeRows == 1);
+        EQ(w.display(a, 5, 0), "42");  // functions are off, so the saved value stays
+        w.recalcAll(); EQ(w.display(a, 5, 0), "42"); w.setInput(a, 6, 0, "=A6+1"); EQ(w.display(a, 6, 0), "43");
+        w.setScriptsAllowed(true); EQ(w.display(a, 5, 0), "42"); w.setInput(a, 5, 0, "=DOUBLE(4)"); EQ(w.display(a, 6, 0), "9");
+        w.removeSheet(b); OK(w.flush(&err));
+    }
+    {
+        Workbook w; OK(w.open(q, &err)); EQ(w.display(a, 0, 0), "#REF!"); const int c = w.addSheet("New"); OK(c != b); EQ(w.display(a, 0, 0), "#REF!"); OK(w.flush(&err));
+    }
+    { FILE* f = fopen((dir / "junk.cells").string().c_str(), "w"); fputs("not a database at all, just some text that is long enough to look at.....................................................................", f); fclose(f); }
+    { Workbook w; OK(!w.open((dir / "junk.cells").string(), &err)); EQ(err, "This isn't a Cells workbook."); OK(!w.open((dir / "missing.cells").string(), &err)); }
+}
+
+static void borders() {
+    Workbook w; const int s = w.addSheet("B");
+    auto show = [&](int r, int c) { std::string o; for (Side e : {Top, Right, Bottom, Left}) { const Line l = w.lineAt(s, r, c, e); o += l ? std::string(kLineNames[int(l.kind)]) + " " : "- "; } return o; };
+    auto own = [&](int r, int c) { return std::to_string(w.styleAt(s, r, c).borders.mask()); };
+    const Line thin{LineKind::Thin}, thick{LineKind::Thick, 0xFF0000}, twice{LineKind::Double};
+    w.setBorders(s, {{1, 1, 3, 3}}, BorderChange::outside(thick));
+    EQ(show(1, 1), "thick - - thick "); EQ(show(2, 2), "- - - - "); EQ(show(3, 3), "- thick thick - "); EQ(show(0, 1), "- - thick - "); EQ(own(0, 1), "0");
+    BorderChange in; in.insideH = in.insideV = thin;
+    w.setBorders(s, {{1, 1, 3, 3}}, in);
+    EQ(show(2, 2), "thin thin thin thin "); EQ(show(1, 1), "thick thin thin thick ");
+    // An edge belongs to both cells: the neighbor can change it and take it away
+    BorderChange b; b.bottom = twice; w.setBorders(s, {{0, 1, 0, 3}}, b);
+    EQ(show(1, 2), "double thin thin thin "); EQ(own(1, 2), "14");
+    w.setBorders(s, {{0, 0, 0, 5}}, BorderChange::none());
+    EQ(show(1, 2), "- thin thin thin "); w.undo(); w.undo(); EQ(show(1, 2), "thick thin thin thin ");
+    BorderChange st = w.bordersOf(s, {{1, 1, 3, 3}}); OK(st.top && *st.top == thick && st.insideH && *st.insideH == thin && st.down && !*st.down);
+    st = w.bordersOf(s, {{1, 1, 4, 3}}); OK(st.bottom && !*st.bottom && !st.insideH && !st.left && st.top);
+    // With hidden rows between them, blocks count as one
+    w.setBorders(s, {{10, 0, 11, 1}, {15, 0, 15, 1}}, BorderChange::outside(thin));
+    EQ(own(10, 0), "9"); EQ(own(11, 0), "8"); EQ(own(15, 0), "12"); EQ(own(13, 0), "0");
+    // Whole columns and rows keep one style, and only their first cell has the outer line
+    w.setBorders(s, {{0, 7, kMaxRows - 1, 8}}, BorderChange::outside(thin));
+    EQ(own(0, 7), "9"); EQ(own(500, 7), "8"); EQ(own(500, 8), "2"); OK(w.sheet(s)->colRowBound(7) < 200);
+    w.setBorders(s, {{0, 7, kMaxRows - 1, 8}}, in); EQ(own(0, 7), "15"); EQ(own(900, 7), "15"); EQ(own(900, 8), "15");
+    w.setBorders(s, {{0, 7, kMaxRows - 1, 8}}, BorderChange::none()); EQ(own(0, 7), "0"); EQ(own(900, 8), "0");
+    w.setBorders(s, {{30, 0, 31, kMaxCols - 1}}, BorderChange::all(thin)); EQ(own(30, 900), "15"); EQ(own(31, 0), "15");
+    w.setBorders(s, {{0, 0, kMaxRows - 1, kMaxCols - 1}}, BorderChange::none()); EQ(own(30, 900), "0"); EQ(own(3, 3), "0"); w.undo();
+    // One cell of a formatted column or row can go back to plain, and stays so in the file
+    w.restyle(s, {0, 12, kMaxRows - 1, 12}, [](Style& z) { z.bold = true; }); w.setBorders(s, {{0, 12, kMaxRows - 1, 12}}, BorderChange::all(thin));
+    w.restyle(s, {60, 12, 60, 12}, [](Style& z) { z = Style(); }); EQ(own(60, 12), "0"); OK(!w.styleAt(s, 60, 12).bold && w.styleAt(s, 61, 12).bold);
+    OK(styleFromJson(styleToJson(w.styleAt(s, 60, 12))).plain);
+    // Diagonals share one look
+    BorderChange d; d.down = thin; w.setBorders(s, {{40, 0, 40, 0}}, d); d = {}; d.up = thick; w.setBorders(s, {{40, 0, 40, 0}}, d);
+    const Borders x = w.styleAt(s, 40, 0).borders; OK(x.down && x.up && x.diagonal == thick);
+    d = {}; d.up = d.down = Line{}; w.setBorders(s, {{40, 0, 40, 0}}, d); OK(!w.styleAt(s, 40, 0).borders.any());
+    // Saving. Plain lines look as they did before 0.9
+    Style y; y.borders.side[Top] = thin; EQ(styleToJson(y), "{\"borders\":1}"); OK(styleFromJson("{\"borders\":5}").borders.mask() == 5);
+    y.borders = x; y.borders.side[Left] = twice; EQ(styleToJson(y), "{\"borders\":8,\"lines\":\"0,-1;0,-1;0,-1;7,-1;13,16711680;3\"}"); OK(styleFromJson(styleToJson(y)) == y);
+    for (const char* bad : {"", "1", "99,0;0,-1;0,-1;0,-1;0,-1;0", "1,-1;0,-1;0,-1;0,-1;0,-1;9", "1,-1;;;;"}) { Borders z; OK(!bordersFromText(bad, z)); }
+    // Sorting moves cells but not their borders
+    for (int r = 0; r < 3; ++r) w.setInput(s, 50 + r, 0, std::to_string(3 - r));
+    w.restyle(s, {50, 0, 50, 0}, [](Style& z) { z.bold = true; });
+    w.setBorders(s, {{50, 0, 52, 0}}, BorderChange::outside(twice));
+    w.sortRange(s, {50, 0, 52, 0}, 0, true);
+    EQ(w.display(s, 50, 0), "1"); OK(w.styleAt(s, 52, 0).bold && !w.styleAt(s, 50, 0).bold); EQ(own(50, 0), "11"); EQ(own(51, 0), "10"); EQ(own(52, 0), "14");
+}
+static void excel(const std::string& data) {
+    std::string err;
+    {   // 475 formulas that LibreOffice worked out, covering most functions
+        Workbook v; ImportReport n;
+        OK(importExcel(data + "/answers.xlsx", v, n, &err)); EQ(std::to_string(n.formulas), "475"); OK(n.saved);
+        if (n.fixedCount || n.differsCount) EQ(n.text(v), "");
+    }
+    Workbook w;
+    ImportReport r;
+    OK(importExcel(data + "/orders.xlsx", w, r, &err)); EQ(err, "");
+    EQ(std::to_string(w.order().size()), "3");
+    if (w.order().size() != 3) return;
+    const int a = w.order()[0], b = w.order()[1];
+    auto at = [&](const char* c) { return findRefs(c)[0].range; };
+    auto show = [&](const char* c, int s) { return w.display(s, at(c).r0, at(c).c0); };
+    auto in = [&](const char* c, int s) { return w.inputText(s, at(c).r0, at(c).c0); };
+    auto st = [&](const char* c) { return w.styleAt(a, at(c).r0, at(c).c0); };
+    EQ(w.sheetName(b), "Q1 & Q2"); EQ(show("A2", a), "Apple & pear"); EQ(show("A3", a), "Rich text"); EQ(show("A4", a), "two\nlines"); EQ(show("F8", a), "007"); EQ(in("F8", a), "'007"); EQ(show("G8", a), "inline"); EQ(show("D8", a), "TRUE"); EQ(show("E8", a), "#N/A");
+    // Table columns, names and shared formulas turn into cells
+    EQ(in("D3", a), "=$B3*$C3"); EQ(in("F4", a), "=B4*C4"); EQ(in("A7", a), "=SUM($D$2:$D$4)"); EQ(in("C7", a), "=SUM($D$2:$D$4)"); EQ(in("D7", a), "=C7*Lists!$A$1"); EQ(in("E7", a), "=D7+1.4"); EQ(in("A2", b), "=Orders!A7*0.5"); EQ(in("B2", b), "=Orders!$D$5");
+    EQ(show("F7", a), "Apple & pear"); EQ(show("D2", b), "27"); EQ(show("B10", a), "26");
+    // What Cells can't work out keeps Excel's value, and what builds on it still works
+    EQ(in("B9", a), "6.02"); EQ(in("C9", a), "=B9*2"); EQ(in("D9", a), "5"); EQ(show("D10", a), "5"); EQ(in("D5", a), "=SUBTOTAL(109, $D$2:$D$4)");
+    // Formulas that fill several cells, and older ones that use one cell of a range
+    EQ(in("A10", a), "=SORT(C2:C4)"); EQ(show("A12", a), "10"); OK(w.filledBy(a, 11, 0) == key(a, 9, 0)); EQ(in("C10", a), "=@INDEX(B2:C4, 2, 0)"); EQ(in("H3", a), "=@B2:B4*@C2:C4"); EQ(in("A13", a), "=LET(n, B2, n*2)"); EQ(in("B13", a), "=SUM({1,2;3,4})"); EQ(in("C13", a), "=SUM(A10#)"); EQ(show("C13", a), "15"); EQ(in("D13", a), "1.5"); EQ(show("D14", a), "11"); OK(!w.filledBy(a, 13, 3)); EQ(show("F13", a), "135");
+    EQ(std::to_string(r.fixedCount), "3"); EQ(std::to_string(r.differsCount), "1"); if (!r.differs.empty()) EQ(r.differs[0].detail, "Excel had 99, Cells gets 2");
+    EQ(std::to_string(r.formulas), "35"); OK(r.text(w).find("GETPIVOTDATA (1)") != std::string::npos); OK(r.text(w).find("1 chart\n") != std::string::npos); OK(r.text(w).find("now shows: Lists.") != std::string::npos);
+    // Looks
+    EQ(show("A8", a), "1/1/2024"); EQ(show("B8", a), "123-45-6789"); EQ(show("C8", a), "1/2"); EQ(show("B2", a), "$1.50");
+    EQ(styleToJson(st("A1")), "{\"size\":14,\"bold\":true,\"wrap\":true,\"color\":16777215,\"fill\":3102103,\"align\":2,\"valign\":2}"); EQ(styleToJson(st("A2")), "{}"); EQ(st("D5").font, "Georgia"); EQ(bordersToText(st("D5").borders), "1,-1;0,-1;7,-1;0,-1;0,-1;0"); EQ(st("Z99").format, "\"$\"#,##0.00");
+    const Sheet* s = w.sheet(a);
+    EQ(std::to_string(s->freezeRows) + std::to_string(s->freezeCols), "11"); EQ(std::to_string(s->rowSize.at(0)), "60"); EQ(std::to_string(s->rowSize.at(10)), "0"); EQ(std::to_string(s->colSize.at(2)), "0"); EQ(std::to_string(s->colSize.at(0)), "153");
+    // It saves and opens like any other workbook
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests";
+    fs::create_directories(dir);
+    const std::string p = (dir / "imported.cells").string();
+    fs::remove(p);
+    OK(w.create(p, &err)); OK(!w.canUndo()); OK(w.flush(&err)); EQ(err, "");
+    OK(w.saveAs((dir / "imported2.cells").string(), &err));
+    { Workbook v; OK(v.open(p, &err)); EQ(v.display(a, 6, 3), "2.6"); v.setInput(a, 1, 1, "2.5"); EQ(v.display(a, 6, 0), "36"); EQ(v.styleAt(a, 98, 25).format, "\"$\"#,##0.00"); }
+    fs::remove(p); fs::remove(dir / "imported2.cells");
+    // Files that aren't what they seem
+    auto bad = [&](const std::string& name, const std::string& bytes) {
+        const std::string q = (dir / name).string();
+        if (std::FILE* f = std::fopen(q.c_str(), "wb")) { std::fwrite(bytes.data(), 1, bytes.size(), f); std::fclose(f); }
+        Workbook v; ImportReport n; std::string e;
+        const bool ok = importExcel(q, v, n, &e);
+        fs::remove(q);
+        return ok ? std::string("(accepted)") : e;
+    };
+    EQ(bad("a.xlsx", "hello"), "This file is damaged, or isn't an Excel workbook."); EQ(bad("b.xlsx", ""), "This file is damaged, or isn't an Excel workbook.");
+    OK(bad("c.xls", "\xD0\xCF\x11\xE0 old").rfind("This is an older Excel file (.xls).", 0) == 0);
+    std::string full;
+    if (std::FILE* f = std::fopen((data + "/orders.xlsx").c_str(), "rb")) { char c[4096]; for (size_t n; (n = std::fread(c, 1, sizeof c, f)) > 0;) full.append(c, n); std::fclose(f); }
+    OK(bad("d.xlsx", full.substr(0, full.size() / 2)) != "(accepted)");
+    // Damage anywhere must never crash it
+    unsigned seed = 7;
+    for (int i = 0; i < 300; ++i) { std::string m = full; for (int k = 0; k < 3; ++k) { seed = seed * 1103515245 + 12345; m[(seed >> 8) % m.size()] = char(seed >> 24); } bad("e.xlsx", m); }
+}
+
+static void types() {
+    T t;
+    Workbook& w = t.wb;
+    // Reading and tidying values
+    EQ(tidyPhone("5551234567", kPhoneFormats[0]), "(555) 123-4567"); EQ(tidyPhone("1-555-123-4567 ext. 12", kPhoneFormats[1]), "+1 555-123-4567 x12"); EQ(tidyPhone("555.1234", kPhoneFormats[0]), "555-1234");
+    EQ(tidyPhone("+44 20 7946 0958", kPhoneFormats[0]), "+44 20 7946 0958"); EQ(tidyPhone("call me", kPhoneFormats[0]), "call me"); EQ(tidyPhone("(555)1234567", kPhoneFormats[2]), "555.123.4567"); EQ(tidyPhone("0123456789", kPhoneFormats[0]), "0123456789");
+    EQ(linkOf(Kind::Email, " ann@example.com "), "mailto:ann@example.com"); for (auto* x : {"ann", "ann@", "@b.co", "a@b", "a b@c.de", "a@b.co?bcc=x@y.zz", "a@b@c.de", "a@.com"}) EQ(linkOf(Kind::Email, x), "");
+    EQ(linkOf(Kind::Url, "example.com/a?b=1"), "https://example.com/a?b=1"); EQ(linkOf(Kind::Url, "http://localhost:80/x"), "http://localhost:80/x"); EQ(linkOf(Kind::Url, "https://a.org/?u=http://b.c"), "https://a.org/?u=http://b.c");
+    for (auto* x : {"javascript:alert(1)", "file:///etc/passwd", "hello", "ftp://a.com", "https://", "a b.com", "//x.com", "data:text/html,x", "user@site.com"}) EQ(linkOf(Kind::Url, x), "");
+    ColumnType m; m.kind = Kind::MultiSelect; m.add("Red"); m.add("Smith, Ann"); m.add("Blue");
+    EQ(ColumnType::join(m.parts("smith, ann,red , New one,red")), "Smith, Ann, Red, New one"); OK(m.options[0].color == kGroupColors[0] && m.options[2].color == kGroupColors[2] && m.nextColor() == kGroupColors[3]);
+    // Turning a column into a select
+    const char* rows[] = {"Status", "Open", "Done", " open ", "", "Waiting"};
+    for (int r = 0; r < 6; ++r) w.setInput(t.a, r, 0, rows[r]);
+    w.setInput(t.a, 0, 1, "Nr"); for (int r = 1; r < 6; ++r) w.setInput(t.a, r, 1, std::to_string(r));
+    EQ(std::to_string(guessHeader(w, t.a)), "1");
+    ColumnType s = w.suggestType(t.a, 0, Kind::Select, 1);
+    OK(s.options.size() == 3 && s.options[0].name == "Open" && s.options[2].name == "Waiting");
+    EQ(std::to_string(w.setColumnType(t.a, 0, s)), "0"); EQ(t.raw("A4"), "Open"); EQ(t.raw("A1"), "Status"); OK(!w.typeAt(t.a, 0, 0) && w.typeAt(t.a, 1, 0));
+    t.set("A5", "dOnE"); EQ(t.raw("A5"), "Done"); t.set("A7", "Later"); OK(w.typeAt(t.a, 1, 0)->options.size() == 4); w.undo(); OK(w.typeAt(t.a, 1, 0)->options.size() == 3 && t.raw("A7").empty());
+    // Sorting follows the options, not the alphabet
+    w.sortRange(t.a, {1, 0, 5, 1}, 0, true); EQ(t.raw("A2") + t.raw("A3") + t.raw("A4") + t.raw("A5") + t.raw("A6"), "OpenOpenDoneDoneWaiting"); w.undo();
+    // A new name reaches the cells. An option that goes leaves them alone, and doesn't come back when they move
+    s.options[0].name = "To do"; s.options.pop_back(); EQ(std::to_string(w.setColumnType(t.a, 0, s, {{"Open", "To do"}})), "1"); EQ(t.raw("A2") + t.raw("A6"), "To doWaiting");
+    w.sortRange(t.a, {1, 0, 5, 1}, 1, false); EQ(t.raw("A2"), "Waiting"); OK(w.typeAt(t.a, 1, 0)->options.size() == 2); w.undo();
+    // Filters and groups
+    View v; v.header = 1; v.groupBy = {{0, false}}; w.setView(t.a, v);
+    std::set<std::string> closed; auto a = arrange(w, t.a, {}, closed); OK(a.groups.size() == 3 && a.groups[0].label == "To do" && a.groups[0].color == s.options[0].color && a.groups[1].label == "Done"); 
+    EQ(columnChoices(w, t.a, 0, 1)[2], "Waiting"); w.setView(t.a, {});
+    // Rows and columns that move
+    w.insertLines(t.a, true, 0, 2); OK(w.sheet(t.a)->colType.at(0).header == 3); w.insertLines(t.a, false, 0, 1); OK(w.sheet(t.a)->colType.count(1) && !w.sheet(t.a)->colType.count(0)); w.undo(); w.undo(); w.deleteLines(t.a, false, 0, 1); OK(w.sheet(t.a)->colType.empty()); w.undo();
+    // Multiple select
+    w.setInput(t.a, 1, 2, "Red, Blue"); w.setInput(t.a, 2, 2, "blue"); s = w.suggestType(t.a, 2, Kind::MultiSelect, 1); OK(s.options.size() == 2); w.setColumnType(t.a, 2, s);
+    t.set("C4", "blue,green,Blue"); EQ(t.raw("C4"), "Blue, green"); v = {}; v.header = 1; v.conditions = {{2, Match::AnyOf, "red\ngreen"}}; w.setView(t.a, v); a = arrange(w, t.a, {}, closed); OK(a.matching == 2); w.setView(t.a, {});
+    // Check boxes: an empty one isn't checked
+    t.set("D2", "yes"); t.set("D3", "no"); t.set("D4", "1"); t.set("D5", "maybe"); s = {}; s.kind = Kind::Checkbox; s.header = 1; EQ(std::to_string(w.setColumnType(t.a, 3, s)), "1"); EQ(t.raw("D2") + t.raw("D3") + t.raw("D4") + t.raw("D5"), "TRUEFALSETRUEmaybe"); EQ(t.f("=COUNTIF(D2:D9,TRUE)"), "2");
+    w.clear(t.a, {199, 0, 199, 25}); w.clear(t.a, {99, 25, 99, 25});
+    v = {}; v.header = 1; v.conditions = {{3, Match::Is, "FALSE"}}; w.setView(t.a, v); a = arrange(w, t.a, {}, closed); EQ(std::to_string(a.matching), "2"); w.setView(t.a, {}); OK(columnKind(w, t.a, 3, 1) == ColumnKind::Bool);
+    // Dates
+    t.set("E2", "1/5/2027"); t.set("E3", "5"); t.set("E4", "soon"); s = w.suggestType(t.a, 4, Kind::Date, 1); EQ(s.format, "m/d/yyyy"); s.format = "yyyy-mm-dd"; EQ(std::to_string(w.setColumnType(t.a, 4, s)), "1"); EQ(t.get("E2"), "2027-01-05");
+    t.set("E5", "tomorrow"); EQ(t.f("=E5-TODAY()"), "1"); t.set("E6", "Jan 9, 2027"); EQ(t.get("E6"), "2027-01-09"); t.set("E7", "12"); EQ(t.get("E7"), "12"); OK(!w.typeAt(t.a, 6, 4)->fits(w.valueAt(t.a, 6, 4)));
+    t.set("H1", "46000"); w.copyCells(t.a, {0, 7, 0, 7}, t.a, 7, 4); EQ(t.get("E8"), "2025-12-09");
+    // Phone, email and web addresses are text, so nothing turns into a number
+    t.set("F2", "5551234567"); t.set("F3", "555 987 6543"); s = w.suggestType(t.a, 5, Kind::Phone, 1); w.setColumnType(t.a, 5, s); EQ(t.raw("F2") + t.raw("F3"), "(555) 123-4567(555) 987-6543"); t.set("F4", "0123456789"); EQ(t.raw("F4"), "0123456789"); EQ(t.in("F4"), "0123456789");
+    s.format = kPhoneFormats[2]; w.setColumnType(t.a, 5, s); EQ(t.raw("F2"), "555.123.4567"); t.set("F5", "=F2"); EQ(t.raw("F5"), "555.123.4567");
+    s = {}; s.kind = Kind::Email; s.header = 1; w.setColumnType(t.a, 6, s); t.set("G2", " ann@example.com"); EQ(t.raw("G2"), "ann@example.com"); t.set("G3", "'=x"); EQ(t.in("G3"), "'=x"); EQ(t.raw("G3"), "=x");
+    // Formatted text
+    const std::string rich = "<h2>Plan</h2><p>Call <b>Ann &amp; Bo</b></p><ul><li>one</li><li>two</li></ul>", plain = "Plan\nCall Ann & Bo\none\ntwo"; EQ(richToPlain(rich), plain);
+    s = {}; s.kind = Kind::LongText; s.header = 1; w.setColumnType(t.a, 7, s); Cell x; x.value = Value::text(plain); x.rich = std::make_shared<const std::string>(rich); w.setCell(t.a, 2, 7, x); EQ(t.f("=LEN(H3)"), std::to_string(plain.size()));
+    OK(w.replaceAll(t.a, "Bo", "<Cy>", true, false) == 1); EQ(*w.sheet(t.a)->at(2, 7).rich, "<h2>Plan</h2><p>Call <b>Ann &amp; &lt;Cy&gt;</b></p><ul><li>one</li><li>two</li></ul>"); w.undo(); EQ(*w.sheet(t.a)->at(2, 7).rich, rich);
+    OK(w.replaceAll(t.a, "Call Ann", "Ask Ann", true, false) == 1); OK(!w.sheet(t.a)->at(2, 7).rich); w.undo();
+    // All of it is in the file, also in one from an older version
+    namespace fs = std::filesystem; const auto dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir); const std::string p = (dir / "types.cells").string(); fs::remove(p); std::string err;
+    { Workbook o; OK(o.create(p, &err)); OK(o.flush(&err)); }
+    { sqlite3* db; sqlite3_open(p.c_str(), &db); int n = 1; sqlite3_exec(db, "SELECT rich FROM cell; ", nullptr, nullptr, nullptr) == SQLITE_OK ? n = 1 : n = 0; OK(n == 0); sqlite3_close(db); }
+    { Workbook o; OK(o.open(p, &err)); const int id = o.order()[0]; o.setCell(id, 2, 7, x); for (auto& [c, ty] : w.sheet(t.a)->colType) o.setColumnType(id, c, ty); OK(o.flush(&err)); EQ(err, ""); }
+    { Workbook o; OK(o.open(p, &err)); const int id = o.order()[0]; OK(o.sheet(id)->colType == w.sheet(t.a)->colType); OK(o.sheet(id)->at(2, 7).rich && *o.sheet(id)->at(2, 7).rich == rich);
+      ColumnType any; o.setColumnType(id, 0, any); o.setInput(id, 2, 7, "new"); OK(o.flush(&err)); EQ(err, ""); }
+    { Workbook o; OK(o.open(p, &err)); const int id = o.order()[0]; OK(!o.sheet(id)->colType.count(0) && o.sheet(id)->colType.count(2)); OK(!o.sheet(id)->at(2, 7).rich && valueToText(o.valueAt(id, 2, 7)) == "new"); }
+}
+
+static void numbersAndLinks() {
+    T t;
+    Workbook& w = t.wb;
+    auto make = [](Kind k, NumberLook l) { ColumnType c; c.kind = k; c.header = 1; c.setLook(l); return c; };
+    auto n = [](size_t x) { return std::to_string(x); };
+    // The settings survive the trip through the number format
+    for (Kind k : {Kind::Currency, Kind::Percent, Kind::Whole, Kind::Decimal}) for (int d : {0, 1, 2, 7}) for (auto* sym : {"$", "\u20AC", "CHF", "R$", ""}) for (int neg = 0; neg < 4; ++neg) for (bool commas : {false, true}) {
+        const bool money = k == Kind::Currency;
+        const NumberLook l{money ? sym : "", k == Kind::Whole ? 0 : d, money ? Negative(neg) : Negative::Minus, commas};
+        ColumnType c = make(k, l);
+        OK(c.look() == l); const ColumnType was = c; c.tidy(); OK(c == was);
+    }
+    auto shown = [&](NumberLook l, double v, bool* red = nullptr) { return formatValue(Value::number(v), make(Kind::Currency, l).format, red); };
+    bool red = false;
+    EQ(shown({}, 1234.5), "$1,234.50"); EQ(shown({}, -1234.5), "-$1,234.50"); EQ(shown({"$", 2, Negative::Brackets}, -5, &red), "($5.00)"); OK(!red); EQ(shown({"$", 0, Negative::RedMinus}, -5, &red), "-$5"); OK(red);
+    red = false; EQ(shown({"\u20AC", 1, Negative::RedBrackets, false}, -1234.5, &red), "(\u20AC1234.5)"); OK(red); red = false; shown({"$", 1, Negative::RedBrackets}, 5, &red); OK(!red); EQ(shown({"CHF", 2}, 5), "CHF 5.00"); EQ(shown({"\";[Red]", 2}, 5), "[Red]5.00");
+    // Currency
+    const char* money[] = {"Price", "$5", "-3.456", "\u20AC1,200", "(7)", "soon", "1/5/2027", "5 kr"};
+    for (int r = 0; r < 8; ++r) w.setInput(t.a, r, 0, std::string(r ? "'" : "") + money[r]);
+    EQ(n(w.setColumnType(t.a, 0, make(Kind::Currency, {"kr", 2, Negative::Brackets}))), "2"); EQ(t.raw("A2") + " " + t.raw("A3") + " " + t.raw("A4") + " " + t.raw("A5") + " " + t.raw("A6") + " " + t.raw("A7") + " " + t.raw("A8"), "5 -3.456 1200 -7 soon 1/5/2027 5");
+    EQ(t.get("A3"), "(kr 3.46)"); t.set("A9", "kr 12.5"); EQ(t.get("A9"), "kr 12.50"); EQ(t.in("A9"), "12.5"); t.set("A10", "=A9*2"); EQ(t.get("A10"), "kr 25.00"); OK(columnKind(w, t.a, 0, 1) == ColumnKind::Number);
+    t.set("B2", "=SUM(A9:A10)"); EQ(t.get("B2"), "kr 37.50");
+    w.undo(); w.undo(); w.undo(); w.undo(); EQ(t.get("A2"), "$5"); w.redo();
+    EQ(w.suggestType(t.a, 0, Kind::Currency, 1).look().symbol, "kr"); t.set("C2", "$1,000"); OK(w.suggestType(t.a, 2, Kind::Currency, 1).look() == NumberLook({"$", 0}));
+    // Percent
+    t.set("D2", "45"); t.set("D3", "12.5%"); w.setColumnType(t.a, 3, make(Kind::Percent, {"", 1, Negative::Minus, false})); EQ(t.get("D2") + t.get("D3"), "4500.0%12.5%"); t.set("D4", "45"); EQ(t.raw("D4"), "0.45"); EQ(t.get("D4"), "45.0%"); EQ(t.in("D4"), "45%"); t.set("D5", "7.25%"); EQ(t.raw("D5"), "0.0725"); t.set("D6", "=1/8"); EQ(t.get("D6"), "12.5%");
+    // Whole and decimal numbers. One that isn't whole shows what it really is
+    t.set("E2", "3"); t.set("E3", "3.7"); t.set("E4", "12,500"); EQ(n(w.setColumnType(t.a, 4, make(Kind::Whole, {"", 2}))), "1"); EQ(t.get("E2") + " " + t.get("E3") + " " + t.get("E4"), "3 3.7 12,500"); t.set("E5", "yes"); EQ(t.get("E5"), "yes"); OK(!w.typeAt(t.a, 4, 4)->fits(w.valueAt(t.a, 4, 4)));
+    t.set("F2", "3"); w.setColumnType(t.a, 5, make(Kind::Decimal, {"", 3, Negative::Minus, false})); EQ(t.get("F2"), "3.000"); t.set("F3", "1234.56789"); EQ(t.get("F3"), "1234.568"); EQ(t.raw("F3"), "1234.56789");
+
+    // Links
+    const char* clients[][3] = {{"Client", "City", "No"}, {"River Cafe", "Austin", "101"}, {"Smith, Ann", "Boston", "102"}, {"Oak Dental", "Austin", "103"}};
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 3; ++c) w.setInput(t.b, r, c, clients[r][c]);
+    EQ(n(w.names(t.b)->list.size()), "3"); EQ(n(w.sheet(t.b)->primary), "0");
+    const char* jobs[] = {"Client", "river cafe", "Smith, Ann,Oak dental", "Nobody", ""};
+    for (int r = 0; r < 5; ++r) w.setInput(t.a, r, 7, jobs[r]);
+    ColumnType l = w.suggestType(t.a, 7, Kind::Link, 1); EQ(n(l.target), n(t.b)); l.many = true;
+    EQ(n(w.setColumnType(t.a, 7, l)), "1"); EQ(t.raw("H2"), "River Cafe"); EQ(t.raw("H3"), "Smith, Ann, Oak Dental"); auto parts = w.linkParts(l, t.raw("H3")); OK(parts.size() == 2 && parts[0].row == 2 && parts[1].row == 3); OK(w.linkParts(l, "Nobody")[0].row == -1);
+    // A new name reaches the links, in one step
+    t.set("A2", "River House", t.b); EQ(t.raw("H2"), "River House"); w.undo(); EQ(t.raw("H2"), "River Cafe"); w.redo(); EQ(t.raw("H2"), "River House"); t.set("A2", "river house", t.b); EQ(t.raw("H2"), "river house"); t.set("A2", "River Cafe", t.b);
+    // Sorting, new rows and new columns there change nothing here
+    const std::string before = t.raw("H2") + t.raw("H3");
+    w.sortRange(t.b, {1, 0, 3, 2}, 0, false); EQ(t.raw("H2") + t.raw("H3"), before); w.undo(); w.insertLines(t.b, true, 2, 1); EQ(t.raw("H2") + t.raw("H3"), before); w.undo(); w.insertLines(t.b, false, 0, 1); EQ(n(w.sheet(t.b)->primary), "1"); EQ(t.raw("H2") + t.raw("H3"), before); OK(w.linkParts(l, "River Cafe")[0].row == 1); w.undo();
+    w.deleteLines(t.b, true, 1, 1); EQ(t.raw("H2") + t.raw("H3"), before); OK(w.linkParts(l, "River Cafe")[0].row == -1); w.undo(); OK(w.linkParts(l, "River Cafe")[0].row == 1);
+    // Another primary column: links show the same rows by their new names, and numbers stay numbers
+    w.setPrimary(t.b, 2); EQ(t.raw("H2") + " " + t.raw("H3"), "101 102, 103"); OK(w.valueAt(t.a, 1, 7).isNumber()); EQ(t.get("H2"), "101"); EQ(t.f("=VLOOKUP(H2,'Q1 Sales'!C1:C4,1,FALSE)"), "101"); w.undo(); w.undo(); EQ(t.raw("H2") + t.raw("H3"), before); w.setPrimary(t.b, 2); t.set("H5", "103"); OK(w.valueAt(t.a, 4, 7).isNumber()); w.undo(); w.undo();
+    w.moveCells(t.b, {0, 0, kMaxRows - 1, 0}, t.b, 0, 4); EQ(n(w.sheet(t.b)->primary), "4"); EQ(t.raw("H2"), "River Cafe"); w.undo();
+    // Filters and choices see each link
+    std::set<std::string> closed; View v; v.header = 1; v.conditions = {{7, Match::AnyOf, "oak dental"}}; w.setView(t.a, v); EQ(n(arrange(w, t.a, {}, closed).matching), "1"); w.setView(t.a, {}); auto ch = columnChoices(w, t.a, 7, 1); OK(std::find(ch.begin(), ch.end(), "Smith, Ann") != ch.end());
+    // Links that go on: a name that is itself a link
+    const int c = w.addSheet("Notes"); w.setInput(c, 0, 0, "Row"); w.setInput(c, 1, 0, "River Cafe"); ColumnType l2 = l; l2.many = false; l2.target = t.a; w.setPrimary(t.a, 7); w.setColumnType(c, 0, l2); EQ(t.raw("A2", c), "River Cafe"); t.set("A2", "Riverside", t.b); EQ(t.raw("H2"), "Riverside"); EQ(t.raw("A2", c), "Riverside"); w.undo(); EQ(t.raw("A2", c), "River Cafe");
+    // New rows, copies and sheets that go
+    EQ(n(w.addRow(t.b, "=New")), "4"); EQ(t.raw("A5", t.b), "=New"); w.undo(); w.setColumnType(t.b, 5, [&] { ColumnType s = l; s.target = t.b; return s; }()); const int copy = w.duplicateSheet(t.b); EQ(n(w.sheet(copy)->colType.at(5).target), n(copy)); w.undo();
+    w.removeSheet(t.b); EQ(t.raw("H2"), "River Cafe"); OK(w.linkParts(l, "River Cafe")[0].row == -1); w.undo(); OK(w.linkParts(l, "River Cafe")[0].row == 1);
+    // In the file
+    namespace fs = std::filesystem; const auto dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir); const std::string p = (dir / "links.cells").string(); fs::remove(p); std::string err;
+    { Workbook o; OK(o.create(p, &err)); const int a = o.order()[0], b = o.addSheet("Clients"); for (int r = 0; r < 4; ++r) for (int k = 0; k < 3; ++k) o.setInput(b, r, k, clients[r][k]); o.setPrimary(b, 1); for (auto& [k, ty] : w.sheet(t.a)->colType) { ColumnType q = ty; if (q.kind == Kind::Link) q.target = b; o.setColumnType(a, k, q); } OK(o.flush(&err)); EQ(err, ""); }
+    { Workbook o; OK(o.open(p, &err)); const int a = o.order()[0], b = o.order()[1]; EQ(n(o.sheet(b)->primary), "1"); OK(o.sheet(a)->colType.at(7).target == b && o.sheet(a)->colType.at(7).many); OK(o.sheet(a)->colType.at(0) == w.sheet(t.a)->colType.at(0)); o.setPrimary(b, 0); OK(o.flush(&err)); }
+    { Workbook o; OK(o.open(p, &err)); EQ(n(o.sheet(o.order()[1])->primary), "0"); }
+    // Many rows
+    Workbook big; const int s = big.order().empty() ? big.addSheet("S") : big.order()[0], u = big.addSheet("U"); big.begin(); for (int r = 0; r < 20000; ++r) { Cell x; x.value = Value::text("Row " + n(r)); big.setCell(s, r, 0, x); big.setCell(u, r, 0, x); } big.commit();
+    ColumnType lb; lb.kind = Kind::Link; lb.target = s; big.setColumnType(u, 0, lb); const auto at = std::chrono::steady_clock::now(); big.setInput(s, 5, 0, "Fresh"); const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count(); EQ(valueToText(big.valueAt(u, 5, 0)), "Fresh"); std::cout << "  ms to rename a row that 20,000 cells could link to: " << took << "\n"; OK(took < 1000);
+}
+
+static void speed() {
+    using C = std::chrono::steady_clock;
+    auto ms = [](C::time_point t) { return std::chrono::duration<double, std::milli>(C::now() - t).count(); };
+    namespace fs = std::filesystem;
+    const std::string p = (fs::temp_directory_path() / "cells-tests" / "big.cells").string();
+    fs::remove(p);
+    std::string err;
+    int a;
+    {
+        Workbook w; OK(w.create(p, &err)); a = w.order()[0];
+        auto t = C::now(); w.begin();
+        for (int r = 0; r < 100000; ++r) for (int c = 0; c < 10; ++c) { Cell x; x.value = Value::number(r + c); w.setCell(a, r, c, x); }
+        w.commit(); std::printf("  1,000,000 cells entered: %.0f ms\n", ms(t));
+        t = C::now(); w.begin(); w.setInput(a, 0, 10, "=A1*$M$1+B1"); w.fill(a, {0, 10, 0, 10}, {0, 10, 99999, 10}); w.commit(); std::printf("  100,000 formulas entered: %.0f ms\n", ms(t));
+        t = C::now(); w.setInput(a, 0, 12, "3"); std::printf("  100,000 formulas recalculated: %.0f ms\n", ms(t)); EQ(valueToText(w.valueAt(a, 99999, 10)), "399997");
+        t = C::now(); w.setInput(a, 0, 13, "=N3+1"); w.fill(a, {0, 13, 0, 13}, {0, 13, 99999, 13}); std::printf("  a chain of 100,000 formulas: %.0f ms\n", ms(t));
+        t = C::now(); w.setInput(a, 5, 0, "9"); std::printf("  one small edit: %.2f ms\n", ms(t));
+        t = C::now(); w.insertLines(a, true, 1, 1); std::printf("  insert a row near the top: %.0f ms\n", ms(t)); EQ(w.inputText(a, 100000, 10), "=A100001*$M$1+B100001");
+        t = C::now(); w.undo(); std::printf("  undo that: %.0f ms\n", ms(t));
+        t = C::now(); OK(w.flush(&err)); std::printf("  finish saving in the background: %.0f ms\n", ms(t));
+        w.begin(); for (int r = 0; r < 100000; ++r) { Cell x; x.value = Value::text("Option " + std::to_string(r % 150)); w.setCell(a, r, 11, x); } w.commit();
+        t = C::now(); const auto st = w.suggestType(a, 11, Kind::Select, 0); EQ(std::to_string(w.setColumnType(a, 11, st)), "0"); std::printf("  100,000 cells made a select: %.0f ms\n", ms(t));
+        t = C::now(); w.sortRange(a, {0, 0, 99999, 11}, 11, true); std::printf("  sort by it: %.0f ms\n", ms(t)); w.undo(); w.undo(); w.undo();
+    }
+    auto t = C::now(); Workbook w; OK(w.open(p, &err)); std::printf("  open it again (1,200,000 cells): %.0f ms\n", ms(t)); EQ(valueToText(w.valueAt(a, 99999, 10)), "399997");
+}
+
+static void excelBorders(const std::string& dir) {
+    Workbook w; ImportReport r; std::string err;
+    OK(importExcel(dir + "/borders.xlsx", w, r, &err)); EQ(err, "");
+    const int s = w.order()[0];
+    for (int k = 1; k < kLineKinds; ++k) {
+        const int row = 2 * k - 1;
+        const LineKind kind = lineKind(w.display(s, row, 1));
+        const Borders& b = w.styleAt(s, row, 1).borders;
+        OK(kind == LineKind(k)); for (auto& l : b.side) OK(l.kind == kind);
+        EQ(std::to_string(b.side[Top].color), std::to_string(0xB3261E)); EQ(std::to_string(b.side[Bottom].color), "-1"); EQ(std::to_string(b.side[Left].color), "-1"); EQ(std::to_string(b.side[Right].color), std::to_string(0x4F81BD));
+    }
+    EQ(bordersToText(w.styleAt(s, 1, 3).borders), "0,-1;0,-1;0,-1;0,-1;4,2056132;1"); EQ(bordersToText(w.styleAt(s, 3, 3).borders), "0,-1;0,-1;0,-1;0,-1;13,-1;3"); OK(!w.styleAt(s, 5, 3).borders.any());
+}
+
+int main(int argc, char**) {
+    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
+    if (argc > 1) speed();
+    std::cout << passed << " passed, " << failed << " failed\n";
+    return failed ? 1 : 0;
+}

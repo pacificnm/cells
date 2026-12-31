@@ -1,0 +1,499 @@
+#include "storage.h"
+
+#include <sqlite3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+
+namespace cells {
+
+static constexpr int kAppId = 0x43454C4C;  // "CELL"
+static constexpr int kVersion = 1;
+
+static const char* const kSchema = R"(
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT) STRICT;
+CREATE TABLE tab (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('sheet', 'table')),
+  name TEXT NOT NULL, position REAL NOT NULL,
+  freeze_rows INTEGER NOT NULL DEFAULT 0, freeze_cols INTEGER NOT NULL DEFAULT 0) STRICT;
+CREATE TABLE style (id INTEGER PRIMARY KEY, json TEXT NOT NULL) STRICT;
+CREATE TABLE cell (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE,
+  row INTEGER NOT NULL, col INTEGER NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('blank', 'number', 'text', 'bool', 'error')),
+  value ANY, formula TEXT, style_id INTEGER REFERENCES style(id),
+  PRIMARY KEY (sheet_id, row, col)) STRICT, WITHOUT ROWID;
+CREATE TABLE axis (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE,
+  axis TEXT NOT NULL CHECK (axis IN ('row', 'col')), idx INTEGER NOT NULL,
+  size INTEGER, style_id INTEGER REFERENCES style(id), title TEXT,
+  PRIMARY KEY (sheet_id, axis, idx)) STRICT, WITHOUT ROWID;
+CREATE TABLE script (id INTEGER PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL) STRICT;
+)";
+
+namespace {
+struct Stmt {
+    sqlite3_stmt* s = nullptr;
+    Stmt(sqlite3* db, const char* sql) { sqlite3_prepare_v2(db, sql, -1, &s, nullptr); }
+    ~Stmt() { sqlite3_finalize(s); }
+    Stmt(const Stmt&) = delete;
+    bool step() { return s && sqlite3_step(s) == SQLITE_ROW; }
+    bool exec() { const bool ok = s && sqlite3_step(s) == SQLITE_DONE; sqlite3_reset(s); sqlite3_clear_bindings(s); return ok; }
+    void bind(int i, int64_t v) { sqlite3_bind_int64(s, i, v); }
+    void bind(int i, const std::string& v) { sqlite3_bind_text(s, i, v.data(), int(v.size()), SQLITE_TRANSIENT); }
+    int64_t num(int i) { return sqlite3_column_int64(s, i); }
+    std::string text(int i) {
+        const auto* p = reinterpret_cast<const char*>(sqlite3_column_text(s, i));
+        return p ? std::string(p, sqlite3_column_bytes(s, i)) : std::string();
+    }
+    bool null(int i) { return sqlite3_column_type(s, i) == SQLITE_NULL; }
+};
+bool sql(sqlite3* db, const char* sql) { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; }
+// Files from before 0.4 have no column titles.
+bool hasTitles(sqlite3* db) { Stmt s(db, "SELECT title FROM axis LIMIT 0"); return s.s; }
+// Files from before 0.5 have no filters or groups. The tables come with the first one.
+bool hasViews(sqlite3* db) { Stmt s(db, "SELECT sheet_id FROM view LIMIT 0"), r(db, "SELECT sheet_id FROM view_rule LIMIT 0"); return s.s && r.s; }
+const char* const kViews = R"(
+CREATE TABLE IF NOT EXISTS view (
+  sheet_id INTEGER PRIMARY KEY REFERENCES tab(id) ON DELETE CASCADE,
+  header_rows INTEGER NOT NULL, match TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS view_rule (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+  kind TEXT NOT NULL, parent INTEGER, col INTEGER, op TEXT NOT NULL, value TEXT,
+  PRIMARY KEY (sheet_id, seq)) STRICT, WITHOUT ROWID;
+)";
+// Files from before 0.8 have no column types or formatted text.
+bool hasTypes(sqlite3* db) { Stmt s(db, "SELECT sheet_id FROM column_type LIMIT 0"), o(db, "SELECT sheet_id FROM column_option LIMIT 0"); return s.s && o.s; }
+bool hasRich(sqlite3* db) { Stmt s(db, "SELECT rich FROM cell LIMIT 0"); return s.s; }
+const char* const kTypes = R"(
+CREATE TABLE IF NOT EXISTS column_type (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE, col INTEGER NOT NULL,
+  kind TEXT NOT NULL, header_rows INTEGER NOT NULL, format TEXT,
+  PRIMARY KEY (sheet_id, col)) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS column_option (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE, col INTEGER NOT NULL, seq INTEGER NOT NULL,
+  name TEXT NOT NULL, color INTEGER NOT NULL,
+  PRIMARY KEY (sheet_id, col, seq)) STRICT, WITHOUT ROWID;
+)";
+// Files from before 0.10 have no primary columns: it is the first one.
+bool hasPrimary(sqlite3* db) { Stmt s(db, "SELECT primary_col FROM tab LIMIT 0"); return s.s; }
+int pragma(sqlite3* db, const char* sql) { Stmt s(db, sql); return s.step() ? int(s.num(0)) : 0; }
+}  // namespace
+
+std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, std::string* error) {
+    if (error) error->clear();
+    auto fail = [&](const std::string& m) { if (error) *error = m; return nullptr; };
+    auto st = std::make_unique<Storage>();
+    const int flags = create ? SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE : SQLITE_OPEN_READWRITE;
+    if (sqlite3_open_v2(path.c_str(), &st->db_, flags | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK)
+        return fail(std::string("Cells couldn't open this file: ") + (st->db_ ? sqlite3_errmsg(st->db_) : "out of memory"));
+    sqlite3* db = st->db_;
+    // Files can come from anyone, so nothing stored in the database's structure gets to run.
+    sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, nullptr);
+    sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr);
+    sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_TRIGGER, 0, nullptr);
+    sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_VIEW, 0, nullptr);
+    sql(db, "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON;");
+    if (create) {
+        const std::string head = "BEGIN EXCLUSIVE; PRAGMA application_id=" + std::to_string(kAppId) + "; PRAGMA user_version=" + std::to_string(kVersion) + ";";
+        if (!sql(db, head.c_str()) || !sql(db, kSchema) || !sql(db, "COMMIT")) return fail(std::string("Cells couldn't create this file: ") + sqlite3_errmsg(db));
+    } else {
+        if (!sql(db, "BEGIN IMMEDIATE; COMMIT")) {
+            const int rc = sqlite3_errcode(db) & 0xFF;
+            if (rc == SQLITE_BUSY) return fail("This workbook is already open in another window.");
+            if (rc == SQLITE_READONLY) return fail("This file is read-only. Make a copy you can change, then open that.");
+            if (rc == SQLITE_NOTADB) return fail("This isn't a Cells workbook.");
+            return fail(std::string("Cells couldn't open this file: ") + sqlite3_errmsg(db));
+        }
+        if (pragma(db, "PRAGMA application_id") != kAppId) return fail("This isn't a Cells workbook.");
+        if (pragma(db, "PRAGMA user_version") > kVersion) return fail("This workbook was made with a newer version of Cells. Update Cells to open it.");
+    }
+    st->thread_ = std::thread([p = st.get()] { p->run(); });
+    return st;
+}
+Storage::~Storage() {
+    if (thread_.joinable()) {
+        { std::lock_guard g(mu_); stop_ = true; }
+        wake_.notify_all();
+        thread_.join();
+    }
+    sqlite3_close(db_);
+}
+
+bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spilled, std::string* error) {
+    wb.nextSheet_ = 1;
+    std::vector<int> styleOf(1, 0);  // file style id -> our id
+    {
+        Stmt s(db_, "SELECT id, json FROM style ORDER BY id");
+        while (s.step()) {
+            const int64_t id = s.num(0);
+            if (id < 1 || id > 1000000) continue;
+            if (int64_t(styleOf.size()) <= id) styleOf.resize(id + 1, 0);
+            styleOf[id] = wb.internStyle(styleFromJson(s.text(1)));
+        }
+    }
+    auto style = [&](Stmt& s, int col) { const int64_t i = s.null(col) ? 0 : s.num(col); return i > 0 && i < int64_t(styleOf.size()) ? styleOf[i] : 0; };
+    {
+        Stmt s(db_, "SELECT id, name, freeze_rows, freeze_cols FROM tab WHERE kind='sheet' ORDER BY position, id");
+        while (s.step()) {
+            const int64_t id = s.num(0);
+            if (id < 1 || id > 1000000) continue;
+            auto sh = std::make_shared<Sheet>();
+            sh->id = int(id);
+            sh->name = s.text(1);
+            if (!validSheetName(sh->name) || wb.sheetByName(sh->name)) sh->name = wb.uniqueName("Sheet");
+            sh->freezeRows = int(std::clamp<int64_t>(s.num(2), 0, 100));
+            sh->freezeCols = int(std::clamp<int64_t>(s.num(3), 0, 100));
+            wb.sheets_[sh->id] = sh;
+            wb.order_.push_back(sh->id);
+            wb.nextSheet_ = std::max(wb.nextSheet_, sh->id + 1);
+        }
+    }
+    {
+        Stmt s(db_, "SELECT value FROM meta WHERE key='next_sheet'");
+        if (s.step()) wb.nextSheet_ = std::max(wb.nextSheet_, std::clamp(std::atoi(s.text(0).c_str()), 1, 1000001));
+    }
+    {
+        Stmt s(db_, hasTitles(db_) ? "SELECT sheet_id, axis, idx, size, style_id, title FROM axis" : "SELECT sheet_id, axis, idx, size, style_id, NULL FROM axis");
+        while (s.step()) {
+            const auto i = wb.sheets_.find(int(s.num(0)));
+            const bool row = s.text(1) == "row";
+            const int64_t k = s.num(2);
+            if (i == wb.sheets_.end() || k < 0 || k >= (row ? kMaxRows : kMaxCols)) continue;
+            Sheet& sh = *i->second;
+            if (!s.null(3)) (row ? sh.rowSize : sh.colSize)[int(k)] = int(std::clamp<int64_t>(s.num(3), 0, 2000));
+            if (const int st = style(s, 4)) (row ? sh.rowStyle : sh.colStyle)[int(k)] = st;
+            if (!row && !s.null(5)) if (const std::string t = s.text(5); !t.empty()) sh.colTitle[int(k)] = t.substr(0, 1000);
+        }
+    }
+    if (hasViews(db_)) {
+        Stmt s(db_, "SELECT sheet_id, header_rows, match FROM view");
+        while (s.step()) if (const auto i = wb.sheets_.find(int(s.num(0))); i != wb.sheets_.end()) {
+            i->second->view.header = int(std::clamp<int64_t>(s.num(1), 0, 100));
+            i->second->view.all = s.text(2) != "any";
+        }
+        std::map<std::pair<int, int64_t>, size_t> sets;  // sheet and seq of a set of conditions -> its place
+        Stmt q(db_, "SELECT sheet_id, seq, kind, parent, col, op, value FROM view_rule ORDER BY sheet_id, seq");
+        while (q.step()) {
+            const auto i = wb.sheets_.find(int(q.num(0)));
+            if (i == wb.sheets_.end()) continue;
+            View& v = i->second->view;
+            const std::string kind = q.text(2), op = q.text(5);
+            const int64_t col = q.num(4);
+            if (kind == "set") { sets[{i->first, q.num(1)}] = v.sets.size(); v.sets.push_back({op != "any", {}}); continue; }
+            if (col < 0 || col >= kMaxCols) continue;
+            if (kind == "group") { if (v.groupBy.size() < kMaxGroupBy) v.groupBy.push_back({int(col), op == "desc"}); continue; }
+            if (kind == "color") {
+                if (op.size() == 7 && op[0] == '#' && op.find_first_not_of("0123456789abcdef", 1) == op.npos) v.setColor(int(col), q.text(6), int(std::strtol(op.c_str() + 1, nullptr, 16)));
+                continue;
+            }
+            Condition c{int(col), Match::Is, q.text(6)};
+            if (kind != "condition" || !matchFromName(op, c.op)) continue;
+            if (q.null(3)) v.conditions.push_back(c);
+            else if (const auto p = sets.find({i->first, q.num(3)}); p != sets.end()) v.sets[p->second].conditions.push_back(c);
+        }
+        for (auto& [id, sh] : wb.sheets_) if (sh->view.empty()) { View none; none.colors = std::move(sh->view.colors); sh->view = std::move(none); }
+    }
+    if (hasPrimary(db_)) {
+        Stmt s(db_, "SELECT id, primary_col FROM tab WHERE primary_col IS NOT NULL");
+        while (s.step()) if (const auto i = wb.sheets_.find(int(s.num(0))); i != wb.sheets_.end()) i->second->primary = int(std::clamp<int64_t>(s.num(1), 0, kMaxCols - 1));
+    }
+    if (hasTypes(db_)) {
+        Stmt s(db_, "SELECT sheet_id, col, kind, header_rows, format FROM column_type");
+        while (s.step()) {
+            const auto i = wb.sheets_.find(int(s.num(0)));
+            const int64_t c = s.num(1);
+            ColumnType t;
+            if (i == wb.sheets_.end() || c < 0 || c >= kMaxCols || !kindFromName(s.text(2), t.kind) || t.kind == Kind::Any) continue;
+            t.header = int(std::clamp<int64_t>(s.num(3), 0, 100));
+            t.setSettings(s.text(4).substr(0, 255));
+            i->second->colType[int(c)] = t;
+        }
+        Stmt o(db_, "SELECT sheet_id, col, name, color FROM column_option ORDER BY sheet_id, col, seq");
+        while (o.step()) if (const auto i = wb.sheets_.find(int(o.num(0))); i != wb.sheets_.end())
+            if (const auto t = i->second->colType.find(int(o.num(1))); t != i->second->colType.end() && t->second.options.size() < 1000) t->second.options.push_back({o.text(2), int(o.num(3) & 0xFFFFFF)});
+        for (auto& [id, sh] : wb.sheets_) for (auto& [c, t] : sh->colType) t.tidy();
+    }
+    {
+        Stmt s(db_, hasRich(db_) ? "SELECT sheet_id, row, col, type, value, formula, style_id, rich FROM cell ORDER BY sheet_id, row, col"
+                                 : "SELECT sheet_id, row, col, type, value, formula, style_id, NULL FROM cell ORDER BY sheet_id, row, col");
+        Sheet* sh = nullptr;
+        int64_t cur = -1;
+        while (s.step()) {
+            if (s.num(0) != cur) {
+                cur = s.num(0);
+                const auto i = wb.sheets_.find(int(cur));
+                sh = i == wb.sheets_.end() ? nullptr : i->second.get();
+            }
+            const int64_t r = s.num(1), c = s.num(2);
+            if (!sh || r < 0 || r >= kMaxRows || c < 0 || c >= kMaxCols) continue;
+            Cell x;
+            const std::string t = s.text(3);
+            if (t == "number") x.value = Value::number(sqlite3_column_double(s.s, 4));
+            else if (t == "text") x.value = Value::text(s.text(4));
+            else if (t == "bool") x.value = Value::boolean(s.num(4) != 0);
+            else if (t == "error") {
+                const std::string e = s.text(4);
+                const size_t nl = e.find('\n');
+                Err k = Err::Value;
+                errFromText(e.substr(0, nl), k);
+                x.value = Value::error(k, nl == e.npos ? "" : e.substr(nl + 1));
+            }
+            if (const std::string f = s.text(5); !f.empty() && f[0] == '^') {  // "^row,column" of the formula that fills it
+                int br = -1, bc = -1;
+                x.spilled = std::sscanf(f.c_str(), "^%d,%d", &br, &bc) == 2 && br >= 0 && br < kMaxRows && bc >= 0 && bc < kMaxCols;
+                if (x.spilled) spilled.emplace_back(key(int(cur), int(r), int(c)), key(int(cur), br, bc));
+            } else if (!s.null(5)) {
+                x.formula = parseFormula(s.text(5), {}, true).expr;
+                if (!x.formula) { x.value = Value::error(Err::Name, "Cells couldn't read this formula"); x.formula = refError(); }
+            }
+            x.style = style(s, 6);
+            if (!s.null(7) && x.value.isText()) if (std::string t = s.text(7); richToPlain(t) == x.value.str()) x.rich = std::make_shared<const std::string>(std::move(t));
+            sh->set(int(r), int(c), std::move(x));
+        }
+    }
+    {
+        Stmt s(db_, "SELECT id, name, source FROM script ORDER BY id");
+        while (s.step()) {
+            wb.scripts_.push_back({int(s.num(0)), s.text(1), s.text(2)});
+            wb.nextScript_ = std::max(wb.nextScript_, int(s.num(0)) + 1);
+        }
+    }
+    if (const int rc = sqlite3_errcode(db_); rc != SQLITE_OK && rc != SQLITE_DONE && rc != SQLITE_ROW) {
+        if (error) *error = std::string("This workbook is damaged: ") + sqlite3_errmsg(db_);
+        return false;
+    }
+    if (wb.order_.empty()) { if (error) *error = "This workbook has no sheets."; return false; }
+    // Style ids in memory follow their order in the file. If they don't match, write them again.
+    bool same = true;
+    for (size_t i = 0; i < styleOf.size(); ++i) same = same && styleOf[i] == int(i);
+    remember(wb);
+    if (!same) {
+        savedStyles_ = 1;
+        for (auto& [id, sh] : saved_) { auto e = std::make_shared<Sheet>(); e->id = id; e->name = sh->name; sh = e; }
+    }
+    return true;
+}
+
+void Storage::remember(const Workbook& wb) {
+    saved_.clear();
+    for (auto& [id, s] : wb.sheets_) saved_[id] = std::make_shared<Sheet>(*s);
+    savedOrder_ = wb.order_;
+    savedScripts_ = wb.scripts_;
+    savedStyles_ = wb.styles_.size();
+}
+
+void Storage::save(const Workbook& wb) {
+    Job j;
+    for (size_t i = savedStyles_; i < wb.styles_.size(); ++i) j.styles.emplace_back(int(i), styleToJson(wb.styles_[i]));
+    for (auto& [id, s] : saved_) if (!wb.sheets_.count(id)) j.removed.push_back(id);
+    static const Sheet none;
+    for (auto& [id, s] : wb.sheets_) {
+        const auto old = saved_.find(id);
+        const Sheet& before = old == saved_.end() ? none : *old->second;
+        Sheet::diff(before, *s, [&, id = id](int r, int c, const Cell&, const Cell& now) { j.cells.push_back({id, r, c, now, now.spilled ? wb.filledBy(id, r, c).value_or(0) : 0}); });
+        if (!before.sameLayout(*s)) j.layouts.push_back(std::make_shared<Sheet>(*s));
+    }
+    bool tabs = wb.order_ != savedOrder_;
+    for (int id : wb.order_) {
+        const auto old = saved_.find(id);
+        const Sheet& s = *wb.sheets_.at(id);
+        tabs = tabs || old == saved_.end() || old->second->name != s.name || old->second->freezeRows != s.freezeRows || old->second->freezeCols != s.freezeCols;
+    }
+    if (tabs) {
+        int pos = 0;
+        for (int id : wb.order_) { const Sheet& s = *wb.sheets_.at(id); j.tabs.emplace_back(id, s.name, pos++, s.freezeRows, s.freezeCols); }
+    }
+    if (wb.scripts_ != savedScripts_) { j.scripts = true; j.scriptRows = wb.scripts_; }
+    if (j.cells.empty() && j.layouts.empty() && !tabs && j.removed.empty() && j.styles.empty() && !j.scripts) return;
+    remember(wb);
+    { std::lock_guard g(mu_); jobs_.push_back(std::move(j)); }
+    wake_.notify_all();
+}
+
+void Storage::run() {
+    std::unique_lock l(mu_);
+    for (;;) {
+        wake_.wait(l, [&] { return stop_ || !jobs_.empty(); });
+        if (jobs_.empty()) return;
+        working_ = true;
+        const Job& j = jobs_.front();  // stays queued until it is safely written
+        l.unlock();
+        std::string e;
+        const bool ok = write(j, e);
+        l.lock();
+        error_ = e;
+        working_ = false;
+        if (ok) { jobs_.pop_front(); if (jobs_.empty()) idle_.notify_all(); }
+        else {
+            idle_.notify_all();
+            if (stop_) return;
+            wake_.wait_for(l, std::chrono::seconds(3), [&] { return stop_; });  // a full disk, perhaps: try again
+        }
+    }
+}
+
+bool Storage::write(const Job& j, std::string& error) {
+    auto fail = [&] { error = sqlite3_errmsg(db_); if (error == "not an error") error = "couldn't write to the file"; sql(db_, "ROLLBACK"); return false; };
+    if (!sql(db_, "BEGIN IMMEDIATE")) return fail();
+    if (!j.styles.empty()) {
+        Stmt s(db_, "INSERT OR REPLACE INTO style (id, json) VALUES (?, ?)");
+        for (auto& [id, js] : j.styles) { s.bind(1, id); s.bind(2, js); if (!s.exec()) return fail(); }
+    }
+    for (int id : j.removed) { Stmt s(db_, "DELETE FROM tab WHERE id=?"); s.bind(1, id); if (!s.exec()) return fail(); }
+    if (!j.tabs.empty()) {
+        Stmt s(db_, "INSERT INTO tab (id, kind, name, position, freeze_rows, freeze_cols) VALUES (?, 'sheet', ?, ?, ?, ?) "
+                    "ON CONFLICT (id) DO UPDATE SET name=excluded.name, position=excluded.position, freeze_rows=excluded.freeze_rows, freeze_cols=excluded.freeze_cols");
+        int next = 0;
+        for (auto& [id, name, pos, fr, fc] : j.tabs) {
+            s.bind(1, id); s.bind(2, name); sqlite3_bind_double(s.s, 3, pos); s.bind(4, fr); s.bind(5, fc);
+            if (!s.exec()) return fail();
+            next = std::max(next, id + 1);
+        }
+        // Ids of deleted sheets are never used again, so old references can't point at a new sheet.
+        Stmt m(db_, "INSERT INTO meta VALUES ('next_sheet', ?1) ON CONFLICT (key) DO UPDATE SET value=max(CAST(value AS INTEGER), CAST(?1 AS INTEGER)) || ''");
+        m.bind(1, std::to_string(next));
+        if (!m.exec()) return fail();
+    }
+    {
+        Stmt del(db_, "DELETE FROM cell WHERE sheet_id=? AND row=? AND col=?");
+        bool rich = hasRich(db_);
+        if (!rich && std::any_of(j.cells.begin(), j.cells.end(), [](auto& c) { return bool(c.cell.rich); })) { if (!sql(db_, "ALTER TABLE cell ADD COLUMN rich TEXT")) return fail(); rich = true; }
+        Stmt ins(db_, rich ? "INSERT OR REPLACE INTO cell (sheet_id, row, col, type, value, formula, style_id, rich) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                           : "INSERT OR REPLACE INTO cell (sheet_id, row, col, type, value, formula, style_id) VALUES (?, ?, ?, ?, ?, ?, ?)");
+        for (auto& c : j.cells) {
+            Stmt& s = c.cell.empty() ? del : ins;
+            s.bind(1, c.sheet); s.bind(2, c.row); s.bind(3, c.col);
+            if (!c.cell.empty()) {
+                static const char* const names[] = {"blank", "number", "text", "bool", "error"};
+                const Value& v = c.cell.value;
+                sqlite3_bind_text(s.s, 4, names[int(v.type())], -1, SQLITE_STATIC);
+                if (v.isNumber()) sqlite3_bind_double(s.s, 5, v.num());
+                else if (v.isText()) s.bind(5, v.str());
+                else if (v.isBool()) s.bind(5, int64_t(v.boolean()));
+                else if (v.isError()) s.bind(5, std::string(errText(v.err())) + (v.str().empty() ? "" : "\n" + v.str()));
+                if (c.by) s.bind(6, "^" + std::to_string(keyRow(c.by)) + "," + std::to_string(keyCol(c.by)));
+                if (c.cell.formula) s.bind(6, printFormula(c.cell.formula, {}, true));
+                if (c.cell.style) s.bind(7, c.cell.style);
+                if (c.cell.rich) s.bind(8, *c.cell.rich);
+            }
+            if (!s.exec()) return fail();
+        }
+    }
+    if (!j.layouts.empty() && !hasTitles(db_) && !sql(db_, "ALTER TABLE axis ADD COLUMN title TEXT")) return fail();
+    for (auto& sh : j.layouts) {
+        Stmt d(db_, "DELETE FROM axis WHERE sheet_id=?");
+        d.bind(1, sh->id);
+        if (!d.exec()) return fail();
+        Stmt s(db_, "INSERT INTO axis (sheet_id, axis, idx, size, style_id, title) VALUES (?, ?, ?, ?, ?, ?)");
+        for (int k = 0; k < 2; ++k) {
+            const auto &sizes = k ? sh->colSize : sh->rowSize, &styles = k ? sh->colStyle : sh->rowStyle;
+            std::map<int, std::pair<int, int>> m;
+            for (auto [i, v] : sizes) m[i] = {v, 0};
+            for (auto [i, v] : styles) { auto [it, fresh] = m.try_emplace(i, -1, 0); it->second.second = v; }
+            if (k) for (auto& [i, t] : sh->colTitle) m.try_emplace(i, -1, 0);
+            for (auto& [i, v] : m) {
+                s.bind(1, sh->id); s.bind(2, std::string(k ? "col" : "row")); s.bind(3, i);
+                if (v.first >= 0) s.bind(4, v.first);
+                if (v.second) s.bind(5, v.second);
+                if (k) if (const auto t = sh->colTitle.find(i); t != sh->colTitle.end()) s.bind(6, t->second);
+                if (!s.exec()) return fail();
+            }
+        }
+    }
+    bool primary = hasPrimary(db_);
+    for (auto& sh : j.layouts) {
+        if (!primary) { if (!sh->primary) continue; if (!sql(db_, "ALTER TABLE tab ADD COLUMN primary_col INTEGER")) return fail(); primary = true; }
+        Stmt s(db_, "UPDATE tab SET primary_col=? WHERE id=?");
+        s.bind(1, sh->primary); s.bind(2, sh->id);
+        if (!s.exec()) return fail();
+    }
+    bool types = hasTypes(db_);
+    for (auto& sh : j.layouts) {
+        if (!types) { if (sh->colType.empty()) continue; if (!sql(db_, kTypes)) return fail(); types = true; }
+        for (const char* t : {"DELETE FROM column_type WHERE sheet_id=?", "DELETE FROM column_option WHERE sheet_id=?"}) { Stmt d(db_, t); d.bind(1, sh->id); if (!d.exec()) return fail(); }
+        Stmt s(db_, "INSERT INTO column_type (sheet_id, col, kind, header_rows, format) VALUES (?, ?, ?, ?, ?)");
+        Stmt o(db_, "INSERT INTO column_option (sheet_id, col, seq, name, color) VALUES (?, ?, ?, ?, ?)");
+        for (auto& [c, t] : sh->colType) {
+            s.bind(1, sh->id); s.bind(2, c); s.bind(3, std::string(kindName(t.kind))); s.bind(4, t.header); s.bind(5, t.settings());
+            if (!s.exec()) return fail();
+            for (size_t k = 0; k < t.options.size(); ++k) {
+                o.bind(1, sh->id); o.bind(2, c); o.bind(3, int64_t(k)); o.bind(4, t.options[k].name); o.bind(5, t.options[k].color);
+                if (!o.exec()) return fail();
+            }
+        }
+    }
+    bool views = hasViews(db_);
+    for (auto& sh : j.layouts) {
+        const View& v = sh->view;
+        const bool nothing = v.empty() && v.colors.empty();
+        if (!views) { if (nothing) continue; if (!sql(db_, kViews)) return fail(); views = true; }
+        for (const char* t : {"DELETE FROM view WHERE sheet_id=?", "DELETE FROM view_rule WHERE sheet_id=?"}) { Stmt d(db_, t); d.bind(1, sh->id); if (!d.exec()) return fail(); }
+        if (nothing) continue;
+        Stmt s(db_, "INSERT INTO view (sheet_id, header_rows, match) VALUES (?, ?, ?)");
+        s.bind(1, sh->id); s.bind(2, v.header); s.bind(3, std::string(v.all ? "all" : "any"));
+        if (!s.exec()) return fail();
+        Stmt q(db_, "INSERT INTO view_rule (sheet_id, seq, kind, parent, col, op, value) VALUES (?, ?, ?, ?, ?, ?, ?)");
+        int seq = 0;
+        auto put = [&](const char* kind, int parent, int col, const std::string& op, const std::string& value) {
+            q.bind(1, sh->id); q.bind(2, seq++); q.bind(3, std::string(kind));
+            if (parent >= 0) q.bind(4, parent);
+            if (col >= 0) q.bind(5, col);
+            q.bind(6, op); q.bind(7, value);
+            return q.exec();
+        };
+        for (auto& c : v.conditions) if (!put("condition", -1, c.col, matchName(c.op), c.value)) return fail();
+        for (auto& g : v.sets) {
+            const int at = seq;
+            if (!put("set", -1, -1, g.all ? "all" : "any", {})) return fail();
+            for (auto& c : g.conditions) if (!put("condition", at, c.col, matchName(c.op), c.value)) return fail();
+        }
+        for (auto& g : v.groupBy) if (!put("group", -1, g.col, g.descending ? "desc" : "asc", {})) return fail();
+        for (auto& g : v.colors) { char hex[8]; std::snprintf(hex, sizeof hex, "#%06x", unsigned(g.color) & 0xFFFFFF); if (!put("color", -1, g.col, hex, g.value)) return fail(); }
+    }
+    if (j.scripts) {
+        if (!sql(db_, "DELETE FROM script")) return fail();
+        Stmt s(db_, "INSERT INTO script (id, name, source) VALUES (?, ?, ?)");
+        for (auto& x : j.scriptRows) { s.bind(1, x.id); s.bind(2, x.name); s.bind(3, x.source); if (!s.exec()) return fail(); }
+    }
+    return sql(db_, "COMMIT") || fail();
+}
+
+bool Storage::flush(std::string* error) {
+    std::unique_lock l(mu_);
+    if (jobs_.empty()) return true;
+    error_.clear();
+    wake_.notify_all();
+    idle_.wait(l, [&] { return jobs_.empty() || !error_.empty(); });
+    if (error) *error = error_;
+    return jobs_.empty();
+}
+std::string Storage::error() const { std::lock_guard g(mu_); return error_; }
+bool Storage::busy() const { std::lock_guard g(mu_); return !jobs_.empty(); }
+
+bool Storage::copyTo(const std::string& path, std::string* error) {
+    if (!flush(error)) return false;
+    // Write next to the destination first, so a failure can't damage a file that is already there.
+    const std::string tmp = path + ".saving";
+    std::error_code ec;
+    std::filesystem::remove(toPath(tmp), ec);
+    sqlite3* out = nullptr;
+    bool ok = sqlite3_open_v2(tmp.c_str(), &out, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK;
+    if (ok) {
+        std::lock_guard g(mu_);
+        sqlite3_backup* b = sqlite3_backup_init(out, "main", db_, "main");
+        ok = b && sqlite3_backup_step(b, -1) == SQLITE_DONE;
+        if (b) ok = sqlite3_backup_finish(b) == SQLITE_OK && ok;
+    }
+    std::string e = ok ? "" : out ? sqlite3_errmsg(out) : "out of memory";
+    sqlite3_close(out);
+    if (ok) {
+        std::filesystem::rename(toPath(tmp), toPath(path), ec);
+        if (ec) { ok = false; e = ec.message(); }
+    }
+    if (!ok) { std::filesystem::remove(toPath(tmp), ec); if (error) *error = "Cells couldn't save there: " + e; }
+    return ok;
+}
+
+}  // namespace cells

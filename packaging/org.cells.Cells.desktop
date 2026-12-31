@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Cells
+GenericName=Spreadsheet
+Comment=Work with spreadsheets and write your own functions
+Exec=cells %F
+Icon=org.cells.Cells
+Terminal=false
+Categories=Office;Spreadsheet;Qt;
+MimeType=application/x-cells-workbook;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel.sheet.macroEnabled.12;application/vnd.openxmlformats-officedocument.spreadsheetml.template;
+Keywords=spreadsheet;excel;xlsx;formula;table;
+StartupWMClass=Cells

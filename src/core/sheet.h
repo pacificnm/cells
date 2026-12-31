@@ -1,0 +1,100 @@
+// One sheet's cells, sizes and styles. Copying a sheet is cheap: copies share blocks of
+// cells until one of them changes, which is how undo and background saving work.
+#pragma once
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "border.h"
+#include "coltype.h"
+#include "formula.h"
+#include "value.h"
+#include "view.h"
+
+namespace cells {
+
+struct Cell {
+    Value value;
+    ExprPtr formula;
+    std::shared_ptr<const std::string> rich;  // the value's text with its formatting, if it has any; see coltype.h
+    int style = 0;
+    bool spilled = false;  // filled in by a formula in another cell; see Sheet::spills
+    bool empty() const { return value.isBlank() && !formula && !style; }
+    bool sameContent(const Cell& o) const { return formula == o.formula && (formula || value == o.value); }
+    bool operator==(const Cell& o) const { return spilled == o.spilled && formula == o.formula && style == o.style && value == o.value && (rich == o.rich || (rich && o.rich && *rich == *o.rich)); }
+};
+
+struct Style {
+    std::string font;    // empty: the default
+    int size = 0;        // points, 0: the default
+    bool bold = false, italic = false, underline = false, strike = false, wrap = false;
+    int color = -1, fill = -1;  // 0xRRGGBB, -1: none
+    Borders borders;
+    int align = 0;              // 0 automatic, 1 left, 2 center, 3 right
+    int valign = 0;             // 0 middle, 1 top, 2 bottom
+    std::string format;         // number format, empty: General
+    bool plain = false;         // for a cell without formatting in a row or column that has some
+    bool operator==(const Style&) const = default;
+};
+std::string styleToJson(const Style& s);
+Style styleFromJson(const std::string& json);
+
+// What a formula with several answers fills, counted from its own cell.
+struct Spill {
+    int rows = 1, cols = 1;
+    bool blocked = false;  // something is in the way, so it shows #SPILL! instead
+};
+
+class Sheet {
+public:
+    static constexpr int kBlock = 128;
+    using Block = std::array<Cell, kBlock>;
+
+    int id = 0;
+    std::string name;
+    std::map<int, int> rowSize, colSize;    // custom sizes in pixels at 100%; 0 is hidden
+    std::map<int, int> rowStyle, colStyle;
+    std::map<int, std::string> colTitle;    // shown in the header with the column's letter
+    std::map<int, ColumnType> colType;
+    int primary = 0;                        // the column that names each row, for links from other sheets
+    int freezeRows = 0, freezeCols = 0;
+    View view;                              // which rows show, and how they are grouped
+    std::map<std::pair<int, int>, Spill> spills;  // by the row and column of the formula
+
+    const Cell& at(int r, int c) const;
+    Cell& edit(int r, int c);
+    void set(int r, int c, Cell v);
+
+    int colCount() const { return int(cols_.size()); }
+    int rowBound() const;               // no cells at or past this row
+    int colRowBound(int c) const { return c < colCount() ? int(cols_[c].size()) * kBlock : 0; }
+    Range used() const;                 // tight; r1 < 0 when empty (values and formulas only)
+    const ColumnType* typeAt(int r, int c) const;  // nothing for the rows of names on top
+    int styleAt(int r, int c) const;    // the cell's own style, or its row's or column's
+
+    // Calls fn(r, c, cell) for every stored cell in the range, down each column in turn.
+    template <class F> void each(const Range& g, F fn) const {
+        for (int c = g.c0; c <= g.c1 && c < colCount(); ++c) {
+            const auto& col = cols_[c];
+            for (int b = g.r0 / kBlock; b <= g.r1 / kBlock && b < int(col.size()); ++b) {
+                if (!col[b]) continue;
+                const int lo = std::max(g.r0, b * kBlock), hi = std::min(g.r1, b * kBlock + kBlock - 1);
+                for (int r = lo; r <= hi; ++r)
+                    if (const Cell& x = (*col[b])[r - b * kBlock]; !x.empty()) fn(r, c, x);
+            }
+        }
+    }
+    // Calls fn(r, c, before, after) for cells that differ.
+    static void diff(const Sheet& a, const Sheet& b, const std::function<void(int, int, const Cell&, const Cell&)>& fn);
+    bool sameLayout(const Sheet& o) const;
+    void shift(bool rows, int at, int count);  // moves cells, sizes and styles; not references
+
+private:
+    std::vector<std::vector<std::shared_ptr<Block>>> cols_;
+};
+
+}  // namespace cells

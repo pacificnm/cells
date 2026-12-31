@@ -1,0 +1,41 @@
+# Handmade workbook, written the way Excel writes one, with saved answers.
+import zipfile,sys
+H='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+M='xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+R='http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+def rels(*a): return H+'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+''.join(f'<Relationship Id="rId{i+1}" Type="{R}{t}" Target="{g}"/>' for i,(t,g) in enumerate(a))+'</Relationships>'
+wb=H+f'''<workbook {M}><workbookPr/><sheets><sheet name="Orders" sheetId="1" r:id="rId1"/><sheet name="Q1 &amp; Q2" sheetId="2" r:id="rId2"/><sheet name="Lists" sheetId="3" state="hidden" r:id="rId3"/></sheets>
+<definedNames><definedName name="Cost_Total">Orders!$D$2:$D$4</definedName><definedName name="LeftCell">Orders!XFD1</definedName><definedName name="TaxRate">Lists!$A$1</definedName><definedName name="TaxRate" localSheetId="1">0.5</definedName><definedName name="_xlnm.Print_Area" localSheetId="0">Orders!$A$1:$E$5</definedName></definedNames><calcPr calcId="191029"/></workbook>'''
+strs=H+f'<sst {M} count="9" uniqueCount="9">'+''.join(f'<si>{s}</si>' for s in ['<t>Item</t>','<t>Price</t>','<t>Qty</t>','<t>Line total</t>','<t>Apple &amp; pear</t>','<r><t xml:space="preserve">Rich </t></r><r><rPr><b/></rPr><t>text</t></r><rPh sb="0" eb="1"><t>XX</t></rPh>','<t>two_x000D_\nlines</t>','<t>007</t>','<t>Total</t>'])+'</sst>'
+sty=H+f'''<styleSheet {M}><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="000\\-00\\-0000"/></numFmts>
+<fonts count="3"><font><sz val="11"/><color theme="1"/><name val="Calibri"/></font><font><b/><sz val="14"/><color theme="0"/><name val="Calibri"/></font><font><sz val="11"/><color rgb="FFC00000"/><name val="Georgia"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor theme="4" tint="-0.249977111117893"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color auto="1"/></top><bottom style="double"><color auto="1"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="7"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" wrapText="1"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="2" fillId="0" borderId="1" xfId="0"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="12" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
+<dxfs count="1"><dxf><font><b/></font><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf></dxfs></styleSheet>'''
+theme=H+'<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2></a:clrScheme></a:themeElements></a:theme>'
+def c(r,v=None,s=0,t=None,f=None,fa=''):
+    return f'<c r="{r}"'+(f' s="{s}"' if s else '')+(f' t="{t}"' if t else '')+'>'+(f'<f{fa}>{f}</f>' if f else f'<f{fa}/>' if fa else '')+(f'<v>{v}</v>' if v is not None else '')+'</c>'
+s1=H+f'''<worksheet {M}><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" xSplit="1" topLeftCell="B2" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>
+<cols><col min="1" max="1" width="20.7109375" customWidth="1"/><col min="3" max="3" width="0" hidden="1"/><col min="7" max="16384" width="9.1" style="2"/></cols><sheetData>
+<row r="1" ht="45" customHeight="1">{c('A1',0,1,'s')}{c('B1',1,1,'s')}{c('C1',2,1,'s')}{c('D1',3,1,'s')}</row>
+<row r="2">{c('A2',4,0,'s')}{c('B2',1.5,2)}{c('C2',10)}{c('D2',15,2,f='Sales[[#This Row],[Price]]*Sales[[#This Row],[Qty]]')}{c('F2',15,2,f='B2*C2',fa=' t="shared" ref="F2:F4" si="0"')}</row>
+<row r="3">{c('A3',5,0,'s')}{c('B3',2,2)}{c('C3',4)}{c('D3',8,2,f='Sales[[#This Row],[Price]]*Sales[[#This Row],[Qty]]')}{c('F3',8,2,fa=' t="shared" si="0"')}{c('H3',8,f='B2:B4*C2:C4')}</row>
+<row r="4">{c('A4',6,0,'s')}{c('B4',3,2)}{c('C4',1)}{c('D4',3,2,f='Sales[[#This Row],[Price]]*Sales[[#This Row],[Qty]]')}{c('F4',3,2,fa=' t="shared" si="0"')}</row>
+<row r="5">{c('A5',8,0,'s')}{c('D5',26,4,f='SUBTOTAL(109,Sales[Line total])')}</row>
+<row r="7">{c('A7',26,f='SUM(Sales[Line total])')}{c('B7',52,f='A7*2')}{c('C7',26,f='SUM(Cost_Total)')}{c('D7',2.6,f='C7*TaxRate')}{c('E7',4,f='LeftCell+1.4')}{c('F7','Apple &amp; pear',0,'str',f='_xlfn.XLOOKUP(10,Sales[Qty],Sales[Item],"none")')}</row>
+<row r="8">{c('A8',45292,3)}{c('B8',123456789,5)}{c('C8',0.5,6)}{c('D8',1,0,'b')}{c('E8','#N/A',0,'e')}{c('F8',7,0,'s')}<c r="G8" t="inlineStr"><is><t>inline</t></is></c></row>
+<row r="9">{c('A9',2,f='SUM(LEN(A2:A3))-19')}{c('B9',6.02,f='GETPIVOTDATA(D2,D4)')}{c('C9',12.04,f='B9*2')}{c('D9',5,f='[1]Sheet1!$A$1')}{c('E9',99,f='1+1')}{c('F9',100,f='E9+1')}</row>
+<row r="10">{c('A10',1,f='_xlfn._xlws.SORT(C2:C4)',fa=' t="array" ref="A10:A12"')}{c('B10',26,f='SUM(B2:B4*C2:C4)',fa=' t="array" ref="B10"')}{c('C10',4,f='INDEX(B2:C4,2,0)')}{c('D10',5,f='C10+1')}{c('E10',40000,3,f='TODAY()')}{c('F10',40001,3,f='E10+1')}</row>
+<row r="11" hidden="1">{c('A11',4)}</row><row r="12">{c('A12',10)}{c('B12','',0,'str',f='IF(1=1,"","x")')}</row>
+<row r="13">{c('A13',3,f='_xlfn.LET(_xlpm.n,B2,_xlpm.n*2)')}{c('B13',10,f='SUM({1,2;3,4})')}{c('C13',15,f='SUM(_xlfn.ANCHORARRAY(A10))')}{c('D13',1.5,f='TRANSPOSE(B2:C2)',fa=' t="array" ref="D13:D14"')}{c('E13',10,f='_xlfn.UNIQUE(C2:C4)',fa=' t="array" ref="E13:E13"')}{c('F13',135,f='SUM(_xlfn._xlws.FILTER(C2:C4,B2:B4&gt;1))*9')}</row><row r="14">{c('D14',11)}</row>
+</sheetData><conditionalFormatting sqref="B2"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>5</formula></cfRule></conditionalFormatting><tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>'''
+s2=H+f'''<worksheet {M}><sheetData><row>{'<c><v>1</v></c><c t="str"><f>"a"&amp;"&lt;b&gt;"</f><v>a&lt;b&gt;</v></c>'}</row><row r="2">{c('A2',13,f='Orders!A7*TaxRate')}{c('B2',26,f='Sales[[#Totals],[Line total]]')}{c('C2',11.5,f="SUM(Sales[@[Price]:[Qty]])")}{c('D2',27,f="SUM(Sales[[#All],[Price]:[Qty]])-SUM('Q1 &amp; Q2'!A1)+7.5-1.0")}</row></sheetData><mergeCells count="1"><mergeCell ref="A5:C5"/></mergeCells></worksheet>'''
+s3=H+f'<worksheet {M}><sheetData><row r="1">{c("A1",0.1)}</row></sheetData></worksheet>'
+tab=H+f'<table {M} id="1" name="Sales" displayName="Sales" ref="A1:D5" totalsRowCount="1"><autoFilter ref="A1:D4"/><tableColumns count="4"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Price"/><tableColumn id="3" name="Qty"/><tableColumn id="4" name="Line total"/></tableColumns></table>'
+P={'[Content_Types].xml':H+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>','_rels/.rels':rels(('officeDocument','xl/workbook.xml')),'xl/workbook.xml':wb,
+'xl/_rels/workbook.xml.rels':rels(('worksheet','worksheets/sheet1.xml'),('worksheet','/xl/worksheets/sheet2.xml'),('worksheet','worksheets/sheet3.xml'),('styles','styles.xml'),('sharedStrings','sharedStrings.xml'),('theme','theme/theme1.xml')),
+'xl/styles.xml':sty,'xl/sharedStrings.xml':strs,'xl/theme/theme1.xml':theme,'xl/worksheets/sheet1.xml':s1,'xl/worksheets/sheet2.xml':s2,'xl/worksheets/sheet3.xml':s3,'xl/worksheets/_rels/sheet1.xml.rels':rels(('table','../tables/table1.xml')),'xl/tables/table1.xml':tab,'xl/charts/chart1.xml':'<c/>'}
+with zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED) as z:
+    for k,v in P.items(): z.writestr(zipfile.ZipInfo(k,(2026,1,1,0,0,0)),v,zipfile.ZIP_DEFLATED)

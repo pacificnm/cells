@@ -1,0 +1,199 @@
+// A workbook: its sheets, styles and functions, with undo, recalculation and saving.
+#pragma once
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "script.h"
+#include "sheet.h"
+
+namespace cells {
+
+class Storage;
+
+using CellKey = uint64_t;
+inline CellKey key(int sheet, int r, int c) { return uint64_t(sheet) << 40 | uint64_t(r) << 16 | uint64_t(c); }
+inline int keySheet(CellKey k) { return int(k >> 40); }
+inline int keyRow(CellKey k) { return int(k >> 16 & 0xFFFFFF); }
+inline int keyCol(CellKey k) { return int(k & 0xFFFF); }
+
+struct Script {
+    int id = 0;
+    std::string name, source;
+    bool operator==(const Script&) const = default;
+};
+
+class Workbook {
+public:
+    Workbook();
+    ~Workbook();
+    Workbook(const Workbook&) = delete;
+    Workbook& operator=(const Workbook&) = delete;
+
+    // ---- files ----
+    bool create(const std::string& path, std::string* error);  // replaces nothing: path must not exist
+    bool open(const std::string& path, std::string* error);
+    bool saveCopy(const std::string& path, std::string* error);
+    bool saveAs(const std::string& path, std::string* error);  // and keep working in the new file
+    bool flush(std::string* error = nullptr);                  // waits until every change is on disk
+    std::string saveError() const;                             // empty while saving works
+    bool saving() const;
+    const std::string& path() const { return path_; }
+
+    // ---- sheets ----
+    const std::vector<int>& order() const { return order_; }
+    const Sheet* sheet(int id) const;
+    int sheetByName(const std::string& name) const;
+    std::string sheetName(int id) const;
+
+    // ---- changes. Everything between begin() and commit() is one undo step ----
+    void begin();
+    void commit();
+    int addSheet(const std::string& name = {});
+    int duplicateSheet(int id);
+    bool removeSheet(int id);  // the last sheet stays
+    bool renameSheet(int id, const std::string& name, std::string* why);
+    void moveSheet(int id, int index);
+
+    // Typed text: a constant or, after "=", a formula. Returns a sentence if there's a mistake.
+    std::optional<std::string> setInput(int sheet, int r, int c, const std::string& text);
+    void setCell(int sheet, int r, int c, Cell v);
+    void clear(int sheet, const Range& g);  // contents, not formatting
+    void restyle(int sheet, const Range& g, const std::function<void(Style&)>& fn);
+    // Lines around and inside a block of cells. With filters on, the block is several ranges of the same columns, top to
+    // bottom. The edge a cell shares with a neighbor outside the block changes for both.
+    void setBorders(int sheet, const std::vector<Range>& block, const BorderChange& c);
+    Line lineAt(int sheet, int r, int c, Side side) const;  // what shows on that edge, whichever cell has it
+    BorderChange bordersOf(int sheet, const std::vector<Range>& block) const;  // nothing where the lines differ
+    void setSize(int sheet, bool rows, int from, int to, int px);  // px < 0 resets
+    void setLineStyle(int sheet, bool rows, int from, int to, int style);  // for cells with no style of their own
+    void setColumnTitle(int sheet, int col, const std::string& title);  // empty takes it away
+    // Turns what the column holds into this type where it can, and leaves the rest. Returns how many
+    // cells don't fit. `renamed` has new names for options, by their old ones.
+    int setColumnType(int sheet, int col, ColumnType t, const std::map<std::string, std::string>& renamed = {});
+    int addRow(int sheet, const std::string& name);  // below the others, with this in its primary column
+    void setPrimary(int sheet, int col);  // links to this sheet change to the names in that column
+    void setFreeze(int sheet, int rows, int cols);
+    void setView(int sheet, View v);  // filters and groups
+    void insertLines(int sheet, bool rows, int at, int count);
+    void deleteLines(int sheet, bool rows, int at, int count);
+    void sortRange(int sheet, const Range& g, int byCol, bool ascending);
+    void copyCells(int fromSheet, const Range& from, int toSheet, int r, int c);
+    // Copies these rows, from column c0 to c1, onto the rows in `dest`. Both lists are as long.
+    void copyRows(int fromSheet, const std::vector<int>& rows, int c0, int c1, int toSheet, const std::vector<int>& dest, int c, bool valuesOnly = false);
+    void moveCells(int fromSheet, const Range& from, int toSheet, int r, int c);
+    // Extends `from` to cover `to`. With `rows`, the ranges count places in that list instead of rows.
+    void fill(int sheet, const Range& from, const Range& to, const std::vector<int>& rows = {});
+    void setScripts(std::vector<Script> s);
+
+    bool canUndo() const { return !undo_.empty(); }
+    bool canRedo() const { return !redo_.empty(); }
+    // The cell whose formula fills this one, if another cell's does.
+    std::optional<CellKey> filledBy(int sheet, int r, int c) const;
+    int undo();  // returns the sheet it changed, or 0
+    int redo();
+    uint64_t lastChange() const { return undo_.empty() ? 0 : undo_.back().id; }  // names the step undo() would take back
+    void joinLast();  // makes one undo step of the last two
+
+    // ---- reading ----
+    std::string inputText(int sheet, int r, int c) const;
+    std::string display(int sheet, int r, int c, bool* red = nullptr) const;
+    const ColumnType* typeAt(int sheet, int r, int c) const { const Sheet* s = this->sheet(sheet); return s ? s->typeAt(r, c) : nullptr; }
+    // A type to start from, with options for what the column holds now.
+    ColumnType suggestType(int sheet, int col, Kind kind, int header) const;
+    int misfits(int sheet, int col, const ColumnType& t) const;  // cells that wouldn't fit
+    // The rows of a sheet by the text in its primary column. The first of several with one name counts.
+    struct Names { std::vector<std::pair<std::string, int>> list; std::unordered_map<std::string, int> at; };  // at: small letters -> row
+    std::shared_ptr<const Names> names(int sheet) const;
+    struct LinkPart { std::string name; int row; };  // row is -1 if no row has that name
+    std::vector<LinkPart> linkParts(const ColumnType& t, const std::string& text) const;
+    bool linkedTo(int sheet) const;  // whether a column links to it
+    const Style& style(int id) const { return styles_[id >= 0 && id < int(styles_.size()) ? id : 0]; }
+    const Style& styleAt(int sheet, int r, int c) const;
+    int internStyle(const Style& s);
+    const std::vector<Style>& styles() const { return styles_; }
+    std::vector<CellKey> find(int sheet, const std::string& text, bool matchCase, bool whole) const;
+    int replaceAll(int sheet, const std::string& text, const std::string& with, bool matchCase, bool whole);
+
+    // ---- custom functions ----
+    const std::vector<Script>& scripts() const { return scripts_; }
+    void setLibrary(std::vector<Script> s);         // the person's own functions
+    void setScriptsAllowed(bool on);                // functions stored in this file
+    bool scriptsAllowed() const { return allowed_; }
+    ScriptEngine& engine() { return *engine_; }
+    bool isCustomBlocked(const std::string& fn) const;
+
+    void recalcAll();
+    void recalcVolatile();
+
+    // Used while a formula runs.
+    const Value& valueAt(int sheet, int r, int c) const;
+
+private:
+    friend class Storage;
+    struct Snap { std::shared_ptr<const Sheet> before, after; };
+    struct Step {
+        std::unordered_map<int, Snap> sheets;
+        std::vector<int> orderBefore, orderAfter;
+        std::vector<Script> scriptsBefore, scriptsAfter;
+        int focus = 0;
+        uint64_t id = 0;
+    };
+    struct RangeKey {
+        int sheet; Range r;
+        bool operator==(const RangeKey&) const = default;
+    };
+    struct RangeHash { size_t operator()(const RangeKey& k) const; };
+    struct RangeNode { RangeKey key; std::unordered_set<CellKey> users; };
+
+    Sheet* touch(int id);  // the live sheet, remembered for undo
+    void fitTypes();  // changed cells follow the type of their column
+    void followNames();  // links follow a row whose name changed
+    Value linkValue(const ColumnType& t, const Value& v, const std::string& shown) const;
+    std::string nameAt(const Sheet& s, int r) const;
+    const std::string& formatAt(const Sheet& s, int r, int c) const;
+    int apply(const Step& s, bool forward);
+    void settle(const std::unordered_map<int, std::shared_ptr<const Sheet>>& before, bool all);
+    void link(CellKey k, const ExprPtr& e, bool on);
+    template <class F> void eachUser(CellKey k, F fn) const;
+    void recalc(std::vector<CellKey> seeds);
+    void recalcOnce(const std::vector<CellKey>& seeds, std::vector<CellKey>& filled);
+    // Puts a formula's answers in its cell and the cells it fills. Lists the other cells that changed.
+    void place(CellKey k, Value v, const std::shared_ptr<Matrix>& many, std::vector<CellKey>& filled);
+    void unspill(int sheet);  // before cells move; the formulas fill again in commit()
+    void restoreSpills(const std::vector<std::pair<CellKey, CellKey>>& cells);  // filled cell, formula
+    void reloadScripts();
+    void save();
+    std::string uniqueName(const std::string& base) const;
+    void rebuildLinks();
+
+    std::string path_;
+    std::unordered_map<int, std::shared_ptr<Sheet>> sheets_;
+    std::vector<int> order_;
+    int nextSheet_ = 1, nextScript_ = 1;
+    std::vector<Style> styles_;
+    std::unordered_map<std::string, int> styleIds_;
+    std::vector<Script> scripts_, library_;
+    bool allowed_ = true;
+
+    mutable std::unordered_map<int, std::shared_ptr<const Names>> names_;  // worked out when needed
+
+    int depth_ = 0;
+    Step step_;
+    std::vector<Step> undo_, redo_;
+    uint64_t stepId_ = 0;
+
+    std::unordered_map<CellKey, std::unordered_set<CellKey>> cellUsers_;
+    std::unordered_map<RangeKey, std::shared_ptr<RangeNode>, RangeHash> ranges_;
+    std::unordered_map<uint64_t, std::vector<RangeNode*>> tiles_;
+    std::unordered_map<int, std::vector<RangeNode*>> wide_;
+    std::unordered_set<CellKey> volatile_, custom_, roving_;
+
+    std::unique_ptr<ScriptEngine> engine_;
+    std::unique_ptr<Storage> storage_;
+};
+
+}  // namespace cells

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-cells-workbook">
+    <comment>Cells workbook</comment>
+    <sub-class-of type="application/vnd.sqlite3"/>
+    <icon name="org.cells.Cells"/>
+    <glob pattern="*.cells"/>
+  </mime-type>
+</mime-info>
