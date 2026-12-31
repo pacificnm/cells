@@ -109,6 +109,30 @@ QListWidget::item:selected { background: @tint; color: @acc; }
 #cellPopup QListWidget::item, #cellPopup QListWidget::item:selected { background: transparent; }
 #textTools { background: @bar; border-bottom: 1px solid @line; border-top-left-radius: 8px; border-top-right-radius: 8px; }
 #richEdit { background: @bg; border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }
+#formBar { background: @bar; border-bottom: 1px solid @line; }
+#formName, #formHead, #formQuestion { font-weight: 600; }
+#formPage { background: @bg; }
+#formLeft { background: @bar; border-right: 1px solid @line; }
+#formSettings { background: @bar; border-left: 1px solid @line; }
+#formColumns { background: transparent; }
+#formTitle { font-size: 24px; font-weight: 700; }
+#formSectionTitle { font-size: 17px; font-weight: 700; }
+#formSection { border: 1px solid @line; border-radius: 8px; }
+#formCard { border: 1px solid transparent; border-radius: 6px; }
+#formCard[picked="true"] { border: 1px solid @acc; }
+#formBadge { color: @acc; }
+#formError { color: @neg; }
+#formShut { font-size: 16px; }
+#formDrop { background: @acc; }
+RichEdit[formText="true"] { background: @bg; border: 1px solid @line; border-radius: 5px; }
+RichEdit[formText="true"]:focus { border-color: @acc; }
+#formWindow QCheckBox::indicator, #formWindow QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @mute; background: @bg; }
+#formWindow QCheckBox::indicator { border-radius: 4px; }
+#formWindow QRadioButton::indicator { border-radius: 8px; }
+#formWindow QCheckBox::indicator:checked { background: @acc; border-color: @acc; image: url(:/check-@mode.png); }
+#formWindow QRadioButton::indicator:checked { border: 5px solid @acc; width: 6px; height: 6px; }
+#formWindow QCheckBox:focus, #formWindow QRadioButton:focus { color: @acc; }
+#formWindow QCheckBox::indicator:disabled, #formWindow QRadioButton::indicator:disabled { border-color: @line; }
 #optionRows { background: transparent; }
 #columnNote { color: @neg; }
 QCalendarWidget QWidget#qt_calendar_navigationbar { background: @bar; }

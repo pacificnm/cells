@@ -42,6 +42,7 @@
 #include "borders.h"
 #include "celleditors.h"
 #include "columndialog.h"
+#include "formwindow.h"
 #include "eval.h"
 #include "format.h"
 #include "functionspanel.h"
@@ -331,6 +332,17 @@ MainWindow::MainWindow() {
     connect(grid_, &GridView::linkRequested, this, &MainWindow::openLink);
     connect(grid_, &GridView::ticked, this, &MainWindow::tick);
     connect(grid_, &GridView::typeRequested, this, &MainWindow::editColumn);
+    connect(grid_, &GridView::formRequested, this, [this] { openForm(); });
+    connect(grid_, &GridView::formMenuRequested, this, [this](const QPoint& at) {
+        if (!commitEdit()) return;
+        QMenu m;
+        const auto forms = wb_->sheet(grid_->sheet())->forms;
+        if (forms.size() < 2) m.addAction(tr("Fill in the form..."), this, [this] { openForm(); });
+        else for (int i = 0; i < int(forms.size()); ++i) m.addAction(tr("Fill in %1...").arg(fontMetrics().elidedText(qs(forms[i].name), Qt::ElideRight, 260).replace('&', "&&")), this, [this, i] { openForm(false, i); });
+        m.addAction(tr("Edit form..."), this, [this] { openForm(true); });
+        m.addAction(tr("New form..."), this, [this] { if (auto* f = openForm(true)) f->newForm(); });
+        m.exec(at);
+    });
     for (auto* b : {grid_->horizontalScrollBar(), grid_->verticalScrollBar()}) connect(b, &QScrollBar::valueChanged, this, [this] { if (box_) box_->place(); });
     connect(grid_, &GridView::leaveEdit, this, [this] { commitEdit(); });
     connect(grid_, &GridView::escaped, this, [this] { clip_.reset(); painter_.reset(); paint_->setChecked(false); setPencil(0); });
@@ -860,6 +872,9 @@ void MainWindow::buildMenus() {
     });
     connect(data, &QMenu::aboutToHide, this, [=] { for (auto* a : {open, close, sums, noFilter, noGroups}) a->setEnabled(true); });
     data->addSeparator();
+    data->addAction(act("", tr("Fill in a for&m..."), QKeySequence("Ctrl+Shift+M"), [this] { openForm(); }));
+    data->addAction(act("", tr("&Edit form..."), {}, [this] { openForm(true); }));
+    data->addSeparator();
     data->addAction(act("", tr("&Recalculate everything"), QKeySequence("F9"), [this] { if (commitEdit()) { wb_->engine().newRound(); wb_->recalcAll(); refresh(); } }));
 
     auto* tools = menuBar()->addMenu(tr("&Tools"));
@@ -1080,6 +1095,7 @@ void MainWindow::refresh() {
     if (panel_->isVisible()) panel_->refresh();
     ai_->refresh();
     viewPanel_->sync();
+    for (auto* f : findChildren<FormWindow*>()) f->sync();
     showView();
     showSelection();
     showSaveState();
@@ -1132,6 +1148,24 @@ void MainWindow::showViewPanel(int mode, int col) {
         if (col >= 0) { if (mode) viewPanel_->addGroup(col); else viewPanel_->addCondition(); }
     }
     showView();
+}
+FormWindow* MainWindow::openForm(bool design, int which) {
+    if (!commitEdit()) return nullptr;
+    if (auto* f = findChild<FormWindow*>()) return f;
+    const int id = grid_->sheet();
+    if (!columnsInUse(*wb_, id)) { say(tr("Give this sheet a column first: double-click a column header to name it")); return nullptr; }
+    viewPanel_->shut();
+    auto* f = new FormWindow(this, wb_.get(), id, [this](const std::function<void()>& fn) { return change(fn); });
+    connect(f, &FormWindow::submitted, this, [this, id](int row) {
+        if (grid_->sheet() != id) return;
+        grid_->keep(row, row);  // it shows even if the filter would hide it
+        grid_->select(row, 0);
+        say(tr("The form added row %1").arg(row + 1));
+    });
+    if (which) f->showForm(which);
+    if (design) f->design(true);
+    f->open();
+    return f;
 }
 void MainWindow::clearRules(bool filters, bool groups) {
     change([&] {

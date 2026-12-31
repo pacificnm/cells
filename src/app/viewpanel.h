@@ -20,6 +20,10 @@ public:
     void shut();   // hides it, keeping what was typed
     void flush();  // applies text that is still being typed
     Mode mode() const { return mode_; }
+    // For conditions that aren't the sheet's filter, such as those of a question in a form
+    std::function<cells::View()> source;
+    std::vector<int> only;  // the columns to choose from; empty: all
+    QString about;          // what the conditions do
     void addCondition(int set = -1);  // -1: not in a set
     void addGroup(int col);
 
@@ -33,6 +37,7 @@ protected:
     void keyPressEvent(QKeyEvent* e) override;
 
 private:
+    cells::View now() const;
     void rebuild();
     void apply(bool remake);
     void place();

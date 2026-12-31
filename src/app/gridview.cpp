@@ -136,6 +136,13 @@ void GridView::layoutAxes() {
         rows_.set(sizes, kRowHeight, arr_.lineCount(), zoom_);
     }
     cols_.set(s ? s->colSize : none, kColWidth, kMaxCols, zoom_);
+    formRow_ = s && cells::columnsInUse(*wb_, sheet_) ? cells::nextRow(*s) : -1;
+    if (formRow_ >= kMaxRows) formRow_ = -1;
+}
+QRect GridView::formButton() const {
+    if (formRow_ < 0 || !sh() || (arr_.on && lineOf(formRow_) < 0)) return {};
+    const QRect q(0, yOf(formRow_), headW(), rows_.size(nearLine(formRow_)));
+    return q.height() < 8 || (formRow_ >= sh()->freezeRows && q.top() < headH() + frozenH()) ? QRect() : q;
 }
 
 // ---- filters and groups ----
@@ -992,6 +999,21 @@ void GridView::paintEvent(QPaintEvent*) {
             if (rows_.size(k) && rowOf(k) >= 0) head(QRect(0, yLine(k), hw, rows_.size(k)), QString::number(rowOf(k) + 1), k >= lines.r0 && k <= lines.r1, wholeR && k >= lines.r0 && k <= lines.r1);
         p.restore();
     }
+    if (const QRect q = formButton(); !q.isEmpty()) {  // a plus instead of the row's number
+        p.fillRect(q.adjusted(0, 0, -1, -1), th.chrome);
+        const int z = std::min({q.height() - 5, q.width() - 8, int(24 * zoom_)}), i = z * 3 / 4;
+        const QRect b(q.center().x() - z / 2, q.center().y() - z / 2, z, z);
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(overForm_ ? th.acc : th.tint);
+        p.drawRoundedRect(b, 5, 5);
+        p.setPen(QPen(overForm_ ? th.accInk : th.acc, std::max(1.5, 2 * zoom_), Qt::SolidLine, Qt::RoundCap));
+        const QPointF m = QRectF(b).center();
+        p.drawLine(m - QPointF(i / 3.0, 0), m + QPointF(i / 3.0, 0));
+        p.drawLine(m - QPointF(0, i / 3.0), m + QPointF(0, i / 3.0));
+        p.restore();
+    }
     head(QRect(0, 0, hw, hh), {}, false, false);
     p.setPen(th.mute);
     if (fh) p.drawLine(0, hh + fh - 1, W, hh + fh - 1);
@@ -1041,6 +1063,12 @@ void GridView::mousePressEvent(QMouseEvent* e) {
                 viewport()->update();
                 return;
             }
+    if (formButton().contains(pt)) {
+        if (editing_) { emit leaveEdit(); if (editing_) return; }
+        setFocus();
+        if (e->button() == Qt::LeftButton) emit formRequested();
+        return;
+    }
     const int r = rowAt(pt.y()), c = colAt(pt.x()), line = lineAt(pt.y());
     if (const auto* g = pt.y() >= hh ? arr_.summaryAt(line) : nullptr) {
         if (editing_) { emit leaveEdit(); if (editing_) return; }
@@ -1186,6 +1214,9 @@ void GridView::dragTo(const QPoint& pt) {
 void GridView::mouseMoveEvent(QMouseEvent* e) {
     const QPoint pt = e->pos();
     if (drag_ == None) {
+        const bool form = borderAt(pt, true) < 0 && formButton().contains(pt);
+        if (form != overForm_) { overForm_ = form; viewport()->update(); }
+        if (form) { viewport()->setCursor(Qt::PointingHandCursor); return; }
         hoverSummary(pt);
         if (hover_.x() >= 0) { viewport()->setCursor(Qt::PointingHandCursor); return; }
         if (pencil_ != NoPencil && !editing_ && pt.x() > headW() && pt.y() > headH()) {
@@ -1271,6 +1302,7 @@ void GridView::contextMenuEvent(QContextMenuEvent* e) {
     if (editing_) return;
     if (e->reason() == QContextMenuEvent::Keyboard) { emit menuRequested(viewport()->mapToGlobal(cellRect(cur_.y(), cur_.x()).bottomLeft()), 0); return; }
     drag_ = None;
+    if (formButton().contains(e->pos())) { emit formMenuRequested(e->globalPos()); return; }
     if (e->pos().y() >= headH() && arr_.groupAt(lineAt(e->pos().y()))) {
         menuGroup_ = *arr_.groupAt(lineAt(e->pos().y()));
         emit menuRequested(e->globalPos(), 3);
@@ -1292,11 +1324,12 @@ void GridView::wheelEvent(QWheelEvent* e) {
     QAbstractScrollArea::wheelEvent(e);
 }
 bool GridView::viewportEvent(QEvent* e) {
-    if (e->type() == QEvent::Leave && hover_.x() >= 0) { hover_ = {-1, -1}; viewport()->update(); }
+    if (e->type() == QEvent::Leave && (hover_.x() >= 0 || overForm_)) { hover_ = {-1, -1}; overForm_ = false; viewport()->update(); }
     if (e->type() == QEvent::ToolTip && sh()) {
         auto* h = static_cast<QHelpEvent*>(e);
         const int r = rowAt(h->pos().y()), c = colAt(h->pos().x());
         const auto& v = wb_->valueAt(sheet_, r, c);
+        if (formButton().contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("Add a row with a form (row %1). Right-click to change the form").arg(formRow_ + 1), viewport(), formButton()); return true; }
         if (h->pos().y() < headH() && typeIcon(c).contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("%1. Click to change it").arg(kindTitle(sh()->colType.at(c).kind)), viewport(), typeIcon(c)); return true; }
         if (h->pos().y() < headH() && primaryIcon(c).contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("Primary column: it names each row when another sheet links to this one"), viewport(), primaryIcon(c)); return true; }
         if (h->pos().x() >= headW() && h->pos().y() < headH()) {

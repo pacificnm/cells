@@ -166,10 +166,10 @@ struct TagDelegate : QStyledItemDelegate {
 bool holds(const std::vector<std::string>& l, const std::string& n) { return std::any_of(l.begin(), l.end(), [&](auto& x) { return cells::lower(x) == cells::lower(n); }); }
 }  // namespace
 
-SelectPopup::SelectPopup(QWidget* parent, const ColumnType& type, const std::string& now, const QString& typed, const QString& sheet) : CellPopup(parent), sheet_(sheet), type_(type), had_(type.parts(now)), now_(had_) {
+SelectPopup::SelectPopup(QWidget* parent, const ColumnType& type, const std::string& now, const QString& typed, const QString& sheet, bool fixed) : CellPopup(parent), sheet_(sheet), fixed_(fixed), type_(type), had_(type.parts(now)), now_(had_) {
     find_ = new QLineEdit(typed);
     find_->setObjectName("findOption");
-    find_->setPlaceholderText(!sheet.isEmpty() ? tr("Find or add a row in %1").arg(sheet) : type.options.empty() ? tr("Type to add an option") : tr("Find or add an option"));
+    find_->setPlaceholderText(fixed ? tr("Find") : !sheet.isEmpty() ? tr("Find or add a row in %1").arg(sheet) : type.options.empty() ? tr("Type to add an option") : tr("Find or add an option"));
     find_->setAccessibleName(find_->placeholderText());
     find_->installEventFilter(this);
     list_ = new QListWidget;
@@ -191,7 +191,7 @@ SelectPopup::SelectPopup(QWidget* parent, const ColumnType& type, const std::str
         connect(b, &QToolButton::clicked, this, [fn] { fn(); });
         foot->addWidget(b);
     };
-    small(sheet.isEmpty() ? tr("Edit options...") : tr("Open %1").arg(fontMetrics().elidedText(sheet, Qt::ElideRight, 160)), "editOptions", [this] { auto go = editOptions; finish(); if (go) go(); });
+    if (!fixed) small(sheet.isEmpty() ? tr("Edit options...") : tr("Open %1").arg(fontMetrics().elidedText(sheet, Qt::ElideRight, 160)), "editOptions", [this] { auto go = editOptions; finish(); if (go) go(); });
     foot->addStretch();
     if (!now_.empty()) small(tr("Clear"), "clearOptions", [this] { now_.clear(); finish(); });
     v_->addLayout(foot);
@@ -221,7 +221,7 @@ void SelectPopup::fill() {
         if (!sheet_.isEmpty() && list_->count() >= 200) ++more; else add(o.name, o.color, false);
     }
     for (auto& n : had_) if (type_.option(n) < 0 && cells::lower(n).find(want) != std::string::npos) add(n, -1, false);  // no longer on the list
-    if (!want.empty() && type_.option(typed) < 0 && !holds(had_, typed)) add(typed.substr(0, 200), sheet_.isEmpty() ? type_.nextColor() : kLinkColor, true);
+    if (!fixed_ && !want.empty() && type_.option(typed) < 0 && !holds(had_, typed)) add(typed.substr(0, 200), sheet_.isEmpty() ? type_.nextColor() : kLinkColor, true);
     if (more) {
         auto* i = new QListWidgetItem(list_);
         i->setFlags(Qt::NoItemFlags);

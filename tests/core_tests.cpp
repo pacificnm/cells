@@ -711,6 +711,60 @@ static void rowsToTitles(const std::string& data) {
     OK(r.text(x).find("Counted: the names in row 1 didn't become column titles. Row 1 has to stay, because the formula in Summary!B4 would") != std::string::npos);
 }
 
+static void forms() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
+    const std::string p = (dir / "forms.cells").string(); fs::remove(p);
+    std::string err;
+    Workbook w; OK(w.create(p, &err));
+    const int a = w.order()[0], b = w.addSheet("People");
+    const char* names[] = {"Item", "Kind", "Price", "Count", "Total", "Due", "Mail", "Paid", "Owner", "Notes"};
+    for (int c = 0; c < 10; ++c) w.setColumnTitle(a, c, names[c]);
+    w.setInput(b, 0, 0, "Ann, Jr"); w.setInput(b, 1, 0, "Bo");
+    auto kind = [&](int c, Kind k) { ColumnType t; t.kind = k; if (k == Kind::Select) for (auto* o : {"Tool", "Paint", "Other"}) t.add(o); if (k == Kind::Link) { t.target = b; t.many = true; } if (k == Kind::Currency) t.setLook({}); w.setColumnType(a, c, t); };
+    kind(1, Kind::Select); kind(2, Kind::Currency); kind(5, Kind::Date); kind(6, Kind::Email); kind(7, Kind::Checkbox); kind(8, Kind::Link); kind(9, Kind::LongText);
+    for (int r = 0; r < 2; ++r) { w.setInput(a, r, 0, "Saw"); w.setInput(a, r, 2, "10"); w.setInput(a, r, 3, "2"); w.setInput(a, r, 4, r ? "=C2*D2" : "=C1*D1"); }
+    EQ(std::to_string(nextRow(*w.sheet(a))), "2");
+    // Everything is asked but the total
+    Form f = defaultForm(w, a);
+    auto cols = [](const Form& f) { std::string o; for (auto& q : f.items) o += q.section ? "|" : (q.beside ? "+" : " ") + std::to_string(q.col); return o; };
+    EQ(cols(f), " 0 1 2 3 5 6 7 8 9"); OK(worksItOut(w, a, 4)); EQ(f.title, "Sheet1"); EQ(questionTitle(w, a, f.items[1]), "Kind");
+    Answers x; x[0] = {"=1+1", ""}; x[1] = {"paint", ""}; x[2] = {"$4.50", ""}; x[3] = {"3", ""}; x[5] = {"1/5/2027", ""}; x[7] = {"TRUE", ""}; x[8] = {"Ann, Jr, Bo", ""}; x[9] = {"Hi there", "<p>Hi <b>there</b></p>"};
+    EQ(std::to_string(submitForm(w, a, f, x)), "2");
+    auto see = [&](int r, int c) { return w.display(a, r, c); };
+    EQ(see(2, 0) + ";" + see(2, 1) + ";" + see(2, 2) + ";" + see(2, 4) + ";" + see(2, 5) + ";" + see(2, 8) + ";" + see(2, 9), "=1+1;Paint;$4.50;13.5;1/5/2027;Ann, Jr, Bo;Hi there"); OK(!w.sheet(a)->at(2, 0).formula && w.sheet(a)->at(2, 9).rich);
+    EQ(w.inputText(a, 2, 4), "=C3*D3"); w.undo(); EQ(std::to_string(nextRow(*w.sheet(a))), "2"); w.redo(); EQ(see(2, 4), "13.5");
+    // A total at the bottom isn't carried on
+    w.begin(); w.setInput(a, 3, 4, "=SUM(E1:E3)"); w.commit(); OK(!worksItOut(w, a, 4)); w.undo();
+    // What can be wrong
+    auto why = [&](FormItem q, const std::string& t) { return problem(w, a, q, {t, ""}).value_or("ok"); };
+    FormItem q; q.col = 0; EQ(why(q, ""), "ok"); q.required = true; EQ(why(q, "  "), "This needs an answer."); q.least = "2"; q.most = "3"; EQ(why(q, "a"), "This needs at least 2 characters."); EQ(why(q, "äöü"), "ok"); EQ(why(q, "abcd"), "This can have 3 characters at most. It has 4.");
+    q = {}; q.col = 2; q.least = "5"; q.most = "$1,000"; EQ(why(q, "abc"), "This isn't a number."); EQ(why(q, "4"), "The smallest is 5."); EQ(why(q, "1000.01"), "The largest is $1,000."); EQ(why(q, "1000"), "ok");
+    q = {}; q.col = 6; EQ(why(q, "nope"), "This doesn't look like an email address."); q.check = false; EQ(why(q, "nope"), "ok");
+    q = {}; q.col = 7; q.required = true; EQ(why(q, ""), "This has to be checked."); EQ(why(q, "FALSE"), "This has to be checked."); EQ(why(q, "TRUE"), "ok");
+    q = {}; q.col = 1; q.only = {"Tool"}; EQ(why(q, "tool"), "ok"); EQ(why(q, "Paint"), "Paint can't be chosen here."); EQ(why(q, "New"), "This isn't one of the options."); q.only = {"gone"}; EQ(why(q, "Paint"), "ok");
+    q = {}; q.col = 5; q.least = "1/1/2027"; EQ(why(q, "12/31/2026"), "The earliest is 1/1/2027."); EQ(why(q, "today or so"), "This isn't a date.");
+    q = {}; q.col = 8; EQ(why(q, "Bo, Cy"), "There is no Cy in People."); EQ(why(q, "Ann, Jr"), "ok");
+    // Conditions look at the answers before, and an answer that is out of sight doesn't count or get saved
+    auto shows = [&](const Form& f, const Answers& x) { std::string o; for (char c : shownItems(w, a, f, x)) o += c ? '1' : '0'; return o; };
+    Form g; g.items.resize(5); g.items[0].col = 1; g.items[1].section = true; g.items[1].when.conditions = {{1, Match::Is, "Paint"}}; g.items[2].col = 2; g.items[2].when.conditions = {{9, Match::NotEmpty, ""}}; g.items[3].col = 3; g.items[3].when.conditions = {{2, Match::Greater, "5"}}; g.items[4].col = 0;
+    Answers y; EQ(shows(g, y), "10000"); y[1] = {"Paint", ""}; EQ(shows(g, y), "11101"); y[2] = {"6", ""}; EQ(shows(g, y), "11111"); y[1] = {"Tool", ""}; EQ(shows(g, y), "10000"); y[0] = {"Hidden", ""};
+    { const int r = submitForm(w, a, g, y); EQ(see(r, 1) + ";" + see(r, 0) + ";" + see(r, 2), "Tool;;"); w.undo(); }
+    // Moving questions around
+    g.items[3].beside = true; EQ(cols(g), " 1| 2+3 0"); EQ(std::to_string(g.move(4, 2, false)), "2"); EQ(cols(g), " 1| 0 2+3"); g.take(3); EQ(cols(g), " 1| 0 3"); EQ(std::to_string(g.move(0, 4, true)), "3"); EQ(cols(g), "| 0 3+1");
+    EQ(std::to_string(g.move(3, 1, true)), "1"); EQ(cols(g), "| 1 0 3");  // nothing stands beside a heading
+    // Saved, and following the columns
+    Form h = f; h.name = "Orders"; h.about = "<p>Say \"hi\"\n</p>"; h.cover = std::make_shared<const std::string>(std::string("\x89PNG\0x", 6)); h.renew = true; h.again = false; h.items[1].only = {"Paint", "Tool"}; h.items[1].start = "Paint"; h.items[1].list = true; h.items[2].beside = h.items[2].required = true; h.items[2].size = 2; h.items[2].least = "1";
+    h.items[2].when.all = false; h.items[2].when.conditions = {{1, Match::AnyOf, "Paint\nTool"}}; h.items[2].when.sets = {{true, {{0, Match::Contains, "x"}, {1, Match::Is, "paint"}}}}; FormItem sec; sec.section = true; sec.title = "More"; sec.color = 0x2D7FF9; sec.side = true; h.items.insert(h.items.begin() + 4, sec);
+    w.setForms(a, {h, g}); OK(w.flush(&err)); EQ(err, "");
+    { Workbook v; const std::string c = (dir / "forms2.cells").string(); fs::remove(c); OK(w.saveCopy(c, &err)); OK(v.open(c, &err)); OK(v.sheet(a)->forms.size() == 2 && v.sheet(a)->forms == w.sheet(a)->forms); v.setForms(a, {}); OK(v.flush(&err)); EQ(err, ""); Workbook u; v.saveCopy(c + "x", &err); OK(u.open(c + "x", &err)); OK(u.sheet(a)->forms.empty()); }
+    ColumnType t = w.sheet(a)->colType.at(1); t.options[1].name = "Color"; w.setColumnType(a, 1, t, {{"Paint", "Color"}});
+    { const Form& n = w.sheet(a)->forms[0]; EQ(n.items[1].only[0] + n.items[1].start + n.items[2].when.conditions[0].value + n.items[2].when.sets[0].conditions[1].value, "ColorColorColor\nToolColor"); }
+    w.insertLines(a, false, 0, 1); EQ(cols(w.sheet(a)->forms[0]), " 1 2+3 4| 6 7 8 9 10"); EQ(std::to_string(w.sheet(a)->forms[0].items[2].when.conditions[0].col), "2");
+    w.deleteLines(a, false, 2, 1); EQ(cols(w.sheet(a)->forms[0]), " 1 2 3| 5 6 7 8 9"); OK(w.sheet(a)->forms[0].items[1].when.conditions.empty()); w.undo(); w.undo(); w.undo(); OK(w.sheet(a)->forms[0] == h); w.undo(); OK(w.sheet(a)->forms.empty());
+    { const int d = w.duplicateSheet(a); OK(w.sheet(d)->forms == w.sheet(a)->forms); }
+}
+
 static void speed() {
     using C = std::chrono::steady_clock;
     auto ms = [](C::time_point t) { return std::chrono::duration<double, std::milli>(C::now() - t).count(); };
@@ -753,7 +807,7 @@ static void excelBorders(const std::string& dir) {
 }
 
 int main(int argc, char**) {
-    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
+    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); forms(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) speed();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

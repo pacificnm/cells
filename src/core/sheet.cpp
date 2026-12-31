@@ -69,7 +69,7 @@ void Sheet::diff(const Sheet& a, const Sheet& b, const std::function<void(int, i
 }
 bool Sheet::sameLayout(const Sheet& o) const {
     return rowSize == o.rowSize && colSize == o.colSize && rowStyle == o.rowStyle && colStyle == o.colStyle && colTitle == o.colTitle && colType == o.colType && primary == o.primary &&
-           freezeRows == o.freezeRows && freezeCols == o.freezeCols && nameRows == o.nameRows && view == o.view;
+           freezeRows == o.freezeRows && freezeCols == o.freezeCols && nameRows == o.nameRows && view == o.view && forms == o.forms;
 }
 template <class V> static void shiftMap(std::map<int, V>& m, int at, int count, int limit) {
     std::map<int, V> n;
@@ -116,7 +116,9 @@ void Sheet::shift(bool rows, int at, int count) {
         shiftMap(colStyle, at, count, kMaxCols);
         shiftMap(colTitle, at, count, kMaxCols);
         shiftMap(colType, at, count, kMaxCols);
-        view.remap([&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; });
+        const auto to = [&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; };
+        view.remap(to);
+        remapForms(forms, to);
         if (at >= colCount()) return;
         if (count > 0) {
             cols_.insert(cols_.begin() + at, count, {});

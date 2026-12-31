@@ -53,7 +53,7 @@ class SelectPopup : public CellPopup {
 public:
     // `typed` starts the search. `chosen` gets the cell's new text.
     // With `sheet`, the options are the rows of that sheet, and a new one is a new row there.
-    SelectPopup(QWidget* parent, const cells::ColumnType& type, const std::string& now, const QString& typed, const QString& sheet = {});
+    SelectPopup(QWidget* parent, const cells::ColumnType& type, const std::string& now, const QString& typed, const QString& sheet = {}, bool fixed = false);  // fixed: nothing can be added
     std::vector<std::string> added;  // chosen, but not on the list before
     std::function<void(const std::string&)> chosen;
     std::function<void()> editOptions;
@@ -68,6 +68,7 @@ private:
     void fill();
     void take(int row);
     QString sheet_;
+    bool fixed_;
     cells::ColumnType type_;
     std::vector<std::string> had_, now_;
     QLineEdit* find_;

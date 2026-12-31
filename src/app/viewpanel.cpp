@@ -65,7 +65,7 @@ void ViewPanel::open(Workbook* wb, int sheet, Mode mode, QWidget* button, int co
     col_ = col;
     const Sheet* s = wb->sheet(sheet);
     if (!s) return;
-    view_ = s->view;
+    view_ = now();
     setAccessibleName(mode == Filter ? tr("Filter") : tr("Group"));
     rebuild();
     show();
@@ -74,6 +74,7 @@ void ViewPanel::open(Workbook* wb, int sheet, Mode mode, QWidget* button, int co
     qApp->installEventFilter(this);
     setFocus();
 }
+View ViewPanel::now() const { return source ? source() : wb_->sheet(sheet_)->view; }
 void ViewPanel::shut() {
     if (isHidden()) return;
     flush();
@@ -87,8 +88,8 @@ void ViewPanel::sync() {
     const Sheet* s = wb_->sheet(sheet_);
     if (!s) { qApp->removeEventFilter(this); typing_->stop(); hide(); return; }
     if (typing_->isActive()) return;
-    if (s->view == view_ && columns_ == columnsInUse(*wb_, sheet_)) return;
-    view_ = s->view;
+    if (now() == view_ && columns_ == columnsInUse(*wb_, sheet_)) return;
+    view_ = now();
     later([this] { rebuild(); });
 }
 void ViewPanel::later(const std::function<void()>& fn) { QTimer::singleShot(0, this, [this, fn] { if (!isHidden()) fn(); }); }
@@ -96,7 +97,7 @@ void ViewPanel::apply(bool remake) {
     typing_->stop();
     const View v = view_;  // the window calls sync(), which reads it back
     emit viewChanged(v);
-    if (wb_) if (const Sheet* s = wb_->sheet(sheet_)) view_ = s->view;
+    if (wb_ && wb_->sheet(sheet_)) view_ = now();
     if (remake) later([this] { rebuild(); });  // not while one of the controls is still busy
 }
 bool ViewPanel::eventFilter(QObject* o, QEvent* e) {
@@ -134,7 +135,7 @@ QString ViewPanel::columnName(int c) const {
     for (int k = 0; k < columns_; ++k) if (k != c && cells::lower(columnTitle(*wb_, sheet_, k)) == cells::lower(t)) return QString("%1  (%2)").arg(qs(t), letter);
     return qs(t);
 }
-int ViewPanel::firstColumn() const { return col_ < columns_ ? col_ : 0; }
+int ViewPanel::firstColumn() const { return !only.empty() ? only.back() : col_ < columns_ ? col_ : 0; }
 QWidget* ViewPanel::columnBox(int col, const QString& name, const std::function<void(int)>& fn) {
     auto* b = new QComboBox;
     b->setObjectName(name);
@@ -142,9 +143,9 @@ QWidget* ViewPanel::columnBox(int col, const QString& name, const std::function<
     b->setMaxVisibleItems(16);
     b->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     b->setMinimumContentsLength(12);
-    for (int c = 0; c < std::max(columns_, col + 1); ++c) b->addItem(columnName(c), c);
-    b->setCurrentIndex(col);
-    connect(b, &QComboBox::activated, this, [this, name, fn](int i) { focus_ = name; fn(i); });
+    for (int c = 0; c < std::max(columns_, col + 1); ++c) if (only.empty() || c == col || std::find(only.begin(), only.end(), c) != only.end()) b->addItem(columnName(c), c);
+    b->setCurrentIndex(b->findData(col));
+    connect(b, &QComboBox::activated, this, [this, b, name, fn](int i) { focus_ = name; fn(b->itemData(i).toInt()); });
     return b;
 }
 void ViewPanel::addCondition(int set) {
@@ -347,7 +348,7 @@ void ViewPanel::rebuild() {
     foot->setSpacing(6);
     if (!columns_) v->addWidget(note(tr("This sheet is empty. Type something in it first.")));
     else if (mode_ == Filter) {
-        if (view_.conditions.empty() && view_.sets.empty()) v->addWidget(note(tr("Show only the rows that match your conditions. The other rows are hidden, not deleted.")));
+        if (view_.conditions.empty() && view_.sets.empty()) v->addWidget(note(!about.isEmpty() ? about : tr("Show only the rows that match your conditions. The other rows are hidden, not deleted.")));
         for (int i = 0; i < int(view_.conditions.size()); ++i) addRow(v, -1, i);
         for (int k = 0; k < int(view_.sets.size()); ++k) {
             auto* line = new QHBoxLayout;

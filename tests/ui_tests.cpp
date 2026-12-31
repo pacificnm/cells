@@ -29,11 +29,14 @@
 #include <QCheckBox>
 #include <QDesktopServices>
 #include <QMimeData>
+#include <QPrinter>
+#include <QScrollArea>
 #include <QTimeEdit>
 
 #include "aipanel.h"
 #include "celleditors.h"
 #include "fakeai.h"
+#include "formwindow.h"
 #include "functionspanel.h"
 #include "gridview.h"
 #include "borders.h"
@@ -113,6 +116,31 @@ class UiTests : public QObject {
     void press(const char* name) { auto* b = part<QAbstractButton>(name); QVERIFY2(b, name); QTest::mouseClick(b, Qt::LeftButton); }
     void write(const char* name, const QString& t) { auto* e = part<QLineEdit>(name); QVERIFY2(e, name); e->setFocus(); e->selectAll(); QTest::keyClicks(e, t); w->viewPanel()->flush(); }
     QToolButton* topButton(const char* n) { return w->findChild<QToolButton*>(n); }
+    // Orders with a kind, a price, a total, a day, a customer from another sheet, and notes
+    int orders() {
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        int people = 0;
+        b.begin();
+        b.renameSheet(s, "Orders", nullptr);
+        people = b.addSheet("Customers");
+        b.setColumnTitle(people, 0, "Name"); b.setColumnTitle(people, 1, "Email");
+        b.setInput(people, 0, 0, "Ann Lee"); b.setInput(people, 1, 0, "Bo Diaz"); b.setInput(people, 0, 1, "ann@example.com"); b.setInput(people, 1, 1, "bo@example.com");
+        const char* titles[] = {"Item", "Kind", "Price", "Count", "Total", "Needed by", "Customer", "Paid", "Notes"};
+        for (int c = 0; c < 9; ++c) b.setColumnTitle(s, c, titles[c]);
+        auto set = [&](int c, Kind k) { ColumnType t; t.kind = k; if (k == Kind::Select) for (auto* o : {"Tool", "Paint", "Other"}) t.add(o); if (k == Kind::Link) { t.target = people; t.many = true; } if (k == Kind::Currency) t.setLook({}); if (k == Kind::Whole) { NumberLook l; l.decimals = 0; t.setLook(l); } b.setColumnType(s, c, t); };
+        set(1, Kind::Select); set(2, Kind::Currency); set(3, Kind::Whole); set(4, Kind::Currency); set(5, Kind::Date); set(6, Kind::Link); set(7, Kind::Checkbox); set(8, Kind::LongText);
+        const char* rows[][9] = {{"Hand saw", "Tool", "18.50", "2", "=C1*D1", "1/8/2027", "Ann Lee", "TRUE", "Leave at the door"}, {"White paint", "Paint", "32", "3", "=C2*D2", "1/12/2027", "Bo Diaz", "", ""}, {"Brushes", "Paint", "6.25", "4", "=C3*D3", "1/12/2027", "Bo Diaz", "TRUE", ""}};
+        for (int r = 0; r < 3; ++r) for (int c = 0; c < 9; ++c) if (*rows[r][c]) b.setInput(s, r, c, rows[r][c]);
+        b.commit();
+        g()->refresh();
+        return people;
+    }
+    FormWindow* formNow() { return w->findChild<FormWindow*>(); }
+    void settle() { for (int i = 0; i < 3; ++i) { QTest::qWait(5); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); } }
+    template <class T> T* inForm(const QString& name) { settle(); for (auto* x : formNow()->findChildren<T*>(name)) if (x->isVisible()) return x; return nullptr; }
+    void answerBox(QMessageBox::StandardButton b) { QTimer::singleShot(100, this, [b] { if (auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) m->button(b)->click(); else qWarning("no question came"); }); }
+    void formShot(const QString& n) { if (const auto d = qEnvironmentVariable("CELLS_SHOTS"); !d.isEmpty()) { settle(); QTest::qWait(60); formNow()->grab().save(d + "/" + n + ".png"); } }
     void clickGroup(int n) {  // the nth heading
         const auto& a = g()->arrangement();
         for (int k = 0; k < a.lineCount(); ++k) if (a.groupAt(k) && !n--) { QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(300, g()->lineY(k) + 15)); return; }
@@ -2002,6 +2030,272 @@ private slots:
         while (w->workbook().canUndo()) w->workbook().undo();
         QCOMPARE(w->workbook().order().size(), size_t(1));
         QCOMPARE(w->workbook().sheet(sheet())->used().r1, -1);
+    }
+    void formFills() {
+        const int people = orders();
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        // The plus is where the number of the first empty row would be
+        QCOMPARE(g()->formRow(), 3);
+        QVERIFY(g()->formButton().right() < g()->cellRect(3, 0).left() && g()->formButton().top() == g()->cellRect(3, 0).top());
+        shot("form-plus");
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->formButton().center());
+        QVERIFY(formNow());
+        QVERIFY(QTest::qWaitForWindowActive(formNow()));
+        QCOMPARE(formNow()->form().items.size(), size_t(8));  // all but the total
+        // Nothing filled in, then something wrong
+        QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
+        QCOMPARE(b.sheet(s)->used().r1, 2);
+        QCOMPARE(inForm<QLabel>("formError")->text(), QString("Fill in at least one answer."));
+        QTest::keyClicks(inForm<QLineEdit>("answer0"), "=Ladder");
+        QTest::keyClicks(inForm<QLineEdit>("answer2"), "cheap");
+        QVERIFY(!inForm<QLabel>("formError"));
+        QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
+        QCOMPARE(inForm<QLabel>("formError")->text(), QString("This isn't a number."));
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(inForm<QLineEdit>("answer2")));
+        inForm<QLineEdit>("answer2")->setText("49.90");
+        inForm<QLineEdit>("answer3")->setText("2");
+        // Lists: only what is there can be chosen
+        QTest::mouseClick(inForm<PickBox>("answer1"), Qt::LeftButton);
+        auto* find = inForm<QLineEdit>("findOption");
+        QVERIFY(find);
+        QTest::keyClicks(find, "New kind");
+        QCOMPARE(inForm<QListWidget>("options")->count(), 0);
+        find->clear();
+        QTest::keyClicks(find, "too");
+        QTest::keyClick(find, Qt::Key_Return);
+        QCOMPARE(inForm<PickBox>("answer1")->value(), std::string("Tool"));
+        QTest::mouseClick(inForm<PickBox>("answer5"), Qt::LeftButton);
+        QTest::keyClick(inForm<QLineEdit>("findOption"), Qt::Key_Down);
+        QTest::keyClick(inForm<QLineEdit>("findOption"), Qt::Key_Return);
+        QTest::keyClick(inForm<QLineEdit>("findOption"), Qt::Key_Escape);
+        QVERIFY(formNow()->isVisible());
+        QCOMPARE(inForm<PickBox>("answer5")->value(), std::string("Ann Lee"));
+        QTest::mouseClick(inForm<QToolButton>("calendar4"), Qt::LeftButton);
+        inForm<QLineEdit>("dateText")->setText("2/3/2027");
+        QTest::keyClick(inForm<QLineEdit>("dateText"), Qt::Key_Return);
+        QCOMPARE(inForm<QLineEdit>("answer4")->text(), QString("2/3/2027"));
+        inForm<QCheckBox>("answer6")->click();
+        auto* notes = inForm<RichEdit>("answer7");
+        notes->setFocus();
+        notes->toggle(RichEdit::Bold);
+        QTest::keyClicks(notes, "Call first");
+        formNow()->resize(760, 780);
+        inForm<QLineEdit>("answer0")->setText("Ladder");
+        formShot("form-fill");
+        inForm<QLineEdit>("answer0")->setText("=Ladder");
+        { QPrinter p; p.setOutputFormat(QPrinter::PdfFormat); p.setOutputFileName(dir.filePath("form.pdf")); formNow()->printTo(&p); QVERIFY(QFileInfo(dir.filePath("form.pdf")).size() > 1000); }
+        QVERIFY(formNow()->printable().contains("<b>Kind</b><br>Tool"));
+        QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
+        QCOMPARE(shown(3, 0), QString("=Ladder"));
+        QCOMPARE(shown(3, 1) + shown(3, 2) + shown(3, 4) + shown(3, 5) + shown(3, 6) + shown(3, 7) + shown(3, 8), QString("Tool$49.90$99.802/3/2027Ann LeeTRUECall first"));
+        QVERIFY(b.sheet(s)->at(3, 8).rich && b.sheet(s)->at(3, 4).formula);
+        QCOMPARE(g()->row(), 3);
+        QCOMPARE(g()->formRow(), 4);
+        // Again, and leaving asks first
+        QTest::mouseClick(inForm<QPushButton>("formAgain"), Qt::LeftButton);
+        QVERIFY(inForm<QLineEdit>("answer0")->text().isEmpty());
+        QTest::keyClicks(inForm<QLineEdit>("answer0"), "x");
+        answerBox(QMessageBox::No);
+        QTest::keyClick(formNow(), Qt::Key_Escape);
+        settle();
+        QVERIFY(formNow());
+        answerBox(QMessageBox::Yes);
+        QTest::keyClick(formNow(), Qt::Key_Escape);
+        settle();
+        QVERIFY(!formNow());
+        b.undo();
+        g()->refresh();
+        QCOMPARE(g()->formRow(), 3);
+        // Under a filter and groups the plus follows the rows, and the new row shows
+        View v; v.conditions = {{1, Match::Is, "Paint"}}; v.groupBy = {{6, false}};
+        b.setView(s, v);
+        g()->refresh();
+        QVERIFY(g()->formButton().top() > g()->cellRect(2, 0).bottom());
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->formButton().center());
+        QTest::keyClicks(inForm<QLineEdit>("answer0"), "Nail");
+        QTest::keyClick(formNow(), Qt::Key_Return, Qt::ControlModifier);
+        settle();
+        QCOMPARE(shown(3, 0), QString("Nail"));
+        QVERIFY(g()->arrangement().lineOf(3) >= 0);
+        formNow()->reject();
+        settle();
+        w->findChild<QTabBar*>();
+        g()->setSheet(people); g()->refresh();
+        QCOMPARE(g()->formRow(), 2);
+        // Nothing in a sheet: nothing to ask
+        const int none = b.addSheet("None");
+        g()->setSheet(none); g()->refresh();
+        QVERIFY(g()->formButton().isEmpty() && !w->openForm());
+    }
+    void formDesign() {
+        const int people = orders();
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        const uint64_t before = b.lastChange();
+        auto* f = w->openForm(true);
+        QVERIFY(f && f->designing());
+        QVERIFY(QTest::qWaitForWindowActive(f));
+        f->resize(1180, 780);
+        auto order = [&] { QString o; for (auto& q : f->form().items) o += (o.isEmpty() ? "" : q.beside ? "+" : " ") + (q.section ? QString("#") : QString::number(q.col)); return o; };
+        QCOMPARE(order(), QString("0 1 2 3 5 6 7 8"));
+        // The form itself
+        inForm<QLineEdit>("setTitle")->setText("New order");
+        inForm<RichEdit>("setAbout")->setPlainText("Tell us what you need & when.");
+        inForm<QLineEdit>("setButton")->setText("Send order");
+        inForm<QLineEdit>("setThanks")->setText("Thank you!");
+        inForm<QLineEdit>("setUrl")->setText("javascript:1");
+        QCOMPARE(inForm<QLabel>("formError")->text(), QString("This isn't a web address."));
+        inForm<QLineEdit>("setUrl")->setText("example.com/done");
+        QImage im(900, 300, QImage::Format_RGB32);
+        { QPainter p(&im); QLinearGradient c(0, 0, 900, 300); c.setColorAt(0, "#0b6a80"); c.setColorAt(1, "#7cb518"); p.fillRect(im.rect(), c); }
+        im.save(dir.filePath("cover.png"));
+        QVERIFY(f->setPicture(true, dir.filePath("cover.png")) && !f->setPicture(false, dir.filePath("nothing.png")));
+        // Clicking a question, dragging it, and taking it off
+        f->flush(); settle();
+        auto at = [&](int i, double x, double y) { auto* c = f->cardOf(i); return c->mapToGlobal(QPoint(int(c->width() * x), int(c->height() * y))); };
+        QTest::mouseClick(f->cardOf(1), Qt::LeftButton);
+        settle();
+        QCOMPARE(f->selected(), 1);
+        auto dragTo = [&](QWidget* from, QPoint start, QPoint to) {
+            QTest::mousePress(from, Qt::LeftButton, {}, start);
+            QTest::mouseMove(from, from->mapFromGlobal(to) - QPoint(0, 12));
+            QTest::mouseMove(from, from->mapFromGlobal(to));
+            QTest::mouseRelease(from, Qt::LeftButton, {}, from->mapFromGlobal(to));
+            settle();
+        };
+        dragTo(f->cardOf(3), {20, 10}, at(2, 0.9, 0.5));  // to the right of the price
+        QCOMPARE(order(), QString("0 1 2+3 5 6 7 8"));
+        dragTo(f->cardOf(0), {20, 10}, at(1, 0.2, 0.9));  // under the kind
+        QCOMPARE(order(), QString("1 0 2+3 5 6 7 8"));
+        f->removeItem(6); settle();
+        QCOMPARE(order(), QString("1 0 2+3 5 6 8"));
+        auto* left = inForm<QListWidget>("formColumns");
+        QCOMPARE(left->count(), 1);
+        dragTo(left->viewport(), left->visualItemRect(left->item(0)).center(), at(4, 0.2, 0.2));
+        QCOMPARE(order(), QString("1 0 2+3 7 5 6 8"));
+        QCOMPARE(inForm<QListWidget>("formColumns")->count(), 0);
+        // Settings of a question
+        f->select(2); settle();
+        inForm<QLineEdit>("setLabel")->setText("Price each");
+        inForm<QLineEdit>("setHelp")->setText("Before tax");
+        inForm<QCheckBox>("setRequired")->click();
+        inForm<QLineEdit>("setMost")->setText("much");
+        QCOMPARE(inForm<QLabel>("formError")->text(), QString("That limit isn't a number."));
+        inForm<QLineEdit>("setMost")->setText("500");
+        f->select(0); settle();
+        inForm<QComboBox>("setList")->setCurrentIndex(1); emit inForm<QComboBox>("setList")->activated(1);
+        inForm<QCheckBox>("setOnly")->click();
+        inForm<QListWidget>("setOptions")->item(2)->setCheckState(Qt::Unchecked);
+        QVERIFY(!inForm<QPushButton>("setWhen")->isEnabled());
+        f->select(6); settle();
+        inForm<QCheckBox>("setAdding")->click();
+        // A section that shows only for paint
+        f->select(3); f->addSection(); settle();
+        QCOMPARE(order(), QString("1 0 2+3 # 7 5 6 8"));
+        inForm<QLineEdit>("setLabel")->setText("Delivery");
+        inForm<QComboBox>("setColor")->setCurrentIndex(3); emit inForm<QComboBox>("setColor")->activated(3);
+        QTest::mouseClick(inForm<QPushButton>("setWhen"), Qt::LeftButton);
+        auto* rules = f->findChild<ViewPanel*>();
+        QVERIFY(rules->isVisible());
+        rules->addCondition(); settle();
+        QCOMPARE(inForm<QComboBox>("column-1.0")->count(), 4);  // only the ones above
+        auto pickIn = [&](const char* n, const QString& t) { auto* c = inForm<QComboBox>(n); const int i = c->findText(t); QVERIFY2(i >= 0, n); c->setCurrentIndex(i); emit c->activated(i); };
+        pickIn("column-1.0", "Kind"); pickIn("op-1.0", "is"); pickIn("value-1.0", "Paint");
+        QTest::qWait(150);  // until it is drawn again
+        formShot("form-conditions");
+        rules->shut();
+        f->flush(); settle();
+        QCOMPARE(f->form().items[4].when.conditions[0].col, 1);
+        QVERIFY(!b.sheet(s)->view.filters());
+        f->select(2); settle();
+        formShot("form-design");
+        QVERIFY(b.sheet(s)->forms.size() == 1 && b.sheet(s)->forms[0] == f->form());
+        b.undo();  // all of it was one step
+        QCOMPARE(b.lastChange(), before);
+        b.redo();
+        // Filling it in: the section waits for the kind
+        f->design(false); settle();
+        QVERIFY(!f->designing() && inForm<QPushButton>("formSubmit")->text() == "Send order");
+        QVERIFY(!inForm<QAbstractButton>("answer0.2") && !inForm<QLineEdit>("answer6"));
+        inForm<QAbstractButton>("answer0.1")->click();
+        QVERIFY(inForm<QLineEdit>("answer6"));
+        inForm<QAbstractButton>("answer0.0")->click();
+        QVERIFY(!inForm<QLineEdit>("answer6") && !inForm<QAbstractButton>("answer0.1")->isChecked());
+        inForm<QAbstractButton>("answer0.1")->click();
+        inForm<QLineEdit>("answer1")->setText("Primer");
+        // A row for the other sheet, with its own form
+        QTest::mouseClick(inForm<QToolButton>("addRow7"), Qt::LeftButton);
+        auto* inner = f->findChild<FormWindow*>();
+        QVERIFY(inner && inner->sheet() == people);
+        inner->findChild<QLineEdit*>("answer0")->setText("Cy Park");
+        QVERIFY(inner->submit());
+        settle();
+        QVERIFY(!f->findChild<FormWindow*>());
+        QCOMPARE(b.display(people, 2, 0), std::string("Cy Park"));
+        QCOMPARE(inForm<PickBox>("answer7")->value(), std::string("Cy Park"));
+        QCOMPARE(inForm<QLineEdit>("answer1")->text(), QString("Primer"));
+        formShot("form-designed");
+        QVERIFY(!f->submit());  // the price is missing
+        QCOMPARE(inForm<QLabel>("formError")->text(), QString("This needs an answer."));
+        inForm<QLineEdit>("answer2")->setText("501");
+        QVERIFY(!f->submit());
+        inForm<QLineEdit>("answer2")->setText("20");
+        Links links;
+        QDesktopServices::setUrlHandler("https", &links, "open");
+        QVERIFY(f->submit());
+        QDesktopServices::unsetUrlHandler("https");
+        QCOMPARE(links.all, QStringList("https://example.com/done"));
+        QCOMPARE(shown(3, 0) + shown(3, 1) + shown(3, 2) + shown(3, 6), QString("PrimerPaint$20.00Cy Park"));
+        settle();
+        QCOMPARE(inForm<QLabel>("formTitle")->text(), QString("Thank you!"));
+        formShot("form-thanks");
+        // Several forms, and one that is off
+        f->newForm(); settle();
+        QCOMPARE(b.sheet(s)->forms.size(), size_t(2));
+        QCOMPARE(inForm<QComboBox>("formChoice")->count(), 2);
+        inForm<QCheckBox>("setOpen")->click();
+        inForm<QLineEdit>("setClosed")->setText("Back on Monday");
+        f->design(false); settle();
+        QVERIFY(!inForm<QPushButton>("formSubmit") && !f->submit());
+        QCOMPARE(inForm<QLabel>("formShut")->text(), QString("Back on Monday"));
+        f->showForm(0); settle();
+        QCOMPARE(inForm<QLabel>("formTitle")->text(), QString("New order"));
+        // The assistant could change the sheet meanwhile: answers stay with their questions
+        inForm<QLineEdit>("answer1")->setText("Rake");
+        b.insertLines(s, false, 0, 1); f->sync(); settle();
+        QCOMPARE(inForm<QLineEdit>("answer1")->text(), QString("Rake"));
+        QCOMPARE(f->answers().at(1).text, std::string("Rake"));
+        b.undo(); f->sync(); settle();
+        QCOMPARE(f->answers().at(0).text, std::string("Rake"));
+        b.removeSheet(s); f->sync(); settle();
+        QVERIFY(!formNow());
+    }
+    void formLooks() {  // dark, a big font, and starting values
+        orders();
+        const QFont was = QApplication::font();
+        QFont big = was; big.setPointSize(big.pointSize() + 5);
+        Theme::apply(2); QApplication::setFont(big);
+        Form x = defaultForm(w->workbook(), sheet());
+        x.items[4].start = "today"; x.items[6].start = "yes"; x.items[0].start = "Rope"; x.items[0].locked = true; x.items[2].beside = x.items[3].beside = true; x.renew = true;
+        x.items[1].help = "Tools are lent, paint is sold. Everything else is ordered when somebody asks for it, so it can take a while.";
+        w->workbook().setForms(sheet(), {x});
+        auto* f = w->openForm();
+        QVERIFY(QTest::qWaitForWindowActive(f));
+        QCOMPARE(f->answers().at(5).text, ss(QDate::currentDate().toString("M/d/yyyy")));
+        QVERIFY(inForm<QCheckBox>("answer6")->isChecked() && !inForm<QLineEdit>("answer0")->isEnabled());
+        formShot("form-dark");
+        auto fits = [&] { for (auto* l : f->findChildren<QLabel*>()) if (l->isVisible() && l->wordWrap()) QVERIFY2(l->height() >= l->heightForWidth(l->width()), qPrintable(l->text())); };
+        fits();
+        QVERIFY(f->submit());
+        QCOMPARE(shown(3, 0) + shown(3, 7), QString("RopeTRUE"));
+        QTest::qWait(5200); settle();
+        QVERIFY(inForm<QPushButton>("formSubmit"));
+        f->design(true); settle(); f->resize(1300, 780);
+        for (int i : {-1, 5, 0}) { f->select(i); settle(); fits(); auto* a = inForm<QScrollArea>("formSide"); QVERIFY(a->widget()->minimumSizeHint().width() <= a->viewport()->width()); }
+        f->select(5); formShot("form-design-dark");
+        f->reject(); settle();
+        Theme::apply(1); QApplication::setFont(was);
     }
     void assistantSettings() {
         FakeAi ai;

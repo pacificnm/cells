@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.13.
+kept in one SQLite file. Version 0.14.
 
 ## What works
 
@@ -17,6 +17,7 @@ kept in one SQLite file. Version 0.13.
 - An assistant that answers questions about the workbook and makes changes, with Claude, OpenAI, Gemini,
   Mistral, OpenRouter, Ollama, LM Studio or anything else that speaks OpenAI's chat format
 - Filters built from conditions, and rows grouped by up to three columns
+- Forms: a page of questions for each sheet, that adds a row when it is filled in
 - Borders as in Excel: 13 line styles, colors, diagonals, and drawing them with the mouse
 - Fonts, colors, alignment, wrapping, number and date formats
 - Copy, cut, paste, paste values, fill, sort, find and replace, freeze, resize, hide
@@ -31,7 +32,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.13.0_amd64.deb
+    sudo apt install ./cells_0.14.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -167,6 +168,26 @@ answers. Copying, clearing, filling, formatting and deleting rows leave hidden r
 whole column covers all of it. Sorting puts whole rows in a new order, hidden ones too. A row you
 are filling in stays where it is until you leave it. The rules are saved with the sheet and can be
 undone. Which groups are closed isn't saved. `SUBTOTAL` doesn't skip rows that a filter hides.
+
+## Forms
+
+The **+** under the last row, at the left edge, opens the sheet's form (Ctrl+Shift+M). Filling it in adds a row. A sheet
+starts with a form that asks about every column. Columns that a formula works out aren't asked: the formula of the row
+above continues in the new row.
+
+**Edit form** opens the designer. Click or drag columns onto the form, drag questions to reorder them, and drop one on the
+right end of another to put them side by side, up to four on a line.
+
+- **Questions**: their own words and help text, required, filled in from the start, locked, a drop-down or a list, only
+  some of a select's options, limits for numbers, dates and the length of text, and a check of email, web and phone entries.
+- **Conditions**: a question or a whole section shows only when answers above it match. What isn't shown isn't saved.
+- **Links**: only the rows that the other sheet's filter shows, and a button to add a row there with that sheet's form.
+- **The form**: title, formatted description, cover picture, logo, sections with colors, the words on the button, a message or a
+  web page afterwards, a new form after 5 seconds, printing, and a switch to stop taking answers.
+
+A sheet can have up to 50 forms. Right-click the + to choose one. Nothing typed into a form becomes a formula. A row added to
+another sheet from inside a form stays, even if the form is then closed. Forms can't be shared as web links, because Cells
+has no server: they are filled in by whoever has the workbook open.
 
 ## Importing from Excel
 

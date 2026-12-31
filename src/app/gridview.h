@@ -80,6 +80,8 @@ public:
     void editTitle(int col);        // type a column's title in its header
     void finishTitle(bool keep);
     QLineEdit* titleEditor() const { return titleBox_; }
+    int formRow() const { return formRow_; }  // the first empty row, where the button for the sheet's form is
+    QRect formButton() const;
     QRect headerRect(int c) const { return {xOf(c), 0, cols_.size(c), headH()}; }
     void showRefs(const QString& text);
     void setMarch(int sheet, const std::vector<cells::Range>& r);  // dashes around copied cells
@@ -108,6 +110,8 @@ signals:
     void linesDrawn(const std::vector<cells::Range>& block, int side);
     void ticked(int row, int col);        // a check box was clicked
     void typeRequested(int col);
+    void formRequested();
+    void formMenuRequested(const QPoint& global);
     void zoomRequested(double z);
     void menuRequested(const QPoint& global, int area);  // 0 cells, 1 row headers, 2 column headers, 3 the heading of a group, 4 a cell of a summary row
 
@@ -193,6 +197,8 @@ private:
     std::optional<cells::GroupLine> menuGroup_;
     int menuCol_ = 0;
     mutable std::map<std::pair<int, int>, Sum> sums_;  // by group and column, worked out when they show
+    int formRow_ = -1;
+    bool overForm_ = false;
     QPoint hover_{-1, -1};  // the cell of a summary row under the mouse: column and line
     cells::View view_;      // the filter and groups that arr_ was made with
     std::set<int> keep_;    // rows that show although they don't match

@@ -10,6 +10,7 @@
 
 class AiPanel;
 class FormulaEdit;
+class FormWindow;
 class FunctionsPanel;
 class GridView;
 class CellPopup;
@@ -61,6 +62,7 @@ public:
     void showViewPanel(int mode, int col = -1);  // 0 filter, 1 group. A column starts a rule for it
     void numberStyle(const std::string& format, int decimals);  // a format, or more or fewer decimals
     void editColumn(int col);  // its type, options and title
+    FormWindow* openForm(bool design = false, int which = 0);  // the form of the open sheet
     void clearRules(bool filters, bool groups);
     void allowScripts();
 

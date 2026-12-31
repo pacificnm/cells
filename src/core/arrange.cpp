@@ -125,8 +125,9 @@ struct Test {
     bool date = false, span = false; // num is a day; from and to are days
     double from = 0, to = 0;
     std::vector<std::string> any;
+    const std::map<int, Value>* form;  // values to test instead of a row's
 
-    Test(const Workbook& w, const Sheet& sh, const Condition& c, double today) : wb(w), s(sh), col(c.col), op(c.op), low(lower(plain(c.value))) {
+    Test(const Workbook& w, const Sheet& sh, const Condition& c, double today, const std::map<int, Value>* f = nullptr) : wb(w), s(sh), col(c.col), op(c.op), low(lower(plain(c.value))), form(f) {
         if (op == Match::AnyOf || op == Match::NoneOf) {
             for (size_t p = 0; p <= c.value.size();) {
                 const size_t e = std::min(c.value.find('\n', p), c.value.size());
@@ -143,7 +144,13 @@ struct Test {
             if (date) { span = true; from = to = *num; }
         }
     }
-    std::string shown(int r) const { const Value& v = held(s, r, col); return v.isBool() ? lower(valueToText(v)) : lower(plain(wb.display(s.id, r, col))); }
+    const Value& cell(int r) const {
+        if (!form) return held(s, r, col);
+        const auto i = form->find(col);
+        return i != form->end() && !i->second.isBlank() ? i->second : held(s, r, col);  // r is an empty row then
+    }
+    std::string text(int r) const { return form ? formatValue(cell(r), wb.formatAt(s, r, col)) : wb.display(s.id, r, col); }
+    std::string shown(int r) const { const Value& v = cell(r); return v.isBool() ? lower(valueToText(v)) : lower(plain(text(r))); }
     bool same(int r, const Value& v) const {
         if (v.isNumber() && num) {
             if (date) return std::floor(v.num()) == *num;
@@ -152,7 +159,7 @@ struct Test {
         return shown(r) == low;
     }
     bool operator()(int r) const {
-        const Value& v = held(s, r, col);
+        const Value& v = cell(r);
         const bool blank = v.isBlank() || (v.isText() && trim(v.str()).empty());
         switch (op) {
             case Match::Empty: return blank;
@@ -164,9 +171,9 @@ struct Test {
             case Match::AnyOf: case Match::NoneOf: {
                 bool in = !blank && std::find(any.begin(), any.end(), shown(r)) != any.end();
                 if (const ColumnType* t = s.typeAt(r, col); !blank && !in && t && t->kind == Kind::Link)
-                    for (auto& p : wb.linkParts(*t, wb.display(s.id, r, col))) in = in || std::find(any.begin(), any.end(), lower(plain(p.name))) != any.end();
+                    for (auto& p : wb.linkParts(*t, text(r))) in = in || std::find(any.begin(), any.end(), lower(plain(p.name))) != any.end();
                 if (const ColumnType* t = s.typeAt(r, col); !blank && !in && t && t->kind == Kind::MultiSelect)
-                    for (auto& p : t->parts(wb.display(s.id, r, col))) in = in || std::find(any.begin(), any.end(), lower(plain(p))) != any.end();
+                    for (auto& p : t->parts(text(r))) in = in || std::find(any.begin(), any.end(), lower(plain(p))) != any.end();
                 return in == (op == Match::AnyOf);
             }
             case Match::Within: return v.isNumber() && span && std::floor(v.num()) >= from && std::floor(v.num()) <= to;
@@ -192,6 +199,17 @@ struct TestSet {
     }
 };
 }  // namespace
+
+bool meets(const Workbook& wb, int id, const View& v, const std::map<int, Value>& row) {
+    const Sheet* s = wb.sheet(id);
+    if (!s) return true;
+    const double today = std::floor(nowSerial());
+    TestSet test{v.all, {}, {}};
+    auto add = [&](TestSet& t, const std::vector<Condition>& l) { for (auto& c : l) if (c.complete()) t.tests.emplace_back(wb, *s, c, today, &row); };
+    add(test, v.conditions);
+    for (auto& g : v.sets) { TestSet t{g.all, {}, {}}; add(t, g.conditions); if (!t.empty()) test.sets.push_back(std::move(t)); }
+    return test.empty() || test(nextRow(*s));
+}
 
 // ---- arranging ----
 

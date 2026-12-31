@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Cells VERSION 0.13.0 LANGUAGES C CXX)
+project(Cells VERSION 0.14.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,7 +38,7 @@ find_package(ZLIB REQUIRED)  # unpacks Excel workbooks
 
 add_library(cells_core STATIC
   src/core/value.cpp src/core/formula.cpp src/core/format.cpp src/core/sheet.cpp
-  src/core/eval.cpp src/core/script.cpp src/core/storage.cpp src/core/workbook.cpp src/core/arrange.cpp src/core/coltype.cpp
+  src/core/eval.cpp src/core/script.cpp src/core/storage.cpp src/core/workbook.cpp src/core/arrange.cpp src/core/coltype.cpp src/core/form.cpp
   src/core/fn_math.cpp src/core/fn_statistics.cpp src/core/fn_text.cpp src/core/fn_dates.cpp src/core/fn_lookup.cpp
   src/core/fn_money.cpp src/core/fn_engineering.cpp src/core/zip.cpp src/core/xlsx.cpp)
 target_include_directories(cells_core PUBLIC src/core)
@@ -75,6 +75,6 @@ string(CONCAT CPACK_DEBIAN_PACKAGE_DEPENDS
   "libc6 (>= 2.38), libstdc++6 (>= 13.1), libgcc-s1, libsqlite3-0 (>= 3.37), zlib1g, "
   "libqt6core6t64 (>= 6.4) | libqt6core6 (>= 6.4), libqt6gui6t64 (>= 6.4) | libqt6gui6 (>= 6.4), "
   "libqt6widgets6t64 (>= 6.4) | libqt6widgets6 (>= 6.4), libqt6svg6 (>= 6.4), qt6-wayland (>= 6.4), "
-  "libqt6network6t64 (>= 6.4) | libqt6network6 (>= 6.4), libqt6keychain1, libssl3t64 | libssl3, ca-certificates")
+  "libqt6printsupport6t64 (>= 6.4) | libqt6printsupport6 (>= 6.4), libqt6network6t64 (>= 6.4) | libqt6network6 (>= 6.4), libqt6keychain1, libssl3t64 | libssl3, ca-certificates")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libsecret-1-0, gnome-keyring | kwalletmanager")
 include(CPack)

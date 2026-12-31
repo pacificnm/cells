@@ -1,6 +1,7 @@
 #include "storage.h"
 
 #include "arrange.h"
+#include "json.h"
 
 #include <sqlite3.h>
 
@@ -80,6 +81,41 @@ CREATE TABLE IF NOT EXISTS column_option (
 )";
 // Files from before 0.10 have no primary columns: it is the first one.
 bool hasPrimary(sqlite3* db) { Stmt s(db, "SELECT primary_col FROM tab LIMIT 0"); return s.s; }
+// Files from before 0.14 have no forms.
+bool hasForms(sqlite3* db) { Stmt f(db, "SELECT cover FROM form LIMIT 0"), i(db, "SELECT json FROM form_item LIMIT 0"), r(db, "SELECT item FROM form_rule LIMIT 0"); return f.s && i.s && r.s; }
+const char* const kForms = R"(
+CREATE TABLE IF NOT EXISTS form (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+  json TEXT NOT NULL, cover BLOB, logo BLOB,
+  PRIMARY KEY (sheet_id, seq)) STRICT;
+CREATE TABLE IF NOT EXISTS form_item (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE, form INTEGER NOT NULL, seq INTEGER NOT NULL,
+  kind TEXT NOT NULL, col INTEGER, json TEXT NOT NULL,
+  PRIMARY KEY (sheet_id, form, seq)) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS form_rule (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE, form INTEGER NOT NULL, item INTEGER NOT NULL, seq INTEGER NOT NULL,
+  kind TEXT NOT NULL, parent INTEGER, col INTEGER, op TEXT, value TEXT,
+  PRIMARY KEY (sheet_id, form, item, seq)) STRICT, WITHOUT ROWID;
+)";
+std::string formJson(const Form& f) {
+    auto s = [](const char* k, const std::string& v) { return "\"" + std::string(k) + "\":" + jsonString(v) + ","; };
+    auto b = [](const char* k, bool v) { return "\"" + std::string(k) + "\":" + (v ? "true" : "false") + ","; };
+    std::string o = "{" + s("name", f.name) + s("title", f.title) + s("about", f.about) + s("button", f.button) + s("thanks", f.thanks) + s("url", f.url) + s("closed", f.closed) +
+                    b("open", f.open) + b("again", f.again) + b("renew", f.renew) + b("printing", f.printing);
+    o.back() = '}';
+    return o;
+}
+std::string itemJson(const FormItem& q) {
+    std::string o = "{";
+    const FormItem usual;
+    auto s = [&](const char* k, const std::string& v) { if (!v.empty()) o += "\"" + std::string(k) + "\":" + jsonString(v) + ","; };
+    auto b = [&](const char* k, bool v, bool was) { if (v != was) o += "\"" + std::string(k) + "\":" + (v ? "true" : "false") + ","; };
+    s("title", q.title); s("help", q.help); s("start", q.start); s("least", q.least); s("most", q.most);
+    b("required", q.required, usual.required); b("beside", q.beside, usual.beside); b("list", q.list, usual.list); b("locked", q.locked, usual.locked); b("check", q.check, usual.check);
+    b("filtered", q.filtered, usual.filtered); b("adding", q.adding, usual.adding); b("side", q.side, usual.side);
+    o += "\"size\":" + std::to_string(q.size) + ",\"color\":" + std::to_string(q.color) + "}";
+    return o;
+}
 int pragma(sqlite3* db, const char* sql) { Stmt s(db, sql); return s.step() ? int(s.num(0)) : 0; }
 }  // namespace
 
@@ -200,6 +236,62 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
         }
         for (auto& [id, sh] : wb.sheets_) if (sh->view.empty()) sh->view.all = true;
     }
+    if (hasForms(db_)) {
+        auto flag = [](std::map<std::string, std::string>& m, const char* k, bool& v) { if (const auto i = m.find(k); i != m.end()) v = i->second == "true"; };
+        std::map<std::pair<int, int64_t>, size_t> at;  // sheet and seq of a form -> its place
+        Stmt s(db_, "SELECT sheet_id, seq, json, cover, logo FROM form ORDER BY sheet_id, seq");
+        while (s.step()) {
+            const auto i = wb.sheets_.find(int(s.num(0)));
+            if (i == wb.sheets_.end() || i->second->forms.size() >= size_t(kMaxForms)) continue;
+            auto m = parseFlatJson(s.text(2));
+            Form f;
+            if (!m["name"].empty()) f.name = m["name"].substr(0, 200);
+            f.title = m["title"]; f.about = m["about"]; f.button = m["button"]; f.thanks = m["thanks"]; f.url = m["url"]; f.closed = m["closed"];
+            flag(m, "open", f.open); flag(m, "again", f.again); flag(m, "renew", f.renew); flag(m, "printing", f.printing);
+            auto picture = [&](int c) -> Picture {
+                const int n = sqlite3_column_bytes(s.s, c);
+                const void* p = sqlite3_column_blob(s.s, c);
+                return p && n > 0 && size_t(n) <= kMaxPicture ? std::make_shared<const std::string>(static_cast<const char*>(p), n) : nullptr;
+            };
+            f.cover = picture(3); f.logo = picture(4);
+            at[{i->first, s.num(1)}] = i->second->forms.size();
+            i->second->forms.push_back(std::move(f));
+        }
+        auto formAt = [&](int64_t sheet, int64_t seq) -> Form* { const auto i = at.find({int(sheet), seq}); return i == at.end() ? nullptr : &wb.sheets_.at(int(sheet))->forms[i->second]; };
+        std::map<std::tuple<int, int64_t, int64_t>, size_t> places;
+        Stmt q(db_, "SELECT sheet_id, form, seq, kind, col, json FROM form_item ORDER BY sheet_id, form, seq");
+        while (q.step()) {
+            Form* f = formAt(q.num(0), q.num(1));
+            FormItem x;
+            x.section = q.text(3) == "section";
+            if (!f || f->items.size() >= size_t(kMaxFormItems) || (!x.section && (q.text(3) != "question" || q.null(4) || q.num(4) < 0 || q.num(4) >= kMaxCols))) continue;
+            if (!x.section) x.col = int(q.num(4));
+            auto m = parseFlatJson(q.text(5));
+            x.title = m["title"]; x.help = m["help"]; x.start = m["start"]; x.least = m["least"]; x.most = m["most"];
+            flag(m, "required", x.required); flag(m, "beside", x.beside); flag(m, "list", x.list); flag(m, "locked", x.locked); flag(m, "check", x.check);
+            flag(m, "filtered", x.filtered); flag(m, "adding", x.adding); flag(m, "side", x.side);
+            if (m.count("size")) x.size = std::clamp(std::atoi(m["size"].c_str()), 0, 2);
+            if (m.count("color")) x.color = std::clamp(std::atoi(m["color"].c_str()), -1, 0xFFFFFF);
+            places[{int(q.num(0)), q.num(1), q.num(2)}] = f->items.size();
+            f->items.push_back(std::move(x));
+        }
+        std::map<std::tuple<int, int64_t, int64_t, int64_t>, size_t> sets;
+        Stmt r(db_, "SELECT sheet_id, form, item, seq, kind, parent, col, op, value FROM form_rule ORDER BY sheet_id, form, item, seq");
+        while (r.step()) {
+            Form* f = formAt(r.num(0), r.num(1));
+            const auto p = places.find({int(r.num(0)), r.num(1), r.num(2)});
+            if (!f || p == places.end()) continue;
+            FormItem& x = f->items[p->second];
+            const std::string kind = r.text(4), op = r.text(7);
+            if (kind == "option") { if (x.only.size() < 1000) x.only.push_back(r.text(8)); continue; }
+            if (kind == "any") { x.when.all = false; continue; }
+            if (kind == "set") { sets[{int(r.num(0)), r.num(1), r.num(2), r.num(3)}] = x.when.sets.size(); x.when.sets.push_back({op != "any", {}}); continue; }
+            Condition c{int(r.num(6)), Match::Is, r.text(8)};
+            if (kind != "condition" || r.num(6) < 0 || r.num(6) >= kMaxCols || !matchFromName(op, c.op)) continue;
+            if (r.null(5)) x.when.conditions.push_back(c);
+            else if (const auto g = sets.find({int(r.num(0)), r.num(1), r.num(2), r.num(5)}); g != sets.end()) x.when.sets[g->second].conditions.push_back(c);
+        }
+    }
     if (hasPrimary(db_)) {
         Stmt s(db_, "SELECT id, primary_col FROM tab WHERE primary_col IS NOT NULL");
         while (s.step()) if (const auto i = wb.sheets_.find(int(s.num(0))); i != wb.sheets_.end()) i->second->primary = int(std::clamp<int64_t>(s.num(1), 0, kMaxCols - 1));
@@ -314,6 +406,7 @@ void Storage::save(const Workbook& wb) {
         const Sheet& before = old == saved_.end() ? none : *old->second;
         Sheet::diff(before, *s, [&, id = id](int r, int c, const Cell&, const Cell& now) { j.cells.push_back({id, r, c, now, now.spilled ? wb.filledBy(id, r, c).value_or(0) : 0}); });
         if (!before.sameLayout(*s)) j.layouts.push_back(std::make_shared<Sheet>(*s));
+        if (!(before.forms == s->forms)) j.forms.push_back(std::make_shared<Sheet>(*s));
     }
     bool tabs = wb.order_ != savedOrder_;
     for (int id : wb.order_) {
@@ -474,6 +567,43 @@ bool Storage::write(const Job& j, std::string& error) {
         for (auto& g : v.colors) { char hex[8]; std::snprintf(hex, sizeof hex, "#%06x", unsigned(g.color) & 0xFFFFFF); if (!put("color", -1, g.col, hex, g.value)) return fail(); }
         for (auto& g : v.summaries) if (!put("summary", -1, g.col, calcName(g.calc), {})) return fail();
         if (!v.summaryRow && !put("summary_row", -1, -1, "off", {})) return fail();
+    }
+    if (!j.forms.empty() && !hasForms(db_) && !sql(db_, kForms)) return fail();
+    for (auto& sh : j.forms) {
+        for (const char* t : {"DELETE FROM form WHERE sheet_id=?", "DELETE FROM form_item WHERE sheet_id=?", "DELETE FROM form_rule WHERE sheet_id=?"}) { Stmt d(db_, t); d.bind(1, sh->id); if (!d.exec()) return fail(); }
+        Stmt s(db_, "INSERT INTO form (sheet_id, seq, json, cover, logo) VALUES (?, ?, ?, ?, ?)");
+        Stmt q(db_, "INSERT INTO form_item (sheet_id, form, seq, kind, col, json) VALUES (?, ?, ?, ?, ?, ?)");
+        Stmt r(db_, "INSERT INTO form_rule (sheet_id, form, item, seq, kind, parent, col, op, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        for (int k = 0; k < int(sh->forms.size()); ++k) {
+            const Form& f = sh->forms[k];
+            s.bind(1, sh->id); s.bind(2, k); s.bind(3, formJson(f));
+            if (f.cover) sqlite3_bind_blob(s.s, 4, f.cover->data(), int(f.cover->size()), SQLITE_TRANSIENT);
+            if (f.logo) sqlite3_bind_blob(s.s, 5, f.logo->data(), int(f.logo->size()), SQLITE_TRANSIENT);
+            if (!s.exec()) return fail();
+            for (int i = 0; i < int(f.items.size()); ++i) {
+                const FormItem& x = f.items[i];
+                q.bind(1, sh->id); q.bind(2, k); q.bind(3, i); q.bind(4, std::string(x.section ? "section" : "question"));
+                if (!x.section) q.bind(5, x.col);
+                q.bind(6, itemJson(x));
+                if (!q.exec()) return fail();
+                int seq = 0;
+                auto put = [&](const char* kind, int parent, int col, const std::string& op, const std::string& value) {
+                    r.bind(1, sh->id); r.bind(2, k); r.bind(3, i); r.bind(4, seq++); r.bind(5, std::string(kind));
+                    if (parent >= 0) r.bind(6, parent);
+                    if (col >= 0) r.bind(7, col);
+                    r.bind(8, op); r.bind(9, value);
+                    return r.exec();
+                };
+                if (!x.when.all && !put("any", -1, -1, {}, {})) return fail();
+                for (auto& o : x.only) if (!put("option", -1, -1, {}, o)) return fail();
+                for (auto& c : x.when.conditions) if (!put("condition", -1, c.col, matchName(c.op), c.value)) return fail();
+                for (auto& g : x.when.sets) {
+                    const int parent = seq;
+                    if (!put("set", -1, -1, g.all ? "all" : "any", {})) return fail();
+                    for (auto& c : g.conditions) if (!put("condition", parent, c.col, matchName(c.op), c.value)) return fail();
+                }
+            }
+        }
     }
     if (j.names) {
         Stmt s(db_, "INSERT OR REPLACE INTO meta VALUES ('name_rows', ?)");

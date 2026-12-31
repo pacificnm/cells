@@ -36,6 +36,7 @@ private:
     struct Job {
         std::vector<CellRow> cells;
         std::vector<std::shared_ptr<const Sheet>> layouts;       // sheets whose sizes or styles changed
+        std::vector<std::shared_ptr<const Sheet>> forms;         // sheets whose forms changed
         std::vector<std::tuple<int, std::string, int, int, int>> tabs;  // id, name, position, freeze rows, freeze columns
         std::vector<int> removed;
         std::vector<std::pair<int, std::string>> styles;

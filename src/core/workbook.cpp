@@ -734,6 +734,7 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
     if (t.kind == Kind::Any) s->colType.erase(col); else s->colType[col] = t;
     if (t.kind == Kind::Date || t.numeric()) restyle(id, {0, col, kMaxRows - 1, col}, [&](Style& x) { x.format = t.format; });
     if (!names.empty()) for (auto& c : s->view.colors) if (c.col == col) if (const auto n = names.find(c.value); n != names.end()) c.value = lower(n->second);
+    if (!names.empty()) for (auto& f : s->forms) f.rename(col, names);
     commit();
     return misfits(id, col, t);
 }
@@ -743,6 +744,17 @@ void Workbook::setFreeze(int id, int rows, int cols) {
     commit();
 }
 
+void Workbook::setForms(int id, std::vector<Form> forms) {
+    if (forms.size() > size_t(kMaxForms)) forms.resize(kMaxForms);
+    for (auto& f : forms) {
+        std::erase_if(f.items, [](auto& q) { return !q.section && (q.col < 0 || q.col >= kMaxCols); });
+        if (f.items.size() > size_t(kMaxFormItems)) f.items.resize(kMaxFormItems);
+        if (f.name.empty()) f.name = "Form";
+    }
+    begin();
+    if (Sheet* s = touch(id)) s->forms = std::move(forms);
+    commit();
+}
 void Workbook::setView(int id, View v) {
     auto fix = [](std::vector<Condition>& l) { std::erase_if(l, [](auto& c) { return c.col < 0 || c.col >= kMaxCols; }); };
     fix(v.conditions);
@@ -989,7 +1001,9 @@ void Workbook::moveCells(int from, const Range& g, int to, int r0, int c0) {
         for (int c = g.c0; c <= g.c1; ++c) if (auto t = a->colType.extract(c)) types[c + dc] = t.mapped();
         for (int c = dest.c0; c <= dest.c1; ++c) b->colType.erase(c);
         for (auto& [c, t] : types) b->colType[c] = t;
-        a->view.remap([&](int c) { return c >= g.c0 && c <= g.c1 ? (a == b ? c + dc : -1) : a == b && c >= dest.c0 && c <= dest.c1 ? -1 : c; });
+        const auto to = [&](int c) { return c >= g.c0 && c <= g.c1 ? (a == b ? c + dc : -1) : a == b && c >= dest.c0 && c <= dest.c1 ? -1 : c; };
+        a->view.remap(to);
+        remapForms(a->forms, to);
     }
     // References to cells that moved follow them.
     for (int sid : order_) {

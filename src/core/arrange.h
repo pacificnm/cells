@@ -1,5 +1,6 @@
 // Works out which rows of a sheet show, and in which order, from its filter and groups.
 #pragma once
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -42,6 +43,9 @@ struct Arrangement {
 };
 // Rows in `keep` show even if they don't match, and open the closed groups they are in.
 Arrangement arrange(const Workbook& wb, int sheet, const std::set<int>& keep, std::set<std::string>& closed);
+
+// Whether a row with these values, by column, would match the conditions of a view of this sheet.
+bool meets(const Workbook& wb, int sheet, const View& v, const std::map<int, Value>& row);
 
 // The summary of a column over some rows, as text. Empty when there is nothing to work it out from.
 struct SummaryText { std::string text; bool red = false, error = false; };

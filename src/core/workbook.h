@@ -83,6 +83,7 @@ public:
     void setPrimary(int sheet, int col);  // links to this sheet change to the names in that column
     void setFreeze(int sheet, int rows, int cols);
     void setView(int sheet, View v);  // filters and groups
+    void setForms(int sheet, std::vector<Form> forms);
     void insertLines(int sheet, bool rows, int at, int count);
     void deleteLines(int sheet, bool rows, int at, int count);
     void sortRange(int sheet, const Range& g, int byCol, bool ascending);

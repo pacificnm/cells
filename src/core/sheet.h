@@ -11,6 +11,7 @@
 
 #include "border.h"
 #include "coltype.h"
+#include "form.h"
 #include "formula.h"
 #include "value.h"
 #include "view.h"
@@ -65,6 +66,7 @@ public:
     // Rows are all alike, and a column's name is its title. But files from before 0.11, and Excel files that aren't clear
     // about it, can have rows of names on top. These stay on top and don't count as data until the person says what they are.
     int nameRows = 0;
+    std::vector<Form> forms;                // empty until somebody designs one; see defaultForm
     View view;                              // which rows show, and how they are grouped
     std::map<std::pair<int, int>, Spill> spills;  // by the row and column of the formula
 
