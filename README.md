@@ -62,8 +62,9 @@ or later and zlib. QtKeychain is optional: without it, API keys are forgotten wh
     cmake --build build
     open build/src/app/cells.app
 
-**Windows 10 or 11, 64-bit**: not tried yet. Nobody has compiled Cells on Windows, so these steps are untested and the
-code may need fixes. All the tools can be used free for an open source project.
+**Windows 10 or 11, 64-bit**: version 0.19.1 was built and started on Windows 11 with Visual Studio Build Tools 2022, Qt 6.8.3
+and the libraries from step 3, after a fix to one line. That fix is in the code now, but this version hasn't been built on
+Windows yet, and neither has QtKeychain (step 4). All the tools can be used free for an open source project.
 
 1. Install Git and Visual Studio 2022 Build Tools, 17.5 or later, with the "Desktop development with C++" workload. It
    brings the compiler, CMake and Ninja. In a terminal:
@@ -107,9 +108,13 @@ code may need fixes. All the tools can be used free for an open source project.
        copy C:\qtkeychain\bin\qt6keychain.dll dist
        windeployqt --release dist\cells.exe
 
-**Tests**, on any system (on Windows, in the prompt from step 5):
+**Tests**, on any system:
 
     ctest --test-dir build --output-on-failure
+
+On Windows, run them in the prompt from step 5, after this line:
+
+    set QT_PLUGIN_PATH=C:\Qt\6.8.3\msvc2022_64\plugins
 
 ## Your profile and preferences
 

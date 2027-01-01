@@ -53,6 +53,9 @@ enable_testing()
 add_executable(core_tests tests/core_tests.cpp)
 target_link_libraries(core_tests PRIVATE cells_core)
 target_compile_definitions(core_tests PRIVATE CELLS_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
+if(MSVC)
+  target_link_options(core_tests PRIVATE /STACK:8388608)  # as for the app
+endif()
 add_test(NAME core COMMAND core_tests)
 
 if(CELLS_BUILD_APP AND EXISTS ${CMAKE_SOURCE_DIR}/src/app/main.cpp)

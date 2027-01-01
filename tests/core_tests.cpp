@@ -503,6 +503,11 @@ static void excel(const std::string& data) {
         OK(importExcel(data + "/answers.xlsx", v, n, &err, false)); EQ(std::to_string(n.formulas), "475"); OK(n.saved);
         if (n.fixedCount || n.differsCount) EQ(n.text(v), "");
     }
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests";
+    fs::create_directories(dir);
+    // Ahead of w, so that it goes after w has closed it: Windows doesn't delete a file that is open
+    struct Gone { fs::path p; ~Gone() { std::error_code ec; fs::remove(p, ec); } } second{dir / "imported2.cells"};
     Workbook w;
     ImportReport r;
     OK(importExcel(data + "/orders.xlsx", w, r, &err, false)); EQ(err, "");
@@ -529,15 +534,12 @@ static void excel(const std::string& data) {
     const Sheet* s = w.sheet(a);
     EQ(std::to_string(s->freezeRows) + std::to_string(s->freezeCols), "11"); EQ(std::to_string(s->rowSize.at(0)), "60"); EQ(std::to_string(s->rowSize.at(10)), "0"); EQ(std::to_string(s->colSize.at(2)), "0"); EQ(std::to_string(s->colSize.at(0)), "153");
     // It saves and opens like any other workbook
-    namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "cells-tests";
-    fs::create_directories(dir);
     const std::string p = (dir / "imported.cells").string();
     fs::remove(p);
     OK(w.create(p, &err)); OK(!w.canUndo()); OK(w.flush(&err)); EQ(err, "");
-    OK(w.saveAs((dir / "imported2.cells").string(), &err));
+    OK(w.saveAs(second.p.string(), &err));
     { Workbook v; OK(v.open(p, &err)); EQ(v.display(a, 6, 3), "2.6"); v.setInput(a, 1, 1, "2.5"); EQ(v.display(a, 6, 0), "36"); EQ(v.styleAt(a, 98, 25).format, "\"$\"#,##0.00"); }
-    fs::remove(p); fs::remove(dir / "imported2.cells");
+    fs::remove(p);
     // Files that aren't what they seem
     auto bad = [&](const std::string& name, const std::string& bytes) {
         const std::string q = (dir / name).string();
@@ -1042,7 +1044,9 @@ static void profiles() {
     Profile who; Settings s; std::string err;
     OK(readProfile(p, who, s, &err)); OK(who.empty() && s.empty() && !fs::exists(p));
     OK(saveProfile(p, nullptr, {{"view.zoom", "125"}, {"view.theme", "2"}}, &err)); EQ(err, "");
+#ifndef _WIN32  // there, the folder's permissions decide
     OK((fs::status(p).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+#endif
     Profile me; me.name = "Zo\xC3\xAB O'Hara"; me.email = "zoe@example.com"; me.avatar = std::make_shared<const std::string>(std::string("\x89PNG\0\1", 6));
     OK(saveProfile(p, &me, {}, &err)); OK(saveProfile(p, nullptr, {{"view.zoom", "90"}}, &err));
     OK(readProfile(p, who, s, &err)); EQ(who.name, me.name); EQ(who.email, me.email); OK(who.avatar && *who.avatar == *me.avatar); EQ(s["view.zoom"] + " " + s["view.theme"], "90 2");
