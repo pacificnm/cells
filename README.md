@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.23.
+kept in one SQLite file. Version 0.28.
 
 ## What works
 
@@ -23,6 +23,7 @@ kept in one SQLite file. Version 0.23.
 - Interfaces: pages made from your sheets, as an overview, a calendar, cards, details or a dashboard
 - Reports: sheets that each build one visual by dragging fields onto Columns, Rows, Color, Size and Label, with calculated
   fields, filters and 13 ready-made visuals, and dashboards made from them
+- Sharing: several people on one network in the same workbook at once, with everyone's changes as they make them
 - Borders as in Excel: 13 line styles, colors, diagonals, and drawing them with the mouse
 - Fonts, colors, alignment, wrapping, number and date formats
 - Copy, cut, paste, paste values, fill, sort, find and replace, freeze, resize, hide
@@ -39,7 +40,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.27.0_amd64.deb
+    sudo apt install ./cells_0.28.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -48,19 +49,19 @@ leaves your workbooks and your profile alone. To make the package yourself, buil
 
 ## Build and run
 
-You need CMake 3.21, a C++20 compiler, Qt 6.4 or later (Widgets, Network and Svg), SQLite 3.37
-or later and zlib. QtKeychain is optional: without it, API keys are forgotten when Cells closes. CMake downloads QuickJS-ng, which runs the JavaScript functions.
+You need CMake 3.21, a C++20 compiler, Qt 6.4 or later (Widgets, Network, Svg and WebSockets), SQLite 3.37
+or later, zlib and libsodium. Without WebSockets and libsodium, add `-DCELLS_SHARING=OFF`: Cells then has no Share and Join. QtKeychain is optional: without it, API keys are forgotten when Cells closes. CMake downloads QuickJS-ng, which runs the JavaScript functions.
 
 **Linux (Ubuntu 24.04)**: built and tested here.
 
-    sudo apt install build-essential cmake ninja-build qt6-base-dev libqt6svg6-dev qt6-wayland libsqlite3-dev zlib1g-dev qtkeychain-qt6-dev
+    sudo apt install build-essential cmake ninja-build qt6-base-dev libqt6svg6-dev qt6-websockets-dev qt6-wayland libsqlite3-dev zlib1g-dev libsodium-dev qtkeychain-qt6-dev
     cmake -G Ninja -B build
     cmake --build build
     ./build/src/app/cells
 
 **Mac**: not tried yet.
 
-    brew install cmake ninja qt sqlite
+    brew install cmake ninja qt sqlite libsodium
     cmake -G Ninja -B build -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix sqlite)"
     cmake --build build
     open build/src/app/cells.app
@@ -76,15 +77,15 @@ an open source project.
        winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --wait"
 
 2. Install Qt with the [Qt online installer](https://doc.qt.io/qt-6.8/qt-online-installation.html), which asks for a free Qt
-   account. Choose a custom installation and, under Qt 6.8 or later, "MSVC 2022 64-bit". The steps below assume 6.8.3
+   account. Choose a custom installation and, under Qt 6.8 or later, "MSVC 2022 64-bit" and, under Additional Libraries, "Qt WebSockets". The steps below assume 6.8.3
    in `C:\Qt`, so change the version in them if yours differs.
 
 3. Open "x64 Native Tools Command Prompt for VS 2022" from the Start menu and use it for everything that follows. Get
-   SQLite and zlib with vcpkg:
+   SQLite, zlib and libsodium with vcpkg:
 
        git clone https://github.com/microsoft/vcpkg C:\vcpkg
        C:\vcpkg\bootstrap-vcpkg.bat
-       C:\vcpkg\vcpkg install sqlite3:x64-windows zlib:x64-windows
+       C:\vcpkg\vcpkg install sqlite3:x64-windows zlib:x64-windows libsodium:x64-windows
 
 4. Build QtKeychain. This is optional: it keeps API keys in the Windows Credential Manager.
 
@@ -122,8 +123,8 @@ On Windows, run them in the prompt from step 5, after this line:
 ## Your profile and preferences
 
 The first time Cells starts, it asks for your name and email address. A picture is optional. **Profile** in the File
-menu changes them later. They stay on your computer: Cells doesn't send
-them anywhere, and the assistant doesn't see them.
+menu changes them later. They stay on your computer, and the assistant
+doesn't see them. Only people you share a workbook with see your name.
 
 **Preferences** (Ctrl+,) holds your default folder, which is `My Cells` in your documents until you choose another. New
 workbooks are saved there unless you pick another place. A workbook that has no name yet is kept among the drafts, as before.
@@ -132,6 +133,35 @@ The folder also holds `profile.db`, a small SQLite file with your profile and ho
 and the panel on the right. Those are remembered when you change them, and new windows start with them. If you choose
 another folder, `profile.db` is copied there and your workbooks stay where they are. Where the window was, recent files
 and the assistant's settings belong to the computer, and aren't in it.
+
+## Share a workbook
+
+Several people on the same network can work in one workbook at the same time. Everyone needs the same version of Cells.
+
+1. Open the workbook and choose **Share** in the File menu, then **Share this workbook**.
+2. Choose whether the person can edit or only view, copy the invite, and send it to them.
+3. They choose **Join a shared workbook** in the File menu and paste it. There is no account, and no server in between.
+
+Everybody gets a copy of the whole workbook, named "(shared)", in their default folder. Cells keeps the copies the same: each change
+goes to the others as it is made. The cell each person is in has a colored outline, and their initials are at the top right.
+
+- The workbook belongs to the computer that shares it. While it is closed there, the others can read their copy, and change it
+  again as soon as it is back. Cells reconnects by itself, also after you close and open the workbook.
+- If two people change the same cell, the change that reaches the host last stays. If you type in a row that somebody is just
+  deleting, it isn't saved, and Cells says so.
+- Undo takes back your own changes, and leaves cells that somebody else has changed since.
+- Filters and groups are your own. **Use this filter and grouping for everyone** in the Data menu gives them to the others.
+- While the person who shares has a question from Cells open, such as the Column type window, changes from others wait until it is closed.
+- A workbook's own functions are off on each computer until that person allows them, and again after somebody changes them.
+- The Share window lists who has access. Removing somebody also cancels the invite they used, so they can't come back with it.
+
+An invite holds the addresses and the name of your computer and a secret key. Anyone on the network who has it can join, so send
+it only to the people you mean. Everything that goes over the network is encrypted with keys made from that secret. The secrets
+are kept in a file only you can read, and not in the workbook.
+
+If nobody can join, a firewall on the computer that shares may be in the way. The Share window shows the TCP port that it has to
+let in, usually 47821. Windows asks about this the first time: allow private networks. With `ufw` on Ubuntu, it is `sudo ufw allow 47821/tcp`.
+Guest networks in offices and cafes often keep computers apart, and then sharing can't work. Sharing over the internet isn't here yet.
 
 ## Your own functions
 
@@ -419,7 +449,9 @@ Password-protected files, .xls and .xlsb have to be saved as .xlsx in Excel firs
 
 - `src/core`: formulas, sheets, undo, saving and JavaScript. No Qt.
 - `src/app`: the window, grid and panels.
-- `tests`: `core_tests` for the core and `ui_tests`, which drives the real window.
+- `src/core/share.cpp` keeps copies of a workbook the same. `src/app/sharenet.cpp` is the network part.
+- `tests`: `core_tests` for the core, `share_tests` for several people changing things at random, `ui_tests`, which drives
+  the real window, and `sharing_tests`, where windows share a workbook.
 
 New workbooks are drafts in the app's data folder until you choose File > Save as.
 

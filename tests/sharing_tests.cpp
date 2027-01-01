@@ -154,7 +154,7 @@ private slots:
         put(a, 0, 1, "11"); put(b, 1, 1, "12");
         QTRY_COMPARE(at(b, 0, 3), QString("56")); QTRY_COMPARE(at(a, 0, 3), QString("56"));
         QTRY_VERIFY(same(a, b));
-        QCOMPARE(state(a), QString()); QCOMPARE(state(b), QString());
+        QCOMPARE(state(a), QString("Shared")); QCOMPARE(state(b), QString());
         // Undo there takes back what was done there
         b->workbook().undo(); b->grid()->refresh(); QTRY_COMPARE(at(a, 1, 1), QString("2")); QCOMPARE(at(a, 0, 1), QString("11"));
         // Pages, sheets and columns
@@ -281,13 +281,68 @@ private slots:
         QCOMPARE(server(a)->members().size(), size_t(1));
     }
 
+    // An interface: the open row stays open, and what is typed in it goes to that row
+    void pages() {
+        openBoth();
+        Interfaces f(1); f[0].id = freeInterfaceId(f); f[0].name = "Shop"; Page g = newPage(a->workbook(), PageKind::Details, first(a)); g.id = freePageId(f); g.name = "Items"; g.edits = true; f[0].pages = {g};
+        a->workbook().setInterfaces(f);
+        QTRY_COMPARE(int(b->workbook().interfaces().size()), 1);
+        b->show(); QVERIFY(b->showInterfaces(true, g.id)); auto* v = b->interfaces(); v->openRow(3);
+        QTRY_COMPARE(a->grid()->people()[0].row, -1);
+        QLineEdit* e = nullptr;
+        for (auto* x : v->record()->findChildren<QLineEdit*>()) if (x->text() == "4") e = x;
+        QVERIFY(e);
+        QPointer<QLineEdit> keep = e;
+        b->activateWindow(); e->setFocus(); QTRY_VERIFY(e->hasFocus()); e->selectAll(); key(e, "4");
+        a->workbook().insertLines(first(a), true, 0, 2);
+        QTest::qWait(400); QCOMPARE(at(b, 0, 0), QString("Item 1"));  // not in the middle of typing
+        key(e, "4");
+        QTRY_COMPARE_WITH_TIMEOUT(v->row(), 5, 6000); QTRY_COMPARE(at(a, 5, 1), QString("44")); QCOMPARE(at(a, 3, 1), QString("2")); QVERIFY(keep);
+        a->workbook().deleteLines(first(a), true, 5, 1); QTRY_VERIFY(v->row() != 5 || at(b, 5, 0) != "Item 4"); QTRY_VERIFY(same(a, b));
+        shot(b, "share-page");
+    }
+
+    // Both at once, as fast as they can
+    void busy() {
+        openBoth();
+        QPointer<MainWindow> c = join("Cem Oz"); QVERIFY(client(c));
+        for (int k = 0; k < 400; ++k) {
+            MainWindow* w = k % 3 == 0 ? a : k % 3 == 1 ? b : c;
+            Workbook& x = w->workbook();
+            const int s = first(w), r = (k * 7) % 15, col = (k * 5) % 6;
+            switch (k % 11) {
+                case 3: x.insertLines(s, true, r, 1); break;
+                case 6: x.deleteLines(s, true, r, 1); break;
+                case 8: x.undo(); break;
+                case 9: if (k % 22 == 9) x.insertLines(s, false, col, 1); else x.deleteLines(s, false, col, 1); break;
+                default: x.setInput(s, r, col, std::to_string(k)); break;
+            }
+            w->grid()->refresh();
+            if (k % 4 == 0) QTest::qWait(1);
+            if (k % 90 == 50) for (auto* l : client(k % 180 == 50 ? b : c)->findChildren<QWebSocket*>()) l->abort();
+        }
+        QTRY_VERIFY(client(b)->state() == ShareClient::Live && client(c)->state() == ShareClient::Live && client(b)->settle(0) && client(c)->settle(0));
+        QTRY_VERIFY(same(a, b) && same(a, c));
+        QVERIFY(a->workbook().sheet(first(a))->used().r1 > 3);
+    }
+
+    // The one who shares is in the middle of something
+    void hostIsBusy() {
+        openBoth();
+        QMessageBox box(a); box.setText("?"); box.open();
+        put(b, 0, 0, "waits"); QCOMPARE(at(b, 0, 0), QString("waits"));
+        QTRY_COMPARE_WITH_TIMEOUT(state(b), QString("Waiting for Hanna Lind"), 8000); QCOMPARE(at(a, 0, 0), QString("Item 1")); QVERIFY(!b->workbook().readOnly);
+        box.close(); QTRY_COMPARE(at(a, 0, 0), QString("waits")); QTRY_COMPARE(state(b), QString());
+    }
+
     void functions() {
         openBoth();
         b->workbook().setScripts({{0, "TWICE", "cells.defineFunction({name:'TWICE', params:['x'], run: x => x * 2})"}}); b->workbook().setScriptsAllowed(true);
         put(b, 0, 5, "=TWICE(B8)"); QTRY_COMPARE(a->workbook().scripts().size(), size_t(1));
         QVERIFY(!a->workbook().scriptsAllowed()); QTRY_VERIFY(!a->findChild<QFrame*>("notice")->isHidden());
-        QTRY_COMPARE(qs(a->workbook().inputText(first(a), 0, 5)), QString("=TWICE(B8)")); QVERIFY(at(a, 0, 5) != "16");
-        a->allowScripts(); QCOMPARE(at(a, 0, 5), QString("16"));
+        QTRY_COMPARE(qs(a->workbook().inputText(first(a), 0, 5)), QString("=TWICE(B8)"));
+        put(a, 7, 1, "10"); QCOMPARE(at(a, 0, 5), QString("16"));  // what came with it, and nothing runs
+        a->allowScripts(); QCOMPARE(at(a, 0, 5), QString("20")); QTRY_COMPARE(at(b, 0, 5), QString("20"));
     }
 
     void windows() {

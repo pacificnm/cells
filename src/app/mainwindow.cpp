@@ -650,6 +650,7 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 #ifdef CELLS_SHARING
     if (share_ && !share_->settle(2500)) if (auto* c = qobject_cast<ShareClient*>(share_.get())) {
         QMessageBox ask(QMessageBox::Warning, tr("Changes are not shared yet"), tr("Your last changes haven't reached the computer of %1.").arg(c->hostName()), QMessageBox::Discard | QMessageBox::Cancel, this);
+        ask.setTextFormat(Qt::PlainText);
         ask.setInformativeText(tr("Close anyway and lose them?"));
         ask.setDefaultButton(QMessageBox::Cancel);
         if (ask.exec() != QMessageBox::Discard) { quitting = false; e->ignore(); return; }

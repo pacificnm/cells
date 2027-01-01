@@ -86,7 +86,7 @@ public:
     virtual void sendView(int sheet) = 0;
     virtual bool edits() const = 0;  // whether this person can change things now
     virtual bool settle(int ms) = 0;  // waits until everything made here has gone; false if it didn't
-    virtual QString status() const = 0;  // a few words if anything is out of the ordinary
+    virtual QString status() const = 0;  // a few words: that it is shared, or what is out of the ordinary
 
 signals:
     void people();            // who is there, where they are, or what status() says
@@ -130,7 +130,7 @@ public:
     void sendView(int sheet) override { host_.sendView(sheet); }
     bool edits() const override { return true; }
     bool settle(int ms) override;
-    QString status() const override { return {}; }
+    QString status() const override { return tr("Shared"); }
 
 private:
     struct Key { QByteArray id, secret; bool edits = true; };
@@ -187,6 +187,7 @@ private:
     bool may_ = true;
     std::vector<QPointer<SecureLink>> trying_;
     QPointer<SecureLink> link_;
-    QTimer retry_, limit_;
+    QTimer retry_, limit_, look_;
+    int slow_ = 0;  // seconds that the host has owed an answer
     int tries_ = 0, code_ = 0;  // code_: why the host refused
 };

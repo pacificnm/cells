@@ -498,6 +498,13 @@ void ShareClient::init(const QString& me) {
     connect(&retry_, &QTimer::timeout, this, &ShareClient::start);
     limit_.setSingleShot(true);
     limit_.setInterval(8000);
+    look_.setInterval(1000);
+    connect(&look_, &QTimer::timeout, this, [this] {
+        const int was = slow_;
+        slow_ = state_ == Live && guest_.edits() && guest_.waiting() ? slow_ + 1 : 0;
+        if ((was >= 3) != (slow_ >= 3)) emit people();
+    });
+    look_.start();
     connect(&limit_, &QTimer::timeout, this, [this] { if (!link_) lost(0); });
 }
 ShareClient::~ShareClient() {
@@ -596,7 +603,7 @@ QString ShareClient::status() const {
     switch (state_) {
         case Connecting: case Away: return tr("Read only until %1 is back").arg(hostName());
         case Over: return tr("No longer shared");
-        case Live: return guest_.edits() ? QString() : tr("View only");
+        case Live: return !guest_.edits() ? tr("View only") : slow_ >= 3 ? tr("Waiting for %1").arg(hostName()) : QString();
     }
     return {};
 }
