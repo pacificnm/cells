@@ -48,7 +48,7 @@ static Op offset(Args& a) {
     const int dr = a.whole(1, 0), dc = a.whole(2, 0);
     int h = a.whole(3, o.rows()), w = a.whole(4, o.cols());
     if (!h || !w) stop(Err::Ref);
-    long r0 = long(o.r.r0) + dr, c0 = long(o.r.c0) + dc;
+    int64_t r0 = int64_t(o.r.r0) + dr, c0 = int64_t(o.r.c0) + dc;
     if (h < 0) { r0 += h + 1; h = -h; }
     if (w < 0) { c0 += w + 1; w = -w; }
     if (r0 < 0 || c0 < 0 || r0 + h > kMaxRows || c0 + w > kMaxCols) stop(Err::Ref);

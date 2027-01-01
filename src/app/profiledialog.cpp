@@ -29,7 +29,7 @@ using namespace cells;
 // ---- where it is kept ----
 
 static QString documents() { return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation); }
-static bool same(const QString& a, const QString& b) { return QDir::cleanPath(a) == QDir::cleanPath(b); }
+static bool same(const QString& a, const QString& b) { return samePath(QDir::cleanPath(a), QDir::cleanPath(b)); }
 QString Prefs::standardFolder() { return QDir::cleanPath(documents() + "/My Cells"); }
 static void sign();
 // Only the way to the folder is kept outside it

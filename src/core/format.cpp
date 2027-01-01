@@ -12,10 +12,10 @@ static const char* const kMonths[] = {"January", "February", "March", "April", "
                                       "August", "September", "October", "November", "December"};
 static const char* const kDays[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
 
-static long daysFromCivil(long y, int m, int d) {
+static int64_t daysFromCivil(int64_t y, int m, int d) {
     y -= m <= 2;
-    const long era = (y >= 0 ? y : y - 399) / 400;
-    const long yoe = y - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const int64_t yoe = y - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
     return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
 }
 int daysInMonth(int y, int m) {
@@ -23,24 +23,24 @@ int daysInMonth(int y, int m) {
     return m == 2 && ((y % 4 == 0 && y % 100) || y % 400 == 0) ? 29 : d[m - 1];
 }
 double serialFromDate(int y, int m, int d) {
-    long mm = long(y) * 12 + m - 1;
+    int64_t mm = int64_t(y) * 12 + m - 1;
     y = int(mm / 12);
     m = int(mm % 12) + 1;
     const double s = double(daysFromCivil(y, m, 1) + 25567) + d;  // January 1, 1900 is 1
     return s >= 60 ? s + 1 : s;
 }
 Ymd dateFromSerial(double serial) {
-    long s = long(std::floor(serial));
+    int64_t s = int64_t(std::floor(serial));
     if (s == 60) return {1900, 2, 29};
     if (s == 0) return {1900, 1, 0};
-    long z = s - (s > 60 ? 25569 : 25568) + 719468;
-    const long era = (z >= 0 ? z : z - 146096) / 146097, doe = z - era * 146097;
-    const long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    const long doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    int64_t z = s - (s > 60 ? 25569 : 25568) + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097, doe = z - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
     const int d = int(doy - (153 * mp + 2) / 5 + 1), m = int(mp < 10 ? mp + 3 : mp - 9);
     return {int(yoe + era * 400 + (m <= 2)), m, d};
 }
-int weekdayOf(double serial) { return int((long(std::floor(serial)) + 6) % 7) + 1; }
+int weekdayOf(double serial) { return int((int64_t(std::floor(serial)) + 6) % 7) + 1; }
 double nowSerial() { return serialOf(std::time(nullptr)); }
 double serialOf(int64_t unixSeconds) {
     const std::time_t t = std::time_t(unixSeconds);
@@ -127,7 +127,7 @@ static bool dateSection(const std::string& f) {
 }
 bool isDateFormat(const std::string& f) { return !f.empty() && f != "General" && dateSection(sections(f)[0]); }
 
-static std::string pad(long v, size_t n) {
+static std::string pad(int64_t v, size_t n) {
     std::string s = std::to_string(v);
     return s.size() < n ? std::string(n - s.size(), '0') + s : s;
 }
@@ -144,9 +144,9 @@ static std::string formatDate(double v, const std::string& f, bool* red) {
     const double day = std::floor(ticks / unit);
     const double p10 = std::pow(10.0, frac);
     const double rest = ticks - day * unit;
-    const long sec = long(rest / p10), fr = long(rest - double(sec) * p10);
+    const int64_t sec = int64_t(rest / p10), fr = int64_t(rest - double(sec) * p10);
     const Ymd d = dateFromSerial(day);
-    const long H = sec / 3600, M = sec / 60 % 60, S = sec % 60;
+    const int64_t H = sec / 3600, M = sec / 60 % 60, S = sec % 60;
     std::string o;
     for (size_t i = 0; i < t.size(); ++i) {
         const auto& x = t[i];
@@ -156,7 +156,7 @@ static std::string formatDate(double v, const std::string& f, bool* red) {
         else if (x.kind == 'f') o += "." + pad(fr, frac);
         else if (x.kind == 'e') {
             const double total = day * 86400 + double(sec);
-            o += pad(long(x.s[0] == 'h' ? total / 3600 : x.s[0] == 'm' ? total / 60 : total), n);
+            o += pad(int64_t(x.s[0] == 'h' ? total / 3600 : x.s[0] == 'm' ? total / 60 : total), n);
         } else if (x.kind == 'd') {
             bool minute = false;
             if (x.s[0] == 'm' && n <= 2) {  // "m" is minutes next to hours or seconds
