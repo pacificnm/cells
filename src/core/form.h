@@ -1,5 +1,6 @@
 // Forms: a page of questions about a sheet's columns. Filling one in adds a row to the sheet.
 #pragma once
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <memory>
@@ -19,6 +20,36 @@ class Sheet;
 constexpr int kMaxForms = 50, kMaxFormItems = 500, kMaxBeside = 4;
 constexpr size_t kMaxPicture = 8 << 20;
 
+// Items that stand on lines, on a form or on a page of an interface. An item that is `beside` is on the line of the one before
+// it; a section has a line of its own.
+template <class T> void takeItem(std::vector<T>& items, int i) {
+    // What stood beside it starts the line now
+    if (i + 1 < int(items.size()) && !items[i].beside) items[i + 1].beside = false;
+    items.erase(items.begin() + i);
+}
+template <class T> int moveItem(std::vector<T>& items, int i, int to, bool beside) {  // to: the place before which it goes. Returns its new one
+    T q = items[i];
+    takeItem(items, i);
+    if (to > i) --to;
+    to = std::clamp(to, 0, int(items.size()));
+    q.beside = beside && !q.isSection() && to > 0 && !items[to - 1].isSection();
+    if (to < int(items.size()) && !q.beside) items[to].beside = false;
+    items.insert(items.begin() + to, q);
+    return to;
+}
+// The place to move an item to, for a whole line up or down
+template <class T> int nextPlace(const std::vector<T>& items, int i, bool down) {
+    const int n = int(items.size());
+    if (!down) {
+        if (!items[i].beside && i > 0) --i;
+        while (i > 0 && items[i].beside) --i;
+        return i;
+    }
+    if (++i < n && !items[i].beside) ++i;
+    while (i < n && items[i].beside) ++i;
+    return i;
+}
+
 struct FormItem {  // a question, or the heading of a section, which has the questions after it
     bool section = false;
     int col = 0;             // the question's column
@@ -35,6 +66,7 @@ struct FormItem {  // a question, or the heading of a section, which has the que
     int color = -1;          // sections: 0xRRGGBB behind it, or none
     bool side = false;       // sections: names of questions to the left of the answers instead of above
     View when;               // shows only when the answers before it match; just the conditions are used
+    bool isSection() const { return section; }
     bool operator==(const FormItem&) const = default;
 };
 using Picture = std::shared_ptr<const std::string>;  // a PNG or JPEG file

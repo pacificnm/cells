@@ -27,6 +27,7 @@
 #include <cmath>
 
 #include "arrange.h"
+#include "arranger.h"
 #include "celleditors.h"
 #include "columndialog.h"
 #include "format.h"
@@ -150,8 +151,13 @@ FormView::FormView(QWidget* parent, Workbook* wb, int sheet, Change change, cons
     columns_->setAccessibleName(tr("Columns that are not on the form"));
     columns_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     columns_->setIconSize({16, 16});
-    columns_->viewport()->installEventFilter(this);
-    connect(columns_, &QListWidget::itemActivated, this, [this](QListWidgetItem* i) { if (!QApplication::mouseButtons()) addQuestion(i->data(Qt::UserRole).toInt()); });
+    arranger_ = new Arranger(this);
+    arranger_->list(columns_);
+    arranger_->cards = [this] { std::vector<Arranger::Card> l; for (auto& x : fields_) l.push_back({x.item, x.card, f().items[x.item].section, f().items[x.item].beside}); return l; };
+    arranger_->pick = [this](int i) { select(i); };
+    arranger_->remove = [this](int i) { removeItem(i); };
+    arranger_->move = [this](int i, int before, bool beside) { moveItem(i, before, beside); };
+    arranger_->add = [this](int col, int before, bool beside) { addQuestion(col, before, beside); };
     lv->addWidget(columns_, 1);
     auto press = [this](const QString& t, const char* name, std::function<void()> fn) {
         auto* b = new QPushButton(t);
@@ -168,6 +174,7 @@ FormView::FormView(QWidget* parent, Workbook* wb, int sheet, Change change, cons
     scroll_->setFrameShape(QFrame::NoFrame);
     scroll_->setWidgetResizable(true);
     mid->addWidget(scroll_, 1);
+    arranger_->scroll = scroll_;
     sideScroll_ = new QScrollArea;
     sideScroll_->setObjectName("formSide");
     sideScroll_->setFrameShape(QFrame::NoFrame);
@@ -541,7 +548,6 @@ QWidget* FormView::card(int i, bool side) {
     const FormItem& q = f().items[i];
     auto* c = new QFrame;
     c->setObjectName("formCard");
-    c->setProperty("item", i);
     c->setProperty("picked", designing_ && sel_ == i);
     Field field{i, c, nullptr, nullptr, nullptr};
     auto* v = new QVBoxLayout(c);
@@ -587,9 +593,7 @@ QWidget* FormView::card(int i, bool side) {
     }
     if (designing_) {
         if (q.when.filters()) v->addWidget(words(tr("Shows only for some answers"), "formBadge"));
-        c->setCursor(Qt::OpenHandCursor);
-        c->installEventFilter(this);
-        c->setFocusPolicy(Qt::TabFocus);
+        arranger_->card(c, i);
         c->setAccessibleName(qs(questionTitle(*wb_, sheet_, q)));
     }
     v->addStretch();
@@ -606,13 +610,8 @@ void FormView::buildQuestions(QVBoxLayout* v) {
         if (q.section) {
             auto* box = new QFrame;
             box->setObjectName("formSection");
-            if (q.color >= 0) {
-                const Theme& th = Theme::current();
-                const QColor c{QRgb(q.color)};
-                const double a = th.dark ? 0.2 : 0.09;
-                auto mix = [a](int x, int y) { return int(x * a + y * (1 - a) + 0.5); };
-                box->setStyleSheet(QString("#formSection { background: %1; }").arg(QColor(mix(c.red(), th.bg.red()), mix(c.green(), th.bg.green()), mix(c.blue(), th.bg.blue())).name()));
-            }
+            if (q.color >= 0)
+                box->setStyleSheet(QString("#formSection { background: %1; }").arg(sectionBack(q.color).name()));
             to = new QVBoxLayout(box);
             to->setContentsMargins(16, 12, 16, 14);
             to->setSpacing(8);
@@ -632,8 +631,7 @@ void FormView::buildQuestions(QVBoxLayout* v) {
             beside = 0;
         }
         ++beside;
-        static constexpr int kStretch[] = {2, 4, 7};
-        static_cast<QHBoxLayout*>(line->layout())->addWidget(card(i, side), kStretch[std::clamp(q.size, 0, 2)]);
+        static_cast<QHBoxLayout*>(line->layout())->addWidget(card(i, side), kBesideStretch[std::clamp(q.size, 0, 2)]);
         fields_.back().line = line;
     }
 }
@@ -663,13 +661,12 @@ void FormView::build() {
     drawTimer_->stop();
     const int y = scroll_->verticalScrollBar()->value();
     fields_.clear();
-    drop_ = nullptr;
     if (auto* old = scroll_->takeWidget()) { old->hide(); old->deleteLater(); }  // one of its controls may be busy
     const Form& x = f();
     sheetPage_ = new QWidget;
     sheetPage_->setObjectName("formPage");
     sheetPage_->setAttribute(Qt::WA_StyledBackground);
-    if (designing_) sheetPage_->installEventFilter(this);
+    arranger_->place(sheetPage_);
     auto* outer = new QVBoxLayout(sheetPage_);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
@@ -780,6 +777,7 @@ void FormView::design(bool on) {
         if (page_ == Thanks) { page_ = Filling; load(); }
         startOver();
     }
+    arranger_->on = on;
     left_->setVisible(on);
     sideScroll_->setVisible(on);
     showBar();
@@ -916,102 +914,11 @@ bool FormView::setPicture(bool cover, const QString& file) {
     return true;
 }
 void FormView::editColumn(int c, bool add) {
-    if (findChild<ColumnDialog*>() || c >= kMaxCols) return;
     flush();
-    auto* d = new ColumnDialog(this, *wb_, sheet_, c);
-    d->setAttribute(Qt::WA_DeleteOnClose);
-    connect(d, &QDialog::accepted, this, [this, d, c, add]() mutable {
-        const Sheet* s = wb_->sheet(sheet_);
-        if (!s) return;
-        const auto now = s->colType.find(c);
-        ColumnType t = d->type();
-        auto more = d->lookups();
-        const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
-        change_([&] {
-            if (add) c = makeColumn(*wb_, sheet_, c, t, more);
-            wb_->setColumnTitle(sheet_, c, ss(d->title()));
-            wb_->setColumnAbout(sheet_, c, ss(d->about()));
-            if (!same) wb_->setColumnType(sheet_, c, t, d->renamed());
-            if (d->primary()) wb_->setPrimary(sheet_, c);
-            wb_->addLookups(sheet_, c, more);
-        });
+    openColumn(this, wb_, sheet_, c, add, change_, [this, add](int c) {
         sync();
         if (add && !wb_->sheet(sheet_)->filledCol(c)) addQuestion(c);
     });
-    d->open();
-}
-
-// ---- dragging questions ----
-
-FormView::Drop FormView::dropAt(const QPoint& g) const {
-    const QPoint p = sheetPage_->mapFromGlobal(g);
-    Drop last;
-    for (auto& x : fields_) {
-        const QRect r(x.card->mapTo(sheetPage_, QPoint()), x.card->size());
-        const bool section = form().items[x.item].section;
-        if (!section && r.contains(p) && p.x() > r.left() + r.width() * 7 / 10) return {x.item + 1, true, QRect(r.right() + 1, r.top(), 3, r.height())};
-        if (p.y() < r.center().y()) return {x.item, false, QRect(r.left(), r.top() - 4, r.width(), 3)};
-        last = {x.item + 1, false, QRect(r.left(), r.bottom() + 2, r.width(), 3)};
-    }
-    return last;
-}
-bool FormView::drag(QEvent* e, int i, int col) {
-    auto* m = static_cast<QMouseEvent*>(e);
-    const QPoint g = m->globalPosition().toPoint();
-    if (e->type() == QEvent::MouseButtonPress) {
-        if (m->button() != Qt::LeftButton) return false;
-        drag_ = {g, true, false};
-        return true;
-    }
-    if (!drag_.down) return false;
-    const QRect room(scroll_->viewport()->mapToGlobal(QPoint()), scroll_->viewport()->size());
-    if (e->type() == QEvent::MouseMove) {
-        if (!drag_.on && (g - drag_.from).manhattanLength() < QApplication::startDragDistance()) return true;
-        if (!drag_.on) { drag_.on = true; QApplication::setOverrideCursor(Qt::ClosedHandCursor); }
-        auto* bar = scroll_->verticalScrollBar();
-        if (g.y() < room.top() + 30) bar->setValue(bar->value() - 16);
-        if (g.y() > room.bottom() - 30) bar->setValue(bar->value() + 16);
-        if (!drop_) { drop_ = new QFrame(sheetPage_); drop_->setObjectName("formDrop"); drop_->setAttribute(Qt::WA_TransparentForMouseEvents); }
-        const Drop d = dropAt(g);
-        drop_->setGeometry(d.line);
-        drop_->raise();
-        drop_->setVisible(room.contains(g));
-        return true;
-    }
-    const bool moved = drag_.on;
-    drag_ = {};
-    if (moved) QApplication::restoreOverrideCursor();
-    if (drop_) drop_->hide();
-    const Drop d = dropAt(g);
-    QTimer::singleShot(0, this, [=, this] {  // the card goes away, so not while it is busy
-        if (!designing_) return;
-        if (!moved) { if (col >= 0) addQuestion(col); else select(i); }
-        else if (!room.contains(g)) return;
-        else if (col >= 0) addQuestion(col, d.before, d.beside);
-        else if (d.beside ? d.before != i + 1 : d.before != i && d.before != i + 1) moveItem(i, d.before, d.beside);
-        else if (!d.beside && f().items[i].beside) moveItem(i, i, false);  // onto a line of its own
-    });
-    return true;
-}
-bool FormView::eventFilter(QObject* o, QEvent* e) {
-    const auto t = e->type();
-    const bool mouse = t == QEvent::MouseButtonPress || t == QEvent::MouseMove || t == QEvent::MouseButtonRelease;
-    if (designing_ && o == columns_->viewport() && mouse) {
-        static int col = -1;
-        if (t == QEvent::MouseButtonPress) { const auto* i = columns_->itemAt(static_cast<QMouseEvent*>(e)->pos()); col = i ? i->data(Qt::UserRole).toInt() : -1; }
-        return col >= 0 && drag(e, -1, col);
-    }
-    if (designing_ && o == sheetPage_ && t == QEvent::MouseButtonPress) { QTimer::singleShot(0, this, [this] { select(-1); }); return true; }
-    if (designing_ && o->property("item").isValid()) {
-        const int i = o->property("item").toInt();
-        if (mouse) { drag(e, i, -1); return true; }
-        if (t == QEvent::KeyPress) switch (static_cast<QKeyEvent*>(e)->key()) {
-            case Qt::Key_Space: case Qt::Key_Return: QTimer::singleShot(0, this, [this, i] { select(i); }); return true;
-            case Qt::Key_Delete: QTimer::singleShot(0, this, [this, i] { removeItem(i); }); return true;
-            default: break;
-        }
-    }
-    return QWidget::eventFilter(o, e);
 }
 
 // ---- the settings of what is selected ----
@@ -1096,8 +1003,8 @@ void FormView::sideForItem(QVBoxLayout* v) {
         connect(b, &QToolButton::clicked, this, [this, fn] { QTimer::singleShot(0, this, fn); });
         top->addWidget(b);
     };
-    tool("itemUp", "up", tr("Move up"), sel_ > 0, [this] { moveItem(sel_, sel_ - 1, false); });
-    tool("itemDown", "down", tr("Move down"), sel_ + 1 < n, [this] { moveItem(sel_, sel_ + 2, false); });
+    tool("itemUp", "up", tr("Move up"), sel_ > 0, [this] { moveItem(sel_, nextPlace(f().items, sel_, false), false); });
+    tool("itemDown", "down", tr("Move down"), sel_ + 1 < n, [this] { moveItem(sel_, nextPlace(f().items, sel_, true), false); });
     tool("itemRemove", "bin", q.section ? tr("Remove the section. Its questions stay") : tr("Take this question off the form. The column stays"), true, [this] { removeItem(sel_); });
     v->addLayout(top);
 
@@ -1105,13 +1012,7 @@ void FormView::sideForItem(QVBoxLayout* v) {
     if (q.section) {
         m.text(tr("Title"), "setLabel", q.title, [this](const std::string& s) { item().title = s; });
         m.text(tr("Description"), "setHelp", q.help, [this](const std::string& s) { item().help = s; });
-        QStringList names{tr("None")};
-        std::vector<int> colors{-1};
-        const char* const all[] = {"Blue", "Orange", "Green", "Purple", "Red", "Teal", "Pink", "Yellow", "Indigo", "Lime", "Brown", "Gray"};
-        for (int k = 0; k < 12; ++k) { names << tr(all[k]); colors.push_back(kGroupColors[k]); }
-        const auto have = std::find(colors.begin(), colors.end(), q.color);
-        auto* b = m.pick(tr("Background color"), "setColor", names, have == colors.end() ? 0 : int(have - colors.begin()), [this, colors](int i) { item().color = colors[i]; });
-        for (int k = 1; k < b->count(); ++k) b->setItemIcon(k, dot(colors[k], devicePixelRatioF()));
+        m.back("setColor", q.color, [this](int c) { item().color = c; });
         m.pick(tr("Names of the questions"), "setSide", {tr("Above the answers"), tr("To the left of the answers")}, q.side, [this](int i) { item().side = i == 1; });
     } else {
         FormItem bare = q;

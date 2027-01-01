@@ -19,6 +19,7 @@ class QListWidget;
 class QListWidgetItem;
 class QPushButton;
 class QScrollArea;
+class QTabBar;
 class QTimer;
 class QToolButton;
 class QTreeWidget;
@@ -98,19 +99,40 @@ private:
     void fillRows();
     void showRecord();
     void showPlace();
-    std::vector<cells::PageItem> layoutOf(const cells::Page& p, int* columns) const;
+    std::vector<cells::PageItem> layoutOf(const cells::Page& p) const;
+    // The settings at the right, in tabs: what is picked (or how the cards or days look), the numbers of a chart, the rows, the page
+    enum Tab { ItemTab, DataTab, RowsTab, PageTab };
+    std::vector<std::pair<Tab, QString>> tabs(const cells::Page& p) const;
+    void showTab(Tab t);
     void buildSide();
     void remakeSide();          // soon: one of its controls may be busy
+    void sideForPage(QVBoxLayout* v, const cells::Page& p);
     void sideForRows(QVBoxLayout* v, const cells::Page& p);
-    void sideForBoard(QVBoxLayout* v, const cells::Page& p);
-    void sideForChart(QVBoxLayout* v, const cells::Page& p);
+    void sideForLook(QVBoxLayout* v, const cells::Page& p);
+    void sideForChart(QVBoxLayout* v, const cells::Page& p, bool data);
+    void sideForField(QVBoxLayout* v, const cells::Page& p);
+    void itemHead(QVBoxLayout* v, const cells::Page& p);  // its name, and buttons to move and remove it
+    void columnPick(QVBoxLayout* v, const cells::Page& p, const QString& label, const char* name, int now, const QString& none, const std::function<bool(int)>& fits, const std::function<void(cells::Page&, int)>& put);
+    enum Rules { PageRules, ChartRules, ItemRules };  // whose conditions are open
+    void openRules(Rules r, int sheet, QWidget* button, const QString& about, int col = 0);
+    void whenPart(QVBoxLayout* v, const cells::Page& p);
+    void showWhen();
+    // What is on the page, and what can be added, under the list of pages
+    void buildTray();
+    void trayForFields(QVBoxLayout* v, const cells::Page& p);
+    void trayForColumns(QVBoxLayout* v, const cells::Page& p);
+    void trayForItems(QVBoxLayout* v, const cells::Page& p);
+    void addField(int col, int before, bool beside);
+    void addSection();
+    void removeItem(int i);
+    void arrange(int i, int before, bool beside);
+    void showPicked(bool scroll);  // after another item was picked
     void insertItem(cells::PageItem n);  // after the one that is picked
-    void pickItem(int i);
+    void pickItem(int i);  // -1: nothing, just the page
+    QWidget* pickable(int i, QVBoxLayout** in);
     void showRows(const QString& about, int sheet, const std::vector<int>& rows, const QPoint& at);
-    void sideForOverview(QVBoxLayout* v, const cells::Page& p);
     QListWidget* itemList(QVBoxLayout* v, const char* name);
     void sideForItem(QVBoxLayout* v, const cells::Page& p);
-    void moveItem(int by);
     void follow(const cells::PageItem& i);
     bool adds(const cells::Page& p) const;
 
@@ -119,7 +141,7 @@ private:
     bool editing_ = false, busy_ = false;
     cells::Page drawn_;         // as the page was made
     cells::Interfaces listed_;  // as the list of pages was made
-    cells::Page sided_;
+    cells::Page sided_, trayed_;
     std::map<int, cells::ColumnType> types_;
     std::map<int, std::string> titles_;
     std::vector<std::string> sheets_;
@@ -135,9 +157,16 @@ private:
     QToolButton *edit_, *addPage_;
     QWidget *middle_, *head_ = nullptr;
     QVBoxLayout* mid_;
+    QWidget *sideBox_, *tray_ = nullptr;
     QScrollArea* side_;
+    QVBoxLayout* left_;
+    QTabBar* tabBar_;
+    Tab tab_ = PageTab;
+    Rules ruled_ = PageRules;
+    int sideWidth_ = 0;
+    Arranger* arranger_;
     QPointer<QLineEdit> search_;
-    QPointer<QLabel> period_, empty_, position_;
+    QPointer<QLabel> period_, empty_, position_, whenText_;
     QPointer<QToolButton> undated_, filter_;
     QPointer<CardsView> cards_;
     QPointer<CalendarView> calendar_;

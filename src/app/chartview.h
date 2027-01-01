@@ -89,6 +89,7 @@ class ChartGrid : public QWidget {  // twelve columns; what doesn't fit goes on 
     Q_OBJECT
 public:
     void add(QWidget* w, int wide, int tall, int place);  // tall: as in Chart, or -1 for as tall as its text. place: in the page
+    void section(int color);  // what is added from here on has this color behind it; -1: none
     bool hasHeightForWidth() const override { return true; }
     int heightForWidth(int w) const override { return lay(w, false); }
     QSize sizeHint() const override { return {700, heightForWidth(700)}; }
@@ -103,8 +104,10 @@ protected:
     void paintEvent(QPaintEvent*) override;
 
 private:
-    struct Part { QWidget* w; int wide, tall, place; };
+    struct Part { QWidget* w; int wide, tall, place, section, color; };
     int lay(int width, bool put) const;
     std::vector<Part> parts_;
+    int section_ = 0, color_ = -1;
+    mutable std::vector<std::pair<QRect, int>> bands_;  // the colors, as laid out
     QRect line_;
 };

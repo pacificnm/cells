@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(cells VERSION 0.23.0 LANGUAGES C CXX)
+project(cells VERSION 0.25.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

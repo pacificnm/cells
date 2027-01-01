@@ -10,6 +10,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QWidget>
 #include <functional>
 #include <string>
@@ -45,8 +46,14 @@ constexpr Qt::CaseSensitivity kPathCase = Qt::CaseSensitive;
 inline bool samePath(const QString& a, const QString& b) { return !a.compare(b, kPathCase); }
 QWidget* richTools(RichEdit* e);   // buttons for formatting the text in it
 RichEdit* richBox(const std::string& plain, const std::string& rich, const QFont& base, int height);
+constexpr int kBesideStretch[] = {2, 4, 7};  // widths of fields on one line: small, medium, large
+QColor sectionBack(int color);     // a light shade of it, for behind a section
+QWidget* sectionBox(int color, QVBoxLayout** in);  // a box with that shade
 void inert(QWidget* w);            // a picture of itself, for the designer
 
+struct Choice : QComboBox {  // turning the wheel over it scrolls the page, and changes nothing
+    void wheelEvent(QWheelEvent* e) override { e->ignore(); }
+};
 struct Maker {  // puts labeled controls under each other
     QVBoxLayout* v;
     std::function<void()> touched;
@@ -72,7 +79,7 @@ struct Maker {  // puts labeled controls under each other
         return b;
     }
     QComboBox* pick(const QString& label, const char* name, const QStringList& all, int now, std::function<void(int)> set) {
-        auto* b = new QComboBox;
+        auto* b = new Choice;
         b->setObjectName(name);
         b->setAccessibleName(label);
         b->addItems(all);
@@ -82,6 +89,7 @@ struct Maker {  // puts labeled controls under each other
         QObject::connect(b, &QComboBox::activated, b, [set, t = touched](int i) { set(i); t(); });
         return b;
     }
+    QComboBox* back(const char* name, int now, std::function<void(int)> set);  // the background color of a section; -1: none
     QPushButton* press(const QString& label, const char* name, std::function<void()> fn) {
         auto* b = new QPushButton(label);
         b->setObjectName(name);

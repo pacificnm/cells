@@ -11,6 +11,7 @@
 #include <QTextDocument>
 #include <QToolButton>
 #include <QUrl>
+#include <algorithm>
 
 #include "richtext.h"
 #include "theme.h"
@@ -128,4 +129,30 @@ void inert(QWidget* w) {  // a picture of itself, for the designer
     w->setAttribute(Qt::WA_TransparentForMouseEvents);
     w->setFocusPolicy(Qt::NoFocus);
     for (auto* c : w->findChildren<QWidget*>()) c->setFocusPolicy(Qt::NoFocus);
+}
+
+QColor sectionBack(int color) {
+    const Theme& th = Theme::current();
+    const QColor c{QRgb(color)};
+    const double a = th.dark ? 0.2 : 0.09;
+    auto mix = [a](int x, int y) { return int(x * a + y * (1 - a) + 0.5); };
+    return QColor(mix(c.red(), th.bg.red()), mix(c.green(), th.bg.green()), mix(c.blue(), th.bg.blue()));
+}
+QWidget* sectionBox(int color, QVBoxLayout** in) {
+    auto* b = new QFrame;
+    b->setObjectName("faceSection");
+    b->setStyleSheet(QString("#faceSection { background: %1; border: 0; border-radius: 8px; }").arg(sectionBack(color).name()));
+    *in = new QVBoxLayout(b);
+    (*in)->setContentsMargins(16, 12, 16, 14);
+    return b;
+}
+QComboBox* Maker::back(const char* name, int now, std::function<void(int)> set) {
+    QStringList names{QObject::tr("None")};
+    std::vector<int> colors{-1};
+    const char* const all[] = {"Blue", "Orange", "Green", "Purple", "Red", "Teal", "Pink", "Yellow", "Indigo", "Lime", "Brown", "Gray"};
+    for (int k = 0; k < 12; ++k) { names << QObject::tr(all[k]); colors.push_back(cells::kGroupColors[k]); }
+    const auto have = std::find(colors.begin(), colors.end(), now);
+    auto* b = pick(QObject::tr("Background color"), name, names, have == colors.end() ? 0 : int(have - colors.begin()), [colors, set](int i) { set(colors[i]); });
+    for (int k = 1; k < b->count(); ++k) b->setItemIcon(k, dot(colors[k], b->devicePixelRatioF()));
+    return b;
 }

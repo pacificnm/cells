@@ -952,8 +952,10 @@ static void interfaces() {
     cal.id = 1; cal.name = "Plan"; cal.about = "<p>A \"plan\"</p>"; cal.span = Span::Week; cal.details = 4; cards.id = 2; cards.name = "Cards"; cards.details = 1; cards.filter.all = false; cards.filter.sets = {{true, {{0, Match::Contains, "a\nb"}}}};
     over.id = 3; over.cover = std::make_shared<const std::string>("pretend\0picture", 15); over.items = {{PageItem::Group, 0, 0, "Pages", "", "", true}, {PageItem::PageLink, 0, 1, "", "See", "", false}, {PageItem::PageLink, 0, 99, "", "", "", false}, {PageItem::WebLink, 0, 0, "Site", "", "example.com", false}, {PageItem::Field, 1, 0, "", "", "", false}};
     det.id = 4; det.underCol = 1; det.items.push_back({PageItem::Section, 0, 0, "More", "", "", false});
+    det.items.back().color = 0x2D7FF9; over.items[0].color = 0xFFFFFF; over.items[1].color = 5;  // a link has no color of its own
     w.setInterfaces({{1, "Home", {over, cal}}, {2, "", {cards, det}}});
     const Interfaces all = w.interfaces();
+    EQ(std::to_string(all[1].pages[1].items.back().color), "2981881"); EQ(std::to_string(all[0].pages[0].items[0].color) + std::to_string(all[0].pages[0].items[1].color), "16777215-1");
     EQ(all[1].name, "Interface"); EQ(std::to_string(all[0].pages[0].items.size()), "3"); EQ(std::to_string(all[1].pages[0].details) + std::to_string(all[0].pages[1].details), "04"); EQ(std::to_string(freePageId(all)), "5");
     EQ(std::to_string(w.undo()), "0"); OK(w.interfaces().empty()); w.redo(); OK(w.interfaces() == all);
     auto same = [&] { Workbook v; const std::string c = p + "2"; fs::remove(c); OK(w.saveCopy(c, &err)); OK(v.open(c, &err)); return v.interfaces() == w.interfaces(); };
@@ -963,6 +965,29 @@ static void interfaces() {
     w.deleteLines(a, false, 2, 1); EQ(std::to_string(w.interfaces()[0].pages[1].dateCol), "-1"); EQ(std::to_string(w.interfaces()[1].pages[1].items.size()), "5"); OK(same()); w.undo(); OK(same());
     t = w.sheet(a)->colType.at(1); t.options[0].name = "To do"; w.setColumnType(a, 1, t, {{"Open", "To do"}}); EQ(w.interfaces()[1].pages[0].filter.conditions[0].value, "To do");
     { Interfaces x = w.interfaces(); std::swap(x[0], x[1]); std::swap(x[0].pages[0], x[0].pages[1]); x[1].pages.pop_back(); w.setInterfaces(x); } EQ(std::to_string(w.interfaces()[1].pages[0].items.size()), "2"); OK(same()); OK(w.flush(&err)); EQ(err, "");
+    // Lines, conditions and labels of fields
+    {
+        auto at = [&]() -> const Page& { return *findPage(w.interfaces(), 4); };
+        auto lines = [&](const Page& p) { std::string o; for (auto& x : p.items) o += (x.isSection() ? "|" : x.beside ? "+" : " ") + (x.isSection() ? "" : std::to_string(x.col)); return o; };
+        auto put = [&](std::function<void(Page&)> fn) { Interfaces x = w.interfaces(); fn(const_cast<Page&>(*findPage(x, 4))); w.setInterfaces(x); };
+        put([](Page& p) { p.items = {}; for (int c : {1, 2, 3, 6}) { PageItem i; i.col = c; p.items.push_back(i); } p.items[1].beside = true; p.items[1].size = 2; p.items[1].locked = true; p.items[1].title = "When"; PageItem n; n.type = PageItem::Section; n.title = "More"; n.side = true; n.beside = true; n.when.conditions = {{1, Match::Is, "To do"}}; p.items.insert(p.items.begin() + 2, n); p.items[3].beside = true; p.items[4].when.all = false; p.items[4].when.conditions = {{4, Match::Greater, "2"}, {5, Match::Empty, ""}}; p.items[4].when.sets = {{true, {{0, Match::Contains, "a"}}}}; });
+        EQ(lines(at()), " 1+2| 3 6"); OK(same());
+        auto shown = [&](int r) { std::string o; for (char c : shownFields(w, a, r, at().items)) o += c ? '1' : '0'; return o; };
+        for (int r = 0; r < 4; ++r) { const bool on = w.display(a, r, 1) == "To do"; EQ(shown(r).substr(0, 4), on ? "1111" : "1100"); if (!on) EQ(shown(r), "11000"); }
+        // An option gets a new name, and columns move or go
+        ColumnType n = w.sheet(a)->colType.at(1); n.options[0].name = "Waiting"; w.setColumnType(a, 1, n, {{"To do", "Waiting"}}); EQ(at().items[2].when.conditions[0].value, "Waiting"); w.undo();
+        w.insertLines(a, false, 0, 1); EQ(lines(at()), " 2+3| 4 7"); EQ(std::to_string(at().items[2].when.conditions[0].col), "2"); w.undo();
+        w.deleteLines(a, false, 1, 1); EQ(lines(at()), " 1| 2 5"); OK(!at().items[1].when.filters()); w.undo(); EQ(lines(at()), " 1+2| 3 6"); OK(same());
+        put([&](Page& p) { moveItem(p.items, 4, 1, true); }); EQ(lines(at()), " 1+6+2| 3"); w.undo();
+        // By whole lines: " 1+2| 3 6"
+        { std::string o; for (int i = 0; i < 5; ++i) for (bool d : {false, true}) o += std::to_string(nextPlace(at().items, i, d)) + " "; EQ(o, "0 2 0 3 0 4 2 5 3 5 "); }
+        put([&](Page& p) { pairFields(w, p, 2); }); EQ(lines(at()), " 1+2| 3 6");
+        // Files from before there were lines
+        const std::string c = p + "3"; fs::remove(c); OK(w.saveCopy(c, &err));
+        sqlite3* db = nullptr; sqlite3_open(c.c_str(), &db);
+        EQ(std::to_string(sqlite3_exec(db, "UPDATE interface_page SET json=replace(json, '\"lines\":true', '\"columns\":3') WHERE id=4; UPDATE interface_item SET json=replace(json, ',\"beside\":true', '') WHERE page_id=4", nullptr, nullptr, nullptr)), "0"); sqlite3_close(db);
+        Workbook v; OK(v.open(c, &err)); EQ(lines(*findPage(v.interfaces(), 4)), " 1+2| 3 6");
+    }
     // The sheet can go; the pages stay, with nothing to show
     w.removeSheet(a); OK(pageRows(w, cards).empty() && pageColumns(w, a).empty() && dayEntries(w, cal, {0}).empty()); OK(same()); w.undo(); EQ(std::to_string(pageRows(w, w.interfaces()[0].pages[1]).size()), "2");
 }

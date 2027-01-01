@@ -11,6 +11,7 @@
 #include "form.h"
 #include "workbook.h"
 
+class Arranger;
 class QComboBox;
 class QFrame;
 class QHBoxLayout;
@@ -87,7 +88,6 @@ signals:
     void closed();
 
 protected:
-    bool eventFilter(QObject* o, QEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
 
 private:
@@ -119,9 +119,6 @@ private:
     void editColumn(int col, bool add);
     void menu();
     void showWhen();
-    struct Drop { int before = 0; bool beside = false; QRect line; };
-    Drop dropAt(const QPoint& global) const;
-    bool drag(QEvent* e, int item, int col);
 
     cells::Workbook* wb_;
     int sheet_;
@@ -147,9 +144,8 @@ private:
     QListWidget* columns_;
     QLabel* columnsNote_;
     QScrollArea *scroll_, *sideScroll_;
-    QFrame* drop_ = nullptr;
+    Arranger* arranger_;
     QPointer<QLabel> whenText_;
     ViewPanel* rules_;
     QTimer *saveTimer_, *drawTimer_;
-    struct { QPoint from; bool down = false, on = false; } drag_;
 };

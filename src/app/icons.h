@@ -61,6 +61,7 @@ inline const QHash<QString, QString>& iconPaths() {
         {"ktext", R"(<path d="M5 7V5h14v2M12 5v14M9 19h6"/>)"},
         {"kselect", R"(<circle cx="12" cy="12" r="8"/><path d="m9 11 3 3 3-3"/>)"},
         {"kmulti", R"(<path d="M10 6h10M10 12h10M10 18h10"/><path d="m3.5 6 1.5 1.5L7.500 5M3.500 12 5 13.500 7.500 11M3.500 18 5 19.500 7.500 17"/>)"},
+        {"copy", R"(<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/>)"},
         {"klong", R"(<path d="M4 6h16M4 10h16M4 14h16M4 18h9"/>)"},
         {"kdate", R"(<rect x="4" y="5" width="16" height="15" rx="1.500"/><path d="M4 10h16M8 3v4M16 3v4"/>)"},
         {"kcheck", R"(<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/>)"},

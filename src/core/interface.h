@@ -11,7 +11,7 @@
 namespace cells {
 
 constexpr int kMaxInterfaces = 50, kMaxPages = 50;  // pages in one interface
-constexpr int kMaxPageItems = 1000, kMaxPageColumns = 3;
+constexpr int kMaxPageItems = 1000;
 
 enum class PageKind : uint8_t { Overview, Calendar, Cards, Details, Dashboard };
 constexpr int kPageKinds = 5;
@@ -29,11 +29,19 @@ struct PageItem {
     Type type = Field;
     int col = 0;         // of a field
     int page = 0;        // of a link to a page
-    std::string title;   // links to pages: empty, they use the page's name
-    std::string text;    // small text under it
+    std::string title;   // links to pages: empty, they use the page's name. Fields: empty, they use the column's title
+    std::string text;    // small text under it. Fields: empty, they have the column's description
     std::string url;
-    bool side = false;   // groups: in the column at the right
+    bool side = false;   // groups: in the column at the right. Sections: names of fields to the left of the values
     Chart chart{};       // of a Plot
+    int color = -1;      // sections, groups and words: 0xRRGGBB behind them and what follows, or none
+    // On details pages, as in a form
+    bool beside = false; // fields: on the same line as the one before
+    int size = 1;        // of the line: 0 small, 1 medium, 2 large
+    bool locked = false; // can't be changed here
+    View when;           // fields and sections: only for rows that match. Just the conditions are used
+    bool isSection() const { return type == Section; }
+    bool heads() const { return type == Section || type == Group || type == Words; }  // starts a part of the page
     bool operator==(const PageItem&) const = default;
 };
 constexpr int kItemTypes = 7;
@@ -52,7 +60,6 @@ struct Page {
     Span span = Span::Month;
     int colorCol = -1;     // a single select column
     int size = 1;          // of cards: 0 small, 1 medium, 2 large
-    int columns = 1;       // of fields, in details
     int underCol = -1;     // details: shown under the name in the list
     bool opens = true;     // a click on a row shows its details
     int details = 0;       // laid out as on this page. 0: every column
@@ -75,6 +82,11 @@ int freePageId(const Interfaces& all);
 int freeInterfaceId(const Interfaces& all);
 void tidyInterfaces(Interfaces& all);  // limits, names, and links to pages that are gone
 void renameOptions(View& v, int col, const std::map<std::string, std::string>& names);
+
+// Whether each item shows for a row. What is in a section goes with it.
+std::vector<char> shownFields(const Workbook& wb, int sheet, int row, const std::vector<PageItem>& items);
+// Puts fields next to each other, so many on a line, and long texts on lines of their own
+void pairFields(const Workbook& wb, Page& p, int across);
 
 // A page with a layout that suits the sheet: the first date column for a calendar, and so on.
 Page newPage(const Workbook& wb, PageKind kind, int sheet);

@@ -121,7 +121,8 @@ QListWidget::item:selected { background: @tint; color: @acc; }
 #formSectionTitle { font-size: 17px; font-weight: 700; }
 #formSection { border: 1px solid @line; border-radius: 8px; }
 #formCard { border: 1px solid transparent; border-radius: 6px; }
-#formCard[picked="true"] { border: 1px solid @acc; }
+#formCard[editable="true"]:hover { border: 1px solid @line; }
+#formCard[picked="true"], #formCard[picked="true"]:hover { border: 1px solid @acc; }
 #formBadge { color: @acc; }
 #formError { color: @neg; }
 #formDrop { background: @acc; }
@@ -157,9 +158,16 @@ QLabel#recordTitle { font-size: 20px; font-weight: 700; }
 QLineEdit#recordTitle { font-size: 20px; font-weight: 700; background: transparent; border: 1px solid transparent; padding: 3px 4px; margin-left: -5px; }
 QLineEdit#recordTitle:hover { border-color: @line; }
 QLineEdit#recordTitle:focus { border-color: @acc; background: @bg; }
-#faceSide { background: @bar; border-left: 1px solid @line; }
-#faceItems { background: @bg; border: 1px solid @line; border-radius: 6px; }
-#faceItems::item { padding: 5px 6px; }
+#faceSideBox { background: @bar; border-left: 1px solid @line; }
+#faceSide { background: @bar; }
+#faceSide #formSettings { border: 0; }
+#faceTabs { background: @bar; border-bottom: 1px solid @line; }
+#faceTabs::tab { padding: 9px 12px 8px 12px; border: 0; border-bottom: 2px solid transparent; }
+#faceTabs::tab:selected { background: @bar; color: @acc; border: 0; border-bottom: 2px solid @acc; font-weight: 600; }
+#faceTabs::tab:disabled { color: @line; }
+#faceTray { background: transparent; border-top: 1px solid @line; }
+#faceItems, #faceColumns { background: transparent; border: 0; }
+#faceItems::item, #faceColumns::item { padding: 5px 6px; }
 #itemWords { background: @bg; border: 1px solid @line; border-radius: 5px; }
 #optionRows { background: transparent; }
 #columnNote { color: @neg; }

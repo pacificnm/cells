@@ -55,6 +55,30 @@ int makeColumn(Workbook& wb, int sheet, int col, ColumnType& t, std::vector<int>
     if (t.target == sheet && t.kind == Kind::Link) for (int& x : lookups) if (x >= c) x += more;
     return c;
 }
+void openColumn(QWidget* parent, Workbook* wb, int sheet, int col, bool add, const std::function<bool(const std::function<void()>&)>& change, const std::function<void(int)>& done) {
+    if (parent->findChild<ColumnDialog*>() || col >= kMaxCols) return;
+    auto* d = new ColumnDialog(parent, *wb, sheet, col);
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    QObject::connect(d, &QDialog::accepted, parent, [=] {
+        const Sheet* s = wb->sheet(sheet);
+        if (!s) return;
+        int c = col;
+        const auto now = s->colType.find(c);
+        ColumnType t = d->type();
+        auto more = d->lookups();
+        const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
+        change([&] {
+            if (add) c = makeColumn(*wb, sheet, c, t, more);
+            wb->setColumnTitle(sheet, c, ss(d->title()));
+            wb->setColumnAbout(sheet, c, ss(d->about()));
+            if (!same) wb->setColumnType(sheet, c, t, d->renamed());
+            if (d->primary()) wb->setPrimary(sheet, c);
+            wb->addLookups(sheet, c, more);
+        });
+        done(c);
+    });
+    d->open();
+}
 // The columns of the sheet that are worth showing beside a link to it. Those that are there already stay ticked
 static void fillPicks(QListWidget* l, const Workbook& wb, int sheet, int link, int target) {
     l->clear();
