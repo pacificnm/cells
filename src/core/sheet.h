@@ -60,6 +60,7 @@ public:
     std::map<int, int> rowSize, colSize;    // custom sizes in pixels at 100%; 0 is hidden
     std::map<int, int> rowStyle, colStyle;
     std::map<int, std::string> colTitle;    // shown in the header instead of the column's letter
+    std::map<int, std::string> colAbout;    // what the column is for, in the person's words; see cleanAbout
     std::map<int, ColumnType> colType;
     int primary = 0;                        // the column that names each row, for links from other sheets
     int freezeRows = 0, freezeCols = 0;

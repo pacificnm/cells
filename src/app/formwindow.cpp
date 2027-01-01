@@ -198,14 +198,14 @@ void FormWindow::load() {
     if (sel_ >= int(f().items.size())) sel_ = -1;
     remember();
 }
-void FormWindow::remember() { const Sheet* s = wb_->sheet(sheet_); types_ = s->colType; titles_ = s->colTitle; }
+void FormWindow::remember() { const Sheet* s = wb_->sheet(sheet_); types_ = s->colType; titles_ = s->colTitle; abouts_ = s->colAbout; }
 void FormWindow::sync() {
     if (busy_) return;
     const Sheet* s = wb_->sheet(sheet_);
     if (!s) { stay_ = false; dirty_ = false; answers_ = start_; reject(); return; }
     const bool stored = !s->forms.empty();
-    if (types_ == s->colType && titles_ == s->colTitle && (stored ? s->forms == forms_ : !dirty_ && defaultForm(*wb_, sheet_) == forms_[0])) return;
-    if (dirty_ && types_ == s->colType && titles_ == s->colTitle && !(stored && !(s->forms == forms_) && step_ != wb_->lastChange() && step_)) return;
+    if (types_ == s->colType && titles_ == s->colTitle && abouts_ == s->colAbout && (stored ? s->forms == forms_ : !dirty_ && defaultForm(*wb_, sheet_) == forms_[0])) return;
+    if (dirty_ && types_ == s->colType && titles_ == s->colTitle && abouts_ == s->colAbout && !(stored && !(s->forms == forms_) && step_ != wb_->lastChange() && step_)) return;
     // Something else changed the sheet. Answers stay with their questions
     const Form was = f();
     const Answers had = answers_;
@@ -387,7 +387,7 @@ QWidget* FormWindow::input(int i, Field& field) {
     const Answer now = answers_.count(col) ? answers_[col] : Answer{};
     const QString title = qs(questionTitle(*wb_, sheet_, q)), name = QString("answer%1").arg(i);
     const bool on = !q.locked;
-    auto named = [&](QWidget* w) { w->setObjectName(name); w->setAccessibleName(title); w->setAccessibleDescription(qs(q.help)); w->setEnabled(on); field.focus = w; return w; };
+    auto named = [&](QWidget* w) { w->setObjectName(name); w->setAccessibleName(title); w->setAccessibleDescription(qs(questionHelp(*wb_, sheet_, q))); w->setEnabled(on); field.focus = w; return w; };
 
     if (t.kind == Kind::Checkbox) {
         auto* b = new QCheckBox(tr("Yes"));
@@ -522,7 +522,8 @@ QWidget* FormWindow::card(int i, bool side) {
         const bool needed = t.rules.required;
         auto* title = words(qs(questionTitle(*wb_, sheet_, q)) + (needed ? " *" : ""), "formQuestion");
         if (needed) title->setToolTip(t.kind == Kind::Checkbox ? tr("This has to be checked") : tr("This needs an answer"));
-        auto* help = q.help.empty() ? nullptr : words(qs(q.help), "muted");
+        const std::string about = questionHelp(*wb_, sheet_, q);
+        auto* help = about.empty() ? nullptr : words(qs(about), "muted");
         field.error = words({}, "formError");
         field.error->hide();
         if (side) {
@@ -936,6 +937,7 @@ void FormWindow::editColumn(int c, bool add) {
         const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
         change_([&] {
             wb_->setColumnTitle(sheet_, c, ss(d->title()));
+            wb_->setColumnAbout(sheet_, c, ss(d->about()));
             if (!same) wb_->setColumnType(sheet_, c, t, d->renamed());
             if (d->primary()) wb_->setPrimary(sheet_, c);
         });
@@ -1135,7 +1137,7 @@ void FormWindow::sideForItem(QVBoxLayout* v) {
         bare.title.clear();
         const std::string column = questionTitle(*wb_, sheet_, bare);
         m.text(tr("Question"), "setLabel", q.title, [this](const std::string& s) { item().title = s; }, qs(column));
-        m.text(tr("Help text"), "setHelp", q.help, [this](const std::string& s) { item().help = s; });
+        m.text(tr("Help text"), "setHelp", q.help, [this](const std::string& s) { item().help = s; }, qs(columnAbout(*wb_, sheet_, q.col)).replace('\n', ' '));
         auto* row = new QHBoxLayout;
         auto* col = words(tr("Column: %1 (%2)").arg(qs(column), kindTitle(t.kind)), "muted");
         row->addWidget(col, 1);

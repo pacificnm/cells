@@ -16,6 +16,7 @@ class InterfaceView;
 class GridView;
 class CellPopup;
 class ViewPanel;
+struct AppView;
 class QCheckBox;
 class QComboBox;
 class QDialog;
@@ -62,7 +63,7 @@ public:
     ViewPanel* viewPanel() const { return viewPanel_; }
     void showViewPanel(int mode, int col = -1);  // 0 filter, 1 group. A column starts a rule for it
     void numberStyle(const std::string& format, int decimals);  // a format, or more or fewer decimals
-    void editColumn(int col);  // its type, options and title
+    void editColumn(int col, bool about = false);  // its type, options and title
     FormWindow* openForm(bool design = false, int which = 0);  // the form of the open sheet
     FormWindow* openFormOf(int sheet, const cells::Answers& start = {}, bool design = false, int which = 0);
     InterfaceView* interfaces() const { return faces_; }
@@ -125,7 +126,13 @@ private:
     void findNext(int dir);
     void functionList();
     void undo(bool redo);
-    void setZoom(double z);
+    void setZoom(double z, bool keep = true);  // keep: as the person's own choice
+    void startView();
+    AppView viewNow() const;
+    void saveView();
+    void profileDialog();
+    void preferences();
+    QString folderNow() const;  // where the file windows start
     void openDialog();
     void importDialog();
     void saveAsDialog();
@@ -189,5 +196,5 @@ private:
     QLineEdit *findText_ = nullptr, *withText_ = nullptr;
     QCheckBox *matchCase_ = nullptr, *whole_ = nullptr;
     QLabel* found_ = nullptr;
-    QTimer *statTimer_, *saveTimer_;
+    QTimer *statTimer_, *saveTimer_, *viewTimer_;
 };

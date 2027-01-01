@@ -48,6 +48,7 @@
 #include "functionspanel.h"
 #include "gridview.h"
 #include "interfaceview.h"
+#include "profiledialog.h"
 #include "striplabel.h"
 #include "theme.h"
 #include "viewpanel.h"
@@ -56,6 +57,7 @@ using namespace cells;
 
 static QList<MainWindow*> windows;
 static bool quitting = false;
+static int theme_ = 0;
 static const char* const kMime = "application/x-cells-copy";
 
 static const std::pair<const char*, const char*> kFormats[] = {
@@ -78,6 +80,7 @@ static void saveSession(const QStringList& files) { QSettings().setValue("sessio
 MainWindow* MainWindow::newWorkbook() {
     auto* w = new MainWindow;
     if (!w->createDraft()) { delete w; return nullptr; }
+    w->startView();
     w->show();
     return w;
 }
@@ -88,6 +91,7 @@ MainWindow* MainWindow::openWorkbook(const QString& file, bool quiet) {
     auto* now = qobject_cast<MainWindow*>(qApp->activeWindow());
     MainWindow* w = now && now->isEmptyDraft() ? now : new MainWindow;
     if (!w->load(path, quiet)) { if (w != now) delete w; return nullptr; }
+    if (w != now) w->startView();
     w->show();
     return w;
 }
@@ -112,19 +116,53 @@ MainWindow* MainWindow::importWorkbook(const QString& file) {
     const QString old = w == now ? now->path_ : QString();
     if (!w->createDraft(std::move(wb), QFileInfo(path).completeBaseName())) { if (w != now) delete w; return nullptr; }
     if (!old.isEmpty()) QFile::remove(old);
+    if (w != now) w->startView();
     w->show();
     w->showImport(QFileInfo(path).fileName(), report);
     return w;
 }
 void MainWindow::restoreSession(const QStringList& files) {
+    QString why;
+    const bool ok = Prefs::start(&why);
     QStringList l = files;
     if (l.isEmpty()) for (auto& f : QSettings().value("session").toStringList()) if (QFile::exists(f)) l << f;
     for (auto& f : l) openWorkbook(f, files.isEmpty());  // a second Cells may already have it
     if (windows.isEmpty()) newWorkbook();
+    if (!ok && !windows.isEmpty()) windows.first()->say(tr("%1. See Preferences in the File menu").arg(why));
 }
 void MainWindow::applyTheme(int mode) {
+    theme_ = mode;
     Theme::apply(mode);
     for (auto* w : windows) { w->setIcons(); w->panel_->refresh(); w->grid_->refresh(); w->faces_->relook(); }
+}
+
+// The zoom and the panel that the person had last
+void MainWindow::startView() {
+    const AppView v = Prefs::view();
+    setZoom(v.zoom, false);
+    if (v.side == "functions") showPanel(true); else if (v.side == "assistant") showAssistant(true);
+    grid_->setFocus();
+}
+AppView MainWindow::viewNow() const { return {theme_, grid_->zoom(), panelAct_->isChecked() ? "functions" : aiAct_->isChecked() ? "assistant" : ""}; }
+void MainWindow::saveView() {
+    viewTimer_->stop();
+    if (QString why; !Prefs::setView(viewNow(), &why)) say(tr("Your view settings aren't saved. %1").arg(why));
+}
+void MainWindow::profileDialog() { if (commitEdit() && ProfileDialog(this).exec() == QDialog::Accepted) say(tr("Profile saved")); }
+void MainWindow::preferences() {
+    if (!commitEdit()) return;
+    if (viewTimer_->isActive()) saveView();
+    PreferencesDialog d(this, viewNow());
+    if (d.exec() != QDialog::Accepted) return;
+    const AppView v = d.view();
+    if (v.theme != theme_) applyTheme(v.theme);
+    for (auto* w : windows) w->setZoom(v.zoom, false);
+    if (v.side != viewNow().side) {
+        if (v.side == "functions") showPanel(true); else if (v.side == "assistant") showAssistant(true);
+        else if (panelAct_->isChecked()) showPanel(false); else showAssistant(false);
+    }
+    if (v.side != viewNow().side) saveView();  // a function that isn't saved kept its panel open
+    say(tr("Preferences saved"));
 }
 
 MainWindow::MainWindow() {
@@ -318,6 +356,10 @@ MainWindow::MainWindow() {
     saveTimer_->setInterval(250);
     connect(saveTimer_, &QTimer::timeout, this, &MainWindow::showSaveState);
     saveTimer_->start();
+    viewTimer_ = new QTimer(this);
+    viewTimer_->setSingleShot(true);
+    viewTimer_->setInterval(500);
+    connect(viewTimer_, &QTimer::timeout, this, &MainWindow::saveView);
 
     // Editing: the cell box and the formula bar show the same text
     FormulaEdit* cell = grid_->editor();
@@ -341,7 +383,8 @@ MainWindow::MainWindow() {
     connect(grid_, &GridView::openRequested, this, [this] { openCell({}, false); });
     connect(grid_, &GridView::linkRequested, this, &MainWindow::openLink);
     connect(grid_, &GridView::ticked, this, &MainWindow::tick);
-    connect(grid_, &GridView::typeRequested, this, &MainWindow::editColumn);
+    connect(grid_, &GridView::typeRequested, this, [this](int c) { editColumn(c); });
+    connect(grid_, &GridView::aboutRequested, this, [this](int c) { editColumn(c, true); });
     connect(grid_, &GridView::formRequested, this, [this] { openForm(); });
     connect(grid_, &GridView::formMenuRequested, this, [this](const QPoint& at) {
         if (!commitEdit()) return;
@@ -382,16 +425,16 @@ MainWindow::MainWindow() {
         if (rows ? g.c1 == kMaxCols - 1 && a >= g.r0 && a <= g.r1 : g.r1 == kMaxRows - 1 && a >= g.c0 && a <= g.c1) { a = rows ? g.r0 : g.c0; b = rows ? g.r1 : g.c1; }
         change([&] { grid_->autoFit(rows, a, b); });
     });
-    connect(grid_, &GridView::zoomRequested, this, &MainWindow::setZoom);
+    connect(grid_, &GridView::zoomRequested, this, [this](double z) { setZoom(z); });
     connect(grid_, &GridView::menuRequested, this, &MainWindow::cellMenu);
     connect(name_, &QLineEdit::returnPressed, this, [this] { goTo(name_->text()); });
     connect(tabs_, &QTabBar::currentChanged, this, [this](int i) { if (!quiet_ && i >= 0) goToSheet(tabs_->tabData(i).toInt()); });
     connect(tabs_, &QTabBar::tabMoved, this, [this](int, int to) { if (!quiet_) wb_->moveSheet(tabs_->tabData(to).toInt(), to); });
     connect(tabs_, &QTabBar::tabBarDoubleClicked, this, [this](int i) { if (i >= 0) rename(tabs_->tabData(i).toInt()); });
     connect(tabs_, &QWidget::customContextMenuRequested, this, &MainWindow::tabMenu);
-    connect(ai_, &AiPanel::closed, this, [this] { showAssistant(false); });
+    connect(ai_, &AiPanel::closed, this, [this] { showAssistant(false); saveView(); });
     connect(ai_, &AiPanel::settingsChanged, this, [] { for (auto* w : windows) w->ai_->reload(); });
-    connect(panel_, &FunctionsPanel::closed, this, [this] { showPanel(false); });
+    connect(panel_, &FunctionsPanel::closed, this, [this] { showPanel(false); saveView(); });
     connect(panel_, &FunctionsPanel::workbookScripts, this, [this](const std::vector<Script>& s) {
         // A new workbook function is the person's own. That says nothing about functions that are still off.
         const bool ok = wb_->scriptsAllowed();
@@ -500,6 +543,7 @@ void MainWindow::updateTitle() { setWindowTitle(QFileInfo(path_).completeBaseNam
 
 void MainWindow::closeEvent(QCloseEvent* e) {
     if (!wb_) return;
+    if (viewTimer_->isActive()) saveView();
     viewPanel_->shut();
     faces_->leave();
     if (box_) box_->finish();
@@ -761,13 +805,20 @@ void MainWindow::buildMenus() {
     file->addAction(act("", tr("Save &as..."), QKeySequence("Ctrl+Shift+S"), [this] { saveAsDialog(); }));
     file->addAction(act("", tr("Save a &copy..."), {}, [this] {
         if (!commitEdit()) return;
-        const QString p = QFileDialog::getSaveFileName(this, tr("Save a copy"), {}, tr("Cells workbook (*.cells)"));
+        const QString p = QFileDialog::getSaveFileName(this, tr("Save a copy"), folderNow() + "/" + tr("%1 copy").arg(QFileInfo(path_).completeBaseName()) + ".cells", tr("Cells workbook (*.cells)"));
         std::string why;
         if (p.isEmpty()) return;
         if (clean(p) == path_) { QMessageBox::information(this, tr("Save a copy"), tr("Choose a different name for the copy.")); return; }
         if (wb_->saveCopy(ss(p.endsWith(".cells") ? p : p + ".cells"), &why)) say(tr("Copy saved"));
         else QMessageBox::warning(this, tr("Not saved"), qs(why));
     }));
+    file->addSeparator();
+    auto* who = act("", tr("&Profile..."), {}, [this] { profileDialog(); });
+    who->setMenuRole(QAction::NoRole);
+    file->addAction(who);
+    auto* prefs = act("", tr("Pr&eferences..."), QKeySequence("Ctrl+,"), [this] { preferences(); });
+    prefs->setMenuRole(QAction::PreferencesRole);
+    file->addAction(prefs);
     // Saving is automatic; Ctrl+S gives a new workbook its name, or says that everything is saved
     addAction(act("", tr("Save"), QKeySequence::Save, [this] {
         if (!commitEdit()) return;
@@ -805,10 +856,10 @@ void MainWindow::buildMenus() {
     edit->addAction(act("find", tr("Fi&nd and replace..."), QKeySequence::Find, [this] { if (inInterfaces()) faces_->findText(); else findDialog(); }));
 
     auto* view = menuBar()->addMenu(tr("&View"));
-    panelAct_ = act("fx", tr("&Functions panel"), QKeySequence("Ctrl+Shift+F"), [this] { showPanel(panelAct_->isChecked()); });
+    panelAct_ = act("fx", tr("&Functions panel"), QKeySequence("Ctrl+Shift+F"), [this] { showPanel(panelAct_->isChecked()); saveView(); });
     panelAct_->setCheckable(true);
     view->addAction(panelAct_);
-    aiAct_ = act("chat", tr("&Assistant"), QKeySequence("Ctrl+Shift+A"), [this] { showAssistant(aiAct_->isChecked()); });
+    aiAct_ = act("chat", tr("&Assistant"), QKeySequence("Ctrl+Shift+A"), [this] { showAssistant(aiAct_->isChecked()); saveView(); });
     aiAct_->setCheckable(true);
     view->addAction(aiAct_);
     view->addSeparator();
@@ -824,8 +875,8 @@ void MainWindow::buildMenus() {
         auto* a = look->addAction(n);
         a->setCheckable(true);
         group->addAction(a);
-        connect(a, &QAction::triggered, this, [mode] { QSettings().setValue("theme", mode); applyTheme(mode); });
-        connect(look, &QMenu::aboutToShow, a, [a, mode] { a->setChecked(QSettings().value("theme", 0).toInt() == mode); });
+        connect(a, &QAction::triggered, this, [this, mode] { applyTheme(mode); saveView(); });
+        connect(look, &QMenu::aboutToShow, a, [a, mode] { a->setChecked(theme_ == mode); });
         ++mode;
     }
 
@@ -860,6 +911,7 @@ void MainWindow::buildMenus() {
     fmt->addAction(act("", tr("Column &title"), {}, [this] { if (commitEdit()) grid_->editTitle(grid_->col()); }));
     fmt->addAction(act("", tr("&Use this row as column titles"), {}, [this] { if (commitEdit()) useAsTitles(grid_->row()); }));
     fmt->addAction(act("", tr("Column t&ype..."), {}, [this] { editColumn(grid_->col()); }));
+    fmt->addAction(act("", tr("Column descr&iption..."), {}, [this] { editColumn(grid_->col(), true); }));
     auto* nf = fmt->addMenu(tr("&Number format"));
     for (auto& [n, f] : kFormats) nf->addAction(tr(n), this, [this, f = f] { numberStyle(f, 0); });
     fmt->addSeparator();
@@ -1481,6 +1533,7 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
         const auto& types = wb_->sheet(grid_->sheet())->colType;
         const auto t = types.find(g.c0);
         m.addAction(t == types.end() || t->second.kind == Kind::Any ? tr("Column type...") : tr("Column type: %1...").arg(kindTitle(t->second.kind)), this, [this, g] { editColumn(g.c0); });
+        m.addAction(wb_->sheet(grid_->sheet())->colAbout.count(g.c0) ? tr("Edit description...") : tr("Add description..."), this, [this, g] { editColumn(g.c0, true); })->setObjectName("columnDescription");
         const bool first = wb_->sheet(grid_->sheet())->primary == g.c0;
         auto* key = m.addAction(first ? tr("Primary column") : tr("Make this the primary column"), this, [this, g] {
             change([&] { wb_->setPrimary(grid_->sheet(), g.c0); });
@@ -1630,7 +1683,7 @@ void MainWindow::endEdit() {
 QString MainWindow::problem() const { return error_->isHidden() ? QString() : error_->text(); }
 // ---- columns with a type ----
 
-void MainWindow::editColumn(int c) {
+void MainWindow::editColumn(int c, bool about) {
     if (!commitEdit() || findChild<ColumnDialog*>()) return;
     const int id = grid_->sheet();
     auto* d = new ColumnDialog(this, *wb_, id, c);
@@ -1641,16 +1694,20 @@ void MainWindow::editColumn(int c) {
         if (!s) return;
         const auto now = s->colType.find(c);
         const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
+        const std::string had = columnAbout(*wb_, id, c);
         int left = 0;
         change([&] {
             wb_->setColumnTitle(id, c, ss(d->title()));
+            wb_->setColumnAbout(id, c, ss(d->about()));
             if (!same) left = wb_->setColumnType(id, c, t, d->renamed());
             if (d->primary()) wb_->setPrimary(id, c);
         });
         if (!same) say(left ? (left == 1 ? tr("1 cell doesn't fit or breaks a rule and was left as it is") : tr("%1 cells don't fit or break a rule and were left as they are").arg(left))
                             : t.kind == Kind::Any ? tr("Column %1 can hold anything again").arg(qs(columnLabel(*wb_, id, c))) : tr("Column %1 is now: %2").arg(qs(columnLabel(*wb_, id, c)), kindTitle(t.kind)));
+        else if (const std::string now = columnAbout(*wb_, id, c); now != had) say((now.empty() ? tr("Took away the description of column %1") : tr("Saved the description of column %1")).arg(qs(columnLabel(*wb_, id, c))));
     });
     d->open();
+    if (about) d->editAbout();
 }
 void MainWindow::setHere(int id, int r, int c, const std::function<void()>& fn) {
     if (!wb_ || !wb_->sheet(id) || !commitEdit()) return;
@@ -1875,8 +1932,10 @@ void MainWindow::goTo(const QString& where) {
     grid_->selectRange(g, g.r0, g.c0);
     grid_->setFocus();
 }
-void MainWindow::setZoom(double z) {
+void MainWindow::setZoom(double z, bool keep) {
+    const double was = grid_->zoom();
     grid_->setZoom(z);
+    if (keep && grid_->zoom() != was) viewTimer_->start();  // once the wheel stops
     zoomButton_->setText(QString("%1%").arg(int(grid_->zoom() * 100 + 0.5)));
 }
 
@@ -2210,8 +2269,10 @@ void MainWindow::allowScripts() {
 
 // ---- files ----
 
+// Beside the open workbook, or in the default folder when it has no place of its own yet
+QString MainWindow::folderNow() const { return draft_ ? Prefs::saveFolder() : QFileInfo(path_).path(); }
 void MainWindow::openDialog() {
-    const QString p = QFileDialog::getOpenFileName(this, tr("Open workbook"), QFileInfo(draft_ ? QString() : path_).path(),
+    const QString p = QFileDialog::getOpenFileName(this, tr("Open workbook"), folderNow(),
         tr("Workbooks (*.cells *.xlsx *.xlsm *.xltx *.xltm);;Cells workbook (*.cells);;Excel workbook (*.xlsx *.xlsm *.xltx *.xltm)"));
     if (!p.isEmpty()) openWorkbook(p);
 }
@@ -2264,7 +2325,7 @@ void MainWindow::showImport(const QString& file, const ImportReport& r) {
     d->open();
 }
 void MainWindow::saveAsDialog() {
-    QString p = QFileDialog::getSaveFileName(this, tr("Save as"), draft_ ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/" + QFileInfo(path_).fileName() : path_, tr("Cells workbook (*.cells)"));
+    QString p = QFileDialog::getSaveFileName(this, tr("Save as"), draft_ ? folderNow() + "/" + QFileInfo(path_).fileName() : path_, tr("Cells workbook (*.cells)"));
     if (p.isEmpty()) return;
     if (!p.endsWith(".cells", Qt::CaseInsensitive)) {
         p += ".cells";

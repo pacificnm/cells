@@ -142,6 +142,13 @@ static bool splitPhone(const std::string& text, std::string& digits, bool& plus,
     }
     return !digits.empty();
 }
+std::string cleanAbout(const std::string& text) {
+    std::u32string t;
+    for (char32_t c : toU32(text)) if (c == '\n' || (c >= 32 && c != 127)) t += c; else if (c == '\t') t += ' ';
+    std::string s = trim(toU8(t));
+    if (t = toU32(s); t.size() > size_t(kMaxAbout)) { t.resize(kMaxAbout); s = trim(toU8(t)); }
+    return s;
+}
 std::string tidyPhone(const std::string& text, const std::string& format) {
     const std::string as = trim(text);
     std::string d, ext;

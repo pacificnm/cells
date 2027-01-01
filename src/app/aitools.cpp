@@ -76,8 +76,9 @@ const QJsonArray& AiTools::list() {
         tool("change_rows_or_columns", "Inserts or deletes entire rows or columns. References in formulas are adjusted.",
              {{"sheet", sheet}, {"action", oneOf({"insert", "delete"}, "What to do.")}, {"kind", oneOf({"rows", "columns"}, "What to insert or delete.")},
               {"at", ::text("The first row number or column letter. New ones go before it.")}, {"count", whole("How many. 1 if left out.")}}, {"action", "kind", "at"}),
-        tool("set_column", "Changes a column's title in the header, its width or its type. The title is the column's name and shows instead of the letter. Formulas still use the letter. A type decides how cells show and are edited: select and multi_select show colored tags from a list of options (several options in one cell are written with commas between them), checkbox shows TRUE and FALSE as a box, currency, percent, whole_number and decimal show numbers the same way in the whole column, and link holds the name of a row in another sheet, as written in that sheet's primary column.",
+        tool("set_column", "Changes a column's title in the header, its description, its width or its type. The title is the column's name and shows instead of the letter. Formulas still use the letter. A type decides how cells show and are edited: select and multi_select show colored tags from a list of options (several options in one cell are written with commas between them), checkbox shows TRUE and FALSE as a box, currency, percent, whole_number and decimal show numbers the same way in the whole column, and link holds the name of a row in another sheet, as written in that sheet's primary column.",
              {{"sheet", sheet}, {"column", ::text("Column letter.")}, {"title", ::text("The title. \"\" takes it away.")}, {"width", whole("In pixels.")},
+              {"description", ::text("Words that say what the column is for, shown when a person points at the header. \"\" takes them away.")},
               {"type", oneOf(kinds(), "What the column holds. text is a single line, kept exactly as written. any takes the type away.")},
               {"currency_symbol", ::text("For currency, such as $ or \u20AC.")}, {"decimals", whole("Decimal places for currency, percent and decimal.")},
               {"negative", oneOf({"minus", "brackets", "red_minus", "red_brackets"}, "How negative amounts of currency look.")},
@@ -169,6 +170,11 @@ static QString holds(const Workbook& wb, int id, int c) {
     return QString("type ") + kindName(t->second.kind) + (l.isEmpty() ? QString() : " with options " + l.join(" / ")) + rules;
 }
 
+static QString about(const Workbook& wb, int id, int c, int room) {
+    const QString t = oneLine(qs(columnAbout(wb, id, c)));
+    return t.isEmpty() ? QString() : ", described as: " + (t.size() > room ? t.left(room) + "..." : t);
+}
+
 QString AiTools::situation(const Range& g) const {
     const int id = sheet();
     QStringList all;
@@ -183,7 +189,7 @@ QString AiTools::situation(const Range& g) const {
         QStringList l;
         for (int c = 0; c <= u.c1 && c < 40; ++c) if (s->colRowBound(c)) {
             const std::string n = columnTitle(*wb, id, c);
-            l << QString("%1 = %2 (%3)").arg(qs(colName(c)), n.empty() ? "no name" : oneLine(qs(n)).left(60), holds(*wb, id, c));
+            l << QString("%1 = %2 (%3)").arg(qs(colName(c)), n.empty() ? "no name" : oneLine(qs(n)).left(60), holds(*wb, id, c) + about(*wb, id, c, 120));
         }
         columns = QString(" Its columns: %1. Its data is in rows %2 to %3.").arg(l.join(", "), QString::number(std::min(std::max(s->nameRows, u.r0), u.r1) + 1), QString::number(u.r1 + 1));
     }
@@ -204,7 +210,7 @@ QString AiTools::overview(const QJsonObject& in) const {
             const std::string n = columnTitle(*wb, id, c);
             int formulas = 0;
             s->each({0, c, kMaxRows - 1, c}, [&](int, int, const Cell& x) { formulas += x.formula ? 1 : 0; });
-            o += QString("  %1: %2, %3%4\n").arg(qs(colName(c)), n.empty() ? "(no name)" : oneLine(qs(n)).left(80), holds(*wb, id, c), formulas ? QString(", %1 formulas").arg(formulas) : "");
+            o += QString("  %1: %2, %3%4\n").arg(qs(colName(c)), n.empty() ? "(no name)" : oneLine(qs(n)).left(80), holds(*wb, id, c), (formulas ? QString(", %1 formulas").arg(formulas) : QString()) + about(*wb, id, c, 500));
         }
         if (s->view.filters()) {
             std::set<std::string> closed;
@@ -452,7 +458,7 @@ QString AiTools::columnSettings(const QJsonObject& in) {
     const int id = sheetOf(in), c = column(in["column"]);
     const bool looks = in.contains("currency_symbol") || in.contains("decimals") || in.contains("negative"), links = in.contains("link_to") || in.contains("several_links");
     const bool rules = in.contains("required") || in.contains("min") || in.contains("max") || in.contains("must_look_right") || in.contains("only_domains");
-    if (!in.contains("title") && !in.contains("width") && !in.contains("type") && !in.contains("options") && !in.contains("primary") && !looks && !links && !rules) throw QString("Give a title, a width or a type.");
+    if (!in.contains("title") && !in.contains("description") && !in.contains("width") && !in.contains("type") && !in.contains("options") && !in.contains("primary") && !looks && !links && !rules) throw QString("Give a title, a description, a width or a type.");
     const Sheet* s = wb->sheet(id);
     const auto now = s->colType.find(c);
     ColumnType t = now == s->colType.end() ? ColumnType() : now->second;
@@ -496,6 +502,7 @@ QString AiTools::columnSettings(const QJsonObject& in) {
     if (in.contains("width") && (in["width"].toInt() < 10 || in["width"].toInt() > 2000)) throw QString("The width has to be between 10 and 2000 pixels.");
     change([&] {
         if (in.contains("title")) wb->setColumnTitle(id, c, ss(in["title"].toString()));
+        if (in.contains("description")) wb->setColumnAbout(id, c, ss(in["description"].toString()));
         if (in.contains("width")) wb->setSize(id, false, c, c, in["width"].toInt());
         if (in["primary"].toBool()) wb->setPrimary(id, c);
         if (in.contains("type") || in.contains("options") || looks || links || rules) left = wb->setColumnType(id, c, t);

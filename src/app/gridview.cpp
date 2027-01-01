@@ -780,6 +780,12 @@ QRect GridView::primaryIcon(int c) const {  // only in sheets used as tables
     const int z = int(13 * std::max(0.8, zoom_));
     return {xOf(c) + cols_.size(c) - z - int(6 * zoom_), headH() / 2 - z / 2, z, z};
 }
+QRect GridView::aboutIcon(int c) const {
+    const QRect key = primaryIcon(c);
+    if (!sh() || !sh()->colAbout.count(c) || cols_.size(c) < (key.isEmpty() ? 62 : 80) * zoom_) return {};
+    const int z = int(14 * std::max(0.8, zoom_));
+    return {(key.isEmpty() ? xOf(c) + cols_.size(c) - int(6 * zoom_) : key.left() - int(3 * zoom_)) - z, headH() / 2 - z / 2, z, z};
+}
 
 void GridView::drawBorders(QPainter& p, int r0, int c0, int r1, int c1, bool fr, bool fc) {
     const auto* s = sh();
@@ -972,11 +978,11 @@ void GridView::paintEvent(QPaintEvent*) {
                 const bool on = k >= sel.c0 && k <= sel.c1;
                 const auto t = s->colTitle.find(k);
                 auto sign = [&] {  // the type's icon, in the corner
-                    for (const QRect i : {typeIcon(k), primaryIcon(k)}) {
+                    for (const QRect i : {typeIcon(k), primaryIcon(k), aboutIcon(k)}) {
                     if (i.isEmpty()) continue;
                     const bool all = wholeC && on;
                     p.setOpacity(all ? 1 : 0.8);
-                    QPixmap px = icon(i == typeIcon(k) ? kindIcon(s->colType.at(k).kind) : QString("key")).pixmap(i.size(), p.device()->devicePixelRatioF(), QIcon::Normal, on ? QIcon::On : QIcon::Off);
+                    QPixmap px = icon(i == typeIcon(k) ? kindIcon(s->colType.at(k).kind) : QString(i == primaryIcon(k) ? "key" : "info")).pixmap(i.size(), p.device()->devicePixelRatioF(), QIcon::Normal, on ? QIcon::On : QIcon::Off);
                     if (all) { QPainter q(&px); q.setCompositionMode(QPainter::CompositionMode_SourceIn); q.fillRect(px.rect(), th.accInk); }
                     p.drawPixmap(i, px);
                     p.setOpacity(1);
@@ -986,7 +992,7 @@ void GridView::paintEvent(QPaintEvent*) {
                 head(q, {}, on, wholeC && on);
                 p.setPen(wholeC && on ? th.accInk : on ? th.acc : th.ink);
                 p.setFont(fb);
-                const QRect a = typeIcon(k), z = primaryIcon(k);
+                const QRect a = typeIcon(k), z = aboutIcon(k).isEmpty() ? primaryIcon(k) : aboutIcon(k);
                 QRect in = q.adjusted(5, 0, -5, 0);
                 if (!a.isEmpty()) in.setLeft(a.right() + 4);
                 if (!z.isEmpty()) in.setRight(z.left() - 4);
@@ -1117,6 +1123,7 @@ void GridView::mousePressEvent(QMouseEvent* e) {
             return;
         }
         if (pt.y() < hh && typeIcon(c).contains(pt)) { emit typeRequested(c); return; }
+        if (pt.y() < hh && aboutIcon(c).contains(pt)) { emit aboutRequested(c); return; }
         if (pt.x() >= hw && pt.y() >= hh && tickRect(r, c).adjusted(-3, -3, 3, 3).contains(pt)) {
             if (!(cur_ == QPoint(c, r) && anchor_ == end_)) select(r, c, false, false);
             emit ticked(r, c);
@@ -1227,7 +1234,7 @@ void GridView::mouseMoveEvent(QMouseEvent* e) {
         }
         viewport()->setCursor(borderAt(pt, false) >= 0 ? Qt::SplitHCursor : borderAt(pt, true) >= 0 ? Qt::SplitVCursor
                               : !editing_ && pt.x() > headW() && pt.y() > headH() && fillHandle().adjusted(-3, -3, 3, 3).contains(pt) ? Qt::CrossCursor
-                              : !editing_ && (cellButton().contains(pt) || (pt.y() < headH() && typeIcon(colAt(pt.x())).contains(pt)) || ((e->modifiers() & Qt::ControlModifier) && overLink(pt))) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+                              : !editing_ && (cellButton().contains(pt) || (pt.y() < headH() && (typeIcon(colAt(pt.x())).contains(pt) || aboutIcon(colAt(pt.x())).contains(pt))) || ((e->modifiers() & Qt::ControlModifier) && overLink(pt))) ? Qt::PointingHandCursor : Qt::ArrowCursor);
         return;
     }
     dragTo(pt);
@@ -1292,7 +1299,7 @@ void GridView::mouseDoubleClickEvent(QMouseEvent* e) {
     for (int k = 0; k < 2; ++k) if (int line = borderAt(pt, k); line >= 0) { if (k) line = rowOf(line); emit autoFitRequested(k, line, line); return; }
     if (pt.y() >= headH() && arr_.summaryAt(lineAt(pt.y()))) return;
     if (pt.y() >= headH() && arr_.groupAt(lineAt(pt.y()))) { toggleGroup(lineAt(pt.y())); return; }  // two quick clicks open and close it
-    if (!editing_ && pt.x() >= headW() && pt.y() < headH() && typeIcon(colAt(pt.x())).contains(pt)) return;
+    if (!editing_ && pt.x() >= headW() && pt.y() < headH() && (typeIcon(colAt(pt.x())).contains(pt) || aboutIcon(colAt(pt.x())).contains(pt))) return;
     if (!editing_ && pt.x() >= headW() && pt.y() < headH()) { editTitle(colAt(pt.x())); return; }
     if (editing_ || pt.x() < headW() || pt.y() < headH()) return;
     if (pencil_ != NoPencil) { mousePressEvent(e); return; }
@@ -1336,7 +1343,10 @@ bool GridView::viewportEvent(QEvent* e) {
         if (h->pos().y() < headH() && primaryIcon(c).contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("Primary column: it names each row when another sheet links to this one"), viewport(), primaryIcon(c)); return true; }
         if (h->pos().x() >= headW() && h->pos().y() < headH()) {
             const auto t = sh()->colTitle.find(c);
-            if (t != sh()->colTitle.end()) QToolTip::showText(h->globalPos(), tr("Column %1: %2").arg(qs(cells::colName(c)), qs(t->second)).toHtmlEscaped(), viewport(), headerRect(c));
+            if (const std::string about = cells::columnAbout(*wb_, sheet_, c); !about.empty()) {
+                const QString name = t == sh()->colTitle.end() ? tr("Column %1").arg(qs(cells::colName(c))) : tr("Column %1: %2").arg(qs(cells::colName(c)), qs(t->second));
+                QToolTip::showText(h->globalPos(), "<p><b>" + name.toHtmlEscaped() + "</b></p>" + aboutTip(about), viewport(), headerRect(c));
+            } else if (t != sh()->colTitle.end()) QToolTip::showText(h->globalPos(), tr("Column %1: %2").arg(qs(cells::colName(c)), qs(t->second)).toHtmlEscaped(), viewport(), headerRect(c));
             else QToolTip::showText(h->globalPos(), tr("Double-click to give column %1 a title").arg(qs(cells::colName(c))), viewport(), headerRect(c));
             return true;
         }
@@ -1577,7 +1587,7 @@ void GridView::autoFit(bool rows, int from, int to, bool growOnly) {
         QFont f = font();
         f.setPixelSize(12);
         f.setBold(true);
-        for (auto t = s->colTitle.lower_bound(from); t != s->colTitle.end() && t->first <= to; ++t) { int& n = need[t->first]; n = std::max(n, QFontMetrics(f).horizontalAdvance(qs(t->second)) + 18 + (s->colType.count(t->first) ? 20 : 0) + (primaryIcon(t->first).isEmpty() ? 0 : 20)); }
+        for (auto t = s->colTitle.lower_bound(from); t != s->colTitle.end() && t->first <= to; ++t) { int& n = need[t->first]; n = std::max(n, QFontMetrics(f).horizontalAdvance(qs(t->second)) + 18 + (s->colType.count(t->first) ? 20 : 0) + (primaryIcon(t->first).isEmpty() ? 0 : 20) + (s->colAbout.count(t->first) ? 20 : 0)); }
     }
     zoom_ = z;
     wb_->begin();

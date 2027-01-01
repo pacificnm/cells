@@ -84,6 +84,7 @@ inline const QHash<QString, QString>& iconPaths() {
         {"calendar", R"(<rect x="4" y="5" width="16" height="15" rx="1.500"/><path d="M4 10h16M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2"/>)"},
         {"cards", R"(<rect x="4" y="4" width="7" height="7" rx="1.500"/><rect x="13" y="4" width="7" height="7" rx="1.500"/><rect x="4" y="13" width="7" height="7" rx="1.500"/><rect x="13" y="13" width="7" height="7" rx="1.500"/>)"},
         {"details", R"(<rect x="4" y="4" width="16" height="16" rx="1.500"/><path d="M9.500 4v16M12.500 8.500h5M12.500 12h5M12.500 15.500h3M6 8.500h1.500M6 12h1.500"/>)"},
+        {"info", R"(<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.500"/><path d="M12 7.700h.01" stroke-width="2.600"/>)"},
         {"prev", R"(<path d="m14 7-5 5 5 5"/>)"},
         {"next", R"(<path d="m10 7 5 5-5 5"/>)"},
         {"hidden", R"(<path d="M4 4l16 16M9.500 5.500A9.500 9.500 0 0 1 21 12a14 14 0 0 1-2.500 3.300M6 7.500A14 14 0 0 0 3 12s3.300 6.500 9 6.500a9 9 0 0 0 4-1"/>)"},

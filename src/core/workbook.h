@@ -72,6 +72,7 @@ public:
     void setSize(int sheet, bool rows, int from, int to, int px);  // px < 0 resets
     void setLineStyle(int sheet, bool rows, int from, int to, int style);  // for cells with no style of their own
     void setColumnTitle(int sheet, int col, const std::string& title);  // empty takes it away
+    void setColumnAbout(int sheet, int col, const std::string& about);  // its description; empty takes it away
     // Makes a row the titles of its columns and takes it out of the sheet, with any empty rows above it. Columns that have
     // a title keep it; `kept` counts those where it says something else. Changes nothing and says why if a formula needs
     // the row. A step of its own: nothing else may have changed since begin().

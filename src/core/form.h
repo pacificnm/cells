@@ -23,7 +23,7 @@ struct FormItem {  // a question, or the heading of a section, which has the que
     bool section = false;
     int col = 0;             // the question's column
     std::string title;       // empty: the column's own title
-    std::string help;        // small text under it
+    std::string help;        // small text under it. Empty: the column's description
     bool beside = false;     // on the same line as the question before it
     int size = 1;            // of the line: 0 small, 1 medium, 2 large
     bool list = false;       // options are all in sight instead of in a drop-down
@@ -71,6 +71,7 @@ ColumnType formType(const Workbook& wb, int sheet, int col);  // the column's ty
 bool worksItOut(const Workbook& wb, int sheet, int col);      // a formula does, so a form doesn't ask
 Form defaultForm(const Workbook& wb, int sheet);              // asks about every column
 std::string questionTitle(const Workbook& wb, int sheet, const FormItem& q);
+std::string questionHelp(const Workbook& wb, int sheet, const FormItem& q);  // its own, or else the column's description
 Value answerValue(const Workbook& wb, int sheet, int col, const Answer& a);
 std::vector<int> columnsBefore(const Form& f, int item);  // whose answers its conditions can use
 std::vector<char> shownItems(const Workbook& wb, int sheet, const Form& f, const Answers& a);

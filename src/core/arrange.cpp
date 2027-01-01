@@ -506,11 +506,18 @@ std::string columnTitle(const Workbook& wb, int id, int col) {
     if (const auto t = s->colTitle.find(col); t != s->colTitle.end()) return t->second;
     return s->nameRows > 0 ? oneLine(wb.display(id, s->nameRows - 1, col)) : std::string();
 }
+std::string columnAbout(const Workbook& wb, int id, int col) {
+    const Sheet* s = wb.sheet(id);
+    if (!s) return {};
+    const auto t = s->colAbout.find(col);
+    return t == s->colAbout.end() ? std::string() : t->second;
+}
 int columnsInUse(const Workbook& wb, int id) {
     const Sheet* s = wb.sheet(id);
     if (!s) return 0;
     int n = s->used().c1 + 1;
     if (!s->colTitle.empty()) n = std::max(n, s->colTitle.rbegin()->first + 1);
+    if (!s->colAbout.empty()) n = std::max(n, s->colAbout.rbegin()->first + 1);
     if (!s->colType.empty()) n = std::max(n, s->colType.rbegin()->first + 1);
     return n;
 }

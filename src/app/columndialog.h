@@ -10,6 +10,7 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
 class QSpinBox;
@@ -22,6 +23,8 @@ public:
     cells::ColumnType type() const;
     std::map<std::string, std::string> renamed() const;  // options with a new name, by their old one
     QString title() const;
+    QString about() const;  // the description
+    void editAbout();       // starts there
     void setKind(cells::Kind k);
     bool primary() const;  // whether it should be the sheet's primary column
 
@@ -33,6 +36,7 @@ private:
     struct Row { std::string was, name; int color; };
     void changed();     // another kind of column
     void rebuild();     // the rows of options
+    void fitDetails();  // as many lines as the description needs, up to a few
     void check();       // says what will happen to the cells
     void addOption();
     void showLook(const cells::NumberLook& l);
@@ -41,6 +45,7 @@ private:
     cells::ColumnType had_;
     std::vector<Row> rows_;
     QLineEdit *title_, *least_, *most_, *domains_;
+    QPlainTextEdit* details_;
     QComboBox *kind_, *date_, *phone_, *symbol_, *negative_, *target_;
     QSpinBox* decimals_;
     QCheckBox *time_, *commas_, *many_, *primary_, *required_, *strict_;

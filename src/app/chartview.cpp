@@ -20,6 +20,7 @@
 #include <set>
 
 #include "format.h"
+#include "profiledialog.h"
 #include "theme.h"
 
 using namespace cells;
@@ -827,7 +828,7 @@ void ChartView::copyPicture() { QApplication::clipboard()->setPixmap(picture(2))
 void ChartView::savePicture() {
     QString name = title_;
     for (QChar& c : name) if (QString("/\\:*?\"<>|").contains(c)) c = '-';
-    QString file = QFileDialog::getSaveFileName(this, tr("Save as a picture"), name.left(80) + ".png", tr("PNG pictures (*.png)"));
+    QString file = QFileDialog::getSaveFileName(this, tr("Save as a picture"), Prefs::saveFolder() + "/" + name.left(80) + ".png", tr("PNG pictures (*.png)"));
     if (file.isEmpty()) return;
     if (!file.endsWith(".png", Qt::CaseInsensitive)) file += ".png";
     if (!picture(2).save(file, "PNG")) QMessageBox::warning(this, tr("Save as a picture"), tr("The picture couldn't be saved there."));
