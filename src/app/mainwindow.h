@@ -82,6 +82,7 @@ public:
     bool inSheets() const { return sheetsOn() && !form_; }
     void clearRules(bool filters, bool groups);
     void allowScripts();
+    QString showFor(const QString& kind, int sheet, int id);  // for the assistant: goes there, or says why not
 
 protected:
     void closeEvent(QCloseEvent* e) override;

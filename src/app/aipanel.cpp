@@ -4,6 +4,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -209,6 +210,10 @@ void AiPanel::setWorkbook(Workbook* wb) {
     wb_ = wb;
     tools_.wb = wb;
     tools_.sheet = sheet;
+    tools_.settle = settle;
+    tools_.where = where;
+    tools_.show = show;
+    tools_.approve = approve;
     tools_.change = [this](const std::function<void()>& fn) {
         const uint64_t before = wb_->lastChange();
         const bool ok = change(fn);
@@ -233,9 +238,14 @@ void AiPanel::reload() {
     AiKeys::read(s.provider.id, this, [this, s](const QString& key) mutable {
         if (AiSettings::load().provider.id != s.provider.id) return;  // it changed again meanwhile
         s.key = key;
+        // The tools take about 12,000 tokens, in few words 9,000, and those for cells alone 5,000
+        const bool local = s.provider.format == AiProvider::Ollama, tiny = local && s.context && s.context < 16 * 1024, small = local && s.context < 32 * 1024;
+        QString how = AiTools::instructions();
+        if (tiny) how += "\n\nYou have no tools for forms, interfaces, reports, calculated fields and custom functions now, because your memory is set too small. If someone asks for those, say that Memory in the assistant's settings has to be 16,000 tokens or more.";
+        client_.setUp(how, small ? AiTools::shortList(!tiny) : AiTools::list());
         client_.setSettings(s);
         ready_ = s.ready();
-        tools_.room = s.provider.format != AiProvider::Ollama ? 24000 : std::clamp((s.context ? s.context : 4096) * 4 / 5, 3000, 24000);
+        tools_.room = s.provider.format != AiProvider::Ollama ? 24000 : std::clamp(((s.context ? s.context : 4096) - (tiny ? 5000 : 9000)) * 4 / 5, 3000, 24000);
         showState();
     });
 }
@@ -316,6 +326,7 @@ void AiPanel::step() {
                 for (const auto& v : r.toArray()) l << v.toVariant().toString().left(60);
                 q += "\n" + l.join("  |  ").left(200);
             }
+            if (const QString s = c.input["source"].toString(); !s.isEmpty()) q += "\n" + (s.size() > 1200 ? s.left(1200) + "\n..." : s);
             question_->setText(q);
             asking_->show();
             showState();
@@ -327,13 +338,16 @@ void AiPanel::step() {
 void AiPanel::runStep(bool allowed) {
     asking_->hide();
     if (!client_.busy() || results_.size() >= calls_.size()) return;
-    if (typing() && AiTools::changes(calls_[results_.size()].name)) { wait_->start(); showState(); return; }
+    if (typing() && (AiTools::changes(calls_[results_.size()].name) || calls_[results_.size()].name == "open")) { wait_->start(); showState(); return; }
     const AiCall c = calls_[results_.size()];
     AiResult r{c, {}, false};
     if (!allowed) { r.text = "The person did not allow this change. Don't try it again. Ask what they would like instead."; r.error = true; add("step", tr("Not allowed: %1").arg(tools_.describe(c.name, c.input, false))); }
     else {
         r.text = tools_.run(c.name, c.input, &r.error);
-        // Mistakes are the model's to fix, and it usually does
+        // Mistakes are the model's to fix, and it usually does. A small one can need a push
+        const QString same = c.name + QString::fromUtf8(QJsonDocument(c.input).toJson(QJsonDocument::Compact));
+        if (r.error && same == failed_) r.text += " This is exactly what you sent before, so it failed again. Send something else.";
+        failed_ = r.error ? same : QString();
         if (!r.error) add("step", tools_.describe(c.name, c.input, true));
     }
     results_.push_back(r);

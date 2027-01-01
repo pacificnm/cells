@@ -1433,6 +1433,7 @@ private slots:
         c.ask("Hello");
         QTRY_VERIFY2(calls.size() == 2, qPrintable(problem));
         QCOMPARE(toolProblem(ai.asked[0], f, AiTools::list()), QString());
+        for (const bool all : {true, false}) for (const QJsonValue x : AiTools::shortList(all)) QCOMPARE(schemaProblem(x["parameters"], x["name"].toString()), QString());
         QCOMPARE(text, QString("Let me look."));
         QCOMPARE(calls[0].name, QString("read_cells"));
         QCOMPARE(calls[0].input["range"].toString(), QString("A1:B2"));
@@ -2519,6 +2520,222 @@ private slots:
         while (w->workbook().canUndo()) w->workbook().undo();
         QCOMPARE(w->workbook().order().size(), size_t(1));
         QCOMPARE(w->workbook().sheet(sheet())->used().r1, -1);
+    }
+    // Forms, pages, reports, fields and functions, as the assistant makes them
+    void assistantDesigns() {
+#ifndef Q_MOC_RUN  // moc 6.4 can't read these texts
+        orders();
+        auto* p = w->assistant();
+        Workbook& b = w->workbook();
+        AiTools t;
+        t.wb = &b; t.sheet = p->sheet; t.change = p->change; t.settle = p->settle; t.where = p->where; t.show = p->show; t.approve = p->approve;
+        bool bad = false;
+        auto run = [&](const char* name, const char* args) {
+            QJsonParseError e;
+            const auto o = QJsonDocument::fromJson(args, &e).object();
+            if (e.error) qWarning() << e.errorString() << args;
+            return t.run(name, o, &bad);
+        };
+        // What read_design gives, saved again, changes nothing
+        auto again = [&](const char* kind, const char* key, const char* name) {
+            const QString r = t.run("read_design", {{"kind", kind}, {"name", name}}, &bad);
+            QJsonObject o = QJsonDocument::fromJson(r.section('\n', 0, 0).toUtf8()).object();
+            if (o.isEmpty()) return "not read: " + r;
+            if (qstrcmp(kind, "page") == 0) o.remove("kind");
+            if (qstrcmp(kind, "form") == 0) o.remove("sheet");
+            o[key] = name;
+            const QString s = t.run(QByteArray("save_") + kind, o, &bad);
+            if (bad) return "not saved: " + s;
+            const QString r2 = t.run("read_design", {{"kind", kind}, {"name", name}}, &bad);
+            return r == r2 ? QString() : r + "\n" + r2;
+        };
+#define GOOD(name, args) { const QString r_ = run(name, args); QVERIFY2(!bad, qPrintable(r_)); r = r_; }
+#define BAD(name, args, why) { r = run(name, args); QVERIFY2(bad && r.contains(why), qPrintable(r)); }
+#define HAS(x) QVERIFY2(r.contains(x), qPrintable(r))
+        QString r;
+        const int s = sheet();
+        // A form
+        GOOD("read_design", R"j({"kind":"form"})j"); HAS("Nobody changed this form yet");
+        GOOD("save_form", R"j({"name":"Ask for tools","title":"What do you need?","about":"Write it down.\n- One at a time\n- Be quick","thanks":"Thank you","items":[{"type":"question","column":"A","help":"The name of the thing"},
+            {"type":"section","title":"More","color":"teal","names_left":true},{"type":"question","column":"Kind","list":true,"only_options":["tool","Paint"],"start":"Tool"},{"type":"question","column":"D","beside":true,"size":"small"},
+            {"type":"question","column":"G","can_add_rows":true,"shown_when":{"filters":[{"column":"B","test":"is","value":"Paint"}]}}]})j");
+        QCOMPARE(b.sheet(s)->forms.size(), size_t(1));
+        const Form f = b.sheet(s)->forms[0];
+        QVERIFY(f.name == "Ask for tools" && f.items.size() == 5 && f.items[1].section && f.items[1].side && f.items[1].color >= 0 && f.items[2].only.size() == 2 && f.items[2].only[0] == "Tool" && f.items[2].list && f.items[3].beside && f.items[3].size == 0 && f.items[4].adding);
+        QVERIFY(f.items[4].when.conditions.size() == 1 && f.items[4].when.conditions[0].col == 1);
+        QCOMPARE(again("form", "form", "Ask for tools"), QString());
+        QCOMPARE(b.sheet(s)->forms[0].about, f.about);
+        GOOD("save_form", R"j({})j"); QCOMPARE(qs(b.sheet(s)->forms[1].name), QString("Form"));
+        GOOD("save_form", R"j({"form":"form","name":"Short","items":[{"type":"question","column":"A"}]})j"); QCOMPARE(qs(b.sheet(s)->forms[1].name), QString("Short"));
+        BAD("save_form", R"j({"name":"short"})j", "already a form");
+        BAD("save_form", R"j({"form":"Shorts"})j", "There are: Ask for tools, Short.");
+        BAD("save_form", R"j({"form":"Short","items":[{"type":"question","column":"E"}]})j", "works out the column Total");
+        BAD("save_form", R"j({"form":"Short","items":[{"type":"question","column":"A","shown_when":{"filters":[{"column":"B","test":"is","value":"Paint"}]}},{"type":"question","column":"B"}]})j", "come before");
+        BAD("save_form", R"j({"form":"Short","items":[{"type":"section","title":"Nothing"}]})j", "at least one question");
+        BAD("save_form", R"j({"form":"Short","items":[{"type":"question","column":"D","start":"many"}]})j", "can't start with");
+        BAD("save_form", R"j({"form":"Short","items":[{"type":"question","column":"Z"}]})j", "");
+        GOOD("change_item", R"j({"action":"copy","kind":"form","name":"Short"})j"); QCOMPARE(qs(b.sheet(s)->forms[2].name), QString("Short copy"));
+        GOOD("change_item", R"j({"action":"move","kind":"form","name":"Short copy","position":1})j"); QCOMPARE(qs(b.sheet(s)->forms[0].name), QString("Short copy"));
+        GOOD("change_item", R"j({"action":"delete","kind":"form","name":"Short copy"})j"); QCOMPARE(b.sheet(s)->forms.size(), size_t(2));
+        // Reports
+        GOOD("save_calculated_field", R"j({"name":"Unit total","formula":"[Price]*[Count]"})j"); HAS("an answer for each row");
+        GOOD("save_calculated_field", R"j({"name":"Average price","formula":"SUM([Price]*[Count])/SUM([Count])","number_format":"$0.00"})j"); HAS("a total for each mark");
+        GOOD("read_design", R"j({"kind":"calculated_field","name":"average PRICE"})j"); HAS("SUM([Price]*[Count])/SUM([Count])");
+        BAD("save_calculated_field", R"j({"name":"Price","formula":"1"})j", "a column called Price");
+        BAD("save_calculated_field", R"j({"name":"Wrong","formula":"[Prize]*2"})j", "The columns are: [Item]");
+        BAD("save_calculated_field", R"j({"name":"Wrong"})j", "formula is missing");
+        GOOD("save_report", R"j({"fields":[{"field":"Kind"},{"field":"Price"}],"visual":"bars"})j"); HAS("Paint\t"); HAS("38.25");
+        QCOMPARE(b.reports().sheets.size(), size_t(1)); QVERIFY(b.reports().sheets[0].mark == MarkKind::Bar);
+        const std::string first = reportTitle(b, b.reports().sheets[0]);
+        GOOD("save_report", R"j({"fields":["Kind","Price"],"visual":"pie"})j"); QCOMPARE(qs(reportTitle(b, b.reports().sheets[1])), qs(first) + " 2");
+        GOOD("save_report", R"j({"name":"Orders in all","fields":[{"field":"rows"}]})j"); HAS("3");
+        QVERIFY(reportData(b, b.reports().sheets[2]).number());
+        GOOD("save_report", R"j({"name":"By month","fields":[{"field":"F","date_step":"month"},{"field":"Unit total"}],"visual":"lines","about":"What we spent","show_numbers":true,"color_number":3,"target":"100","filters":[{"field":"B","values":["paint"],"on_dashboard":true},{"field":"C","min":"5"}]})j");
+        { const Report& m = b.reports().sheets[3]; QVERIFY(m.mark == MarkKind::Line && m.tone == 2 && m.numbers && m.target == "100" && m.filters.size() == 2 && m.filters[0].values == std::vector<std::string>{"Paint"} && m.filters[0].shown && m.filters[1].least == "5"); }
+        HAS("121");
+        GOOD("save_report", R"j({"name":"Shelves","fields":[{"place":"columns","field":"Kind"},{"place":"rows","field":"Average price"},{"place":"color","field":"Paid"},{"place":"tooltip","field":"D","calculation":"max"}],"mark":"bar","stack":"side_by_side"})j");
+        for (auto* n : {"By month", "Shelves", "Orders in all"}) QCOMPARE(again("report", "report", n), QString());
+        BAD("save_report", R"j({"fields":["Kind"],"visual":"lines"})j", "can't be shown as lines");
+        BAD("save_report", R"j({"fields":["Nope"]})j", "");
+        BAD("save_report", R"j({"fields":[{"field":"Kind","place":"rows"},"Price"]})j", "every field a place");
+        BAD("save_report", R"j({"fields":[{"field":"Kind","use":"total","calculation":"sum"}]})j", "It can have:");
+        BAD("save_report", R"j({"fields":[{"field":"Average price","use":"group"}]})j", "can't be a group");
+        BAD("save_report", R"j({"report":"By month","filters":[{"field":"C","min":"lots"}]})j", "");
+        BAD("save_report", R"j({"name":"Empty"})j", "\"fields\":[{\"field\":\"A\"},{\"field\":\"C\"}] for Item and Price");
+        GOOD("save_report", R"j({"report":"By month","filters":[{"field":"B","values":["Glue"]}]})j"); HAS("No row has \"Glue\""); HAS("Tool, Paint");
+        GOOD("save_report", R"j({"report":"By month","filters":[]})j");
+        // An interface with every kind of page
+        BAD("save_page", R"j({"kind":"cards"})j", "Give the name of the interface");
+        GOOD("save_page", R"j({"interface":"Shop","kind":"overview","name":"Start","about":"Hello"})j");
+        GOOD("save_page", R"j({"interface":"shop","kind":"details","name":"Orders","link_from_overview":true,"under_column":"B","items":[{"type":"field","column":"A"},{"type":"section","title":"Money","color":"#E8F0FE"},{"type":"field","column":"C","size":"large"},
+            {"type":"field","column":"D","beside":true,"locked":true},{"type":"field","column":"I","shown_when":{"filters":[{"column":"Paid","test":"is","value":"TRUE"}]}}]})j");
+        HAS("primary column"); HAS("3 rows match");
+        GOOD("save_page", R"j({"interface":"Shop","kind":"cards","card_size":"large","color_column":"B","details_page":"Orders","opens_details":true,"can_edit":false,"match":"any","filters":[{"column":"B","test":"is","value":"Paint"}],"sort_column":"C","descending":true})j"); HAS("2 rows match");
+        GOOD("save_page", R"j({"interface":"Shop","kind":"calendar","date_column":"F","span":"week","link_from_overview":true})j");
+        GOOD("save_page", R"j({"interface":"Shop","kind":"dashboard","name":"Numbers","items":[{"type":"report","report":"Orders in all"},{"type":"report","report":"By month","width":9,"height":"large"},{"type":"text","title":"The rest"},{"type":"report","report":"Shelves"}]})j");
+        const Interface* shop = &b.interfaces()[0];
+        QCOMPARE(b.interfaces().size(), size_t(1)); QCOMPARE(shop->pages.size(), size_t(5));
+        QCOMPARE(std::count_if(shop->pages[0].items.begin(), shop->pages[0].items.end(), [](auto& x) { return x.type == PageItem::PageLink; }), 2);
+        { const Page& d = shop->pages[1]; QVERIFY(d.items.size() == 4 && d.items[0].color == 0xE8F0FE && d.items[1].size == 2 && d.items[2].beside && d.items[2].locked && d.items[3].when.conditions.size() == 1 && d.underCol == 1); }
+        { const Page& c = shop->pages[2]; QVERIFY(c.name == "Cards" && c.details == shop->pages[1].id && !c.edits && c.opens && c.size == 2 && c.sortCol == 2 && c.descending && c.colorCol == 1); }
+        QVERIFY(shop->pages[4].items[0].wide == 3 && shop->pages[4].items[0].tall == 0 && shop->pages[4].items[1].wide == 9);
+        for (auto* n : {"Start", "Orders", "Cards", "Calendar", "Numbers"}) QCOMPARE(again("page", "page", n), QString());
+        GOOD("save_page", R"j({"page":"Start","items":[{"type":"text","title":"Welcome","text":"To the shop"},{"type":"group","title":"Go to","right_side":true},{"type":"page_link","page":"Cards"},{"type":"web_link","url":"https://example.com","title":"Help"}]})j");
+        QCOMPARE(b.interfaces()[0].pages[0].items.size(), size_t(4));
+        BAD("save_page", R"j({"page":"Start","items":[{"type":"web_link","url":"file:///etc/passwd","title":"Help"}]})j", "not a web address");
+        GOOD("save_page", R"j({"page":"Start","filters":[{"column":"B","test":"is","value":"Paint"}],"sort_column":"C"})j"); HAS("Left out, because a page of the kind overview has no such thing: filters, sort_column."); QVERIFY(!b.interfaces()[0].pages[0].filter.filters() && b.interfaces()[0].pages[0].sortCol < 0);
+        BAD("save_page", R"j({"page":"Start","items":[{"type":"page_link","page":"Start"}]})j", "no other page");
+        BAD("save_page", R"j({"page":"Calendar","date_column":"A"})j", "a date column");
+        BAD("save_page", R"j({"page":"Cards","color_column":"A"})j", "a select column");
+        BAD("save_page", R"j({"page":"Cards","name":"Orders"})j", "already a page");
+        BAD("save_page", R"j({"page":"Cards","items":[{"type":"report","report":"Shelves"}]})j", "can't have items");
+        GOOD("save_page", R"j({"interface":"Shop","kind":"dashboard","name":"By itself"})j"); HAS("\"type\":\"report\"");
+        GOOD("save_report", R"j({"name":"Late one","fields":["Paid","rows"],"dashboard":"Numbers"})j"); QCOMPARE(b.interfaces()[0].pages[4].items.size(), size_t(5));
+        GOOD("change_item", R"j({"action":"copy","kind":"page","name":"Cards","new_name":"Cards too"})j"); QVERIFY(b.interfaces()[0].pages[3].name == "Cards too" && b.interfaces()[0].pages[3].id != b.interfaces()[0].pages[2].id);
+        GOOD("change_item", R"j({"action":"rename","kind":"interface","name":"Shop","new_name":"The shop"})j");
+        BAD("change_item", R"j({"action":"copy","kind":"interface","name":"The shop"})j", "can't be changed this way");
+        BAD("change_item", R"j({"action":"delete","kind":"page","name":"Gone"})j", "There are: Start (The shop)");
+        GOOD("describe_workbook", R"j({})j"); HAS("Forms of Orders: Ask for tools, Short"); HAS("Interface The shop, with the pages: Start (overview), Orders (details of Orders)"); HAS("Reports: "); HAS("Calculated fields: Unit total (of Orders)");
+        GOOD("change_item", R"j({"action":"rename","kind":"calculated_field","name":"Unit total","new_name":"Line total"})j"); QCOMPARE(qs(b.reports().fields[0].name), QString("Line total"));
+        // Showing them
+        for (auto* a : {R"j({"kind":"page","name":"Numbers"})j", R"j({"kind":"report","name":"Shelves"})j", R"j({"kind":"form","name":"Short"})j"}) { GOOD("open", a); QVERIFY(!t.where().isEmpty()); }
+        QVERIFY2(t.where().contains("the form Short of the sheet Orders"), qPrintable(t.where()));
+        GOOD("open", R"j({"kind":"page","name":"Numbers"})j"); QVERIFY(!formNow() && t.where().contains("the page Numbers"));
+        settle(); shot("assistant-dashboard");
+        GOOD("open", R"j({"kind":"sheet","name":"Customers"})j"); QVERIFY(t.where().isEmpty() && sheet() != s);
+        GOOD("open", R"j({"kind":"sheet","name":"Orders"})j");
+        // Answers that somebody typed aren't lost
+        GOOD("open", R"j({"kind":"form","name":"Short"})j");
+        QTest::keyClicks(formNow()->findChild<QLineEdit*>(), "Half an answer");
+        BAD("open", R"j({"kind":"sheet","name":"Customers"})j", "filling in a form"); QVERIFY(formNow());
+        QTest::keyClicks(formNow()->findChild<QLineEdit*>(), QString(40, QChar('\b')));
+        for (auto* e : formNow()->findChildren<QLineEdit*>()) e->clear();
+        // A function
+        GOOD("save_function", R"j({"source":"cells.defineFunction({ name: \u0027TWICE\u0027, params: [{ name: \u0027x\u0027, type: \u0027number\u0027 }], run: x => x * 2 })"})j"); HAS("TWICE(x)");
+        GOOD("write_cells", R"j({"sheet":"Orders","start":"L1","rows":[["=TWICE(21)"]]})j"); QCOMPARE(shown(0, 11, s), QString("42"));
+        GOOD("save_function", R"j({"source":"cells.defineFunction({ name: \u0027TWICE\u0027, params: [\u0027x\u0027], run: x => x * 4 })"})j"); QCOMPARE(b.scripts().size(), size_t(1)); QCOMPARE(shown(0, 11, s), QString("84"));
+        BAD("save_function", R"j({"source":"let a = ;"})j", "mistake"); BAD("save_function", R"j({"source":"let a = 1;"})j", "has to define one function");
+        GOOD("read_design", R"j({"kind":"function","name":"twice"})j"); HAS("x * 4");
+        GOOD("change_item", R"j({"action":"delete","kind":"function","name":"TWICE"})j"); QVERIFY(b.scripts().empty());
+        // One step back for each, and then there is nothing left
+        while (b.canUndo()) b.undo();
+        QVERIFY(b.interfaces().empty() && b.reports().sheets.empty() && b.reports().fields.empty() && b.sheet(s)->forms.empty());
+#endif
+    }
+    // In a chat: several things in one answer, with the last one on screen, and one button that takes it all back
+    void assistantBuilds() {
+#ifndef Q_MOC_RUN
+        orders();
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        FakeAi ai;
+        ready(ai);
+        ai.answers << FakeAi::Answer{200, toolCall("save_report", R"j({"name":"Spent","fields":["Kind",{"field":"Total"}],"visual":"bars"})j")}
+                   << FakeAi::Answer{200, toolCall("save_page", R"j({"interface":"Shop","kind":"dashboard","name":"Board","items":[{"type":"report","report":"Spent"}]})j")}
+                   << FakeAi::Answer{200, toolCall("save_form", R"j({"name":"New order"})j")}
+                   << FakeAi::Answer{200, toolCall("open", R"j({"kind":"page","name":"Board"})j")} << words("There it is.");
+        w->assistant()->ask("Make me a dashboard");
+        QTRY_VERIFY(ai.asked.size() == 5 && !w->assistant()->client()->busy());
+        QVERIFY(faces()->isVisible() && b.reports().sheets.size() == 1 && b.sheet(s)->forms.size() == 1);
+        QStringList steps;
+        for (auto* l : w->assistant()->findChildren<QLabel*>("step")) steps << l->text();
+        QVERIFY2(steps.join('|').contains("Made the report Spent") && steps.join('|').contains("Opened Board"), qPrintable(steps.join('|')));
+        shot("assistant-builds");
+        // It knows what is on screen
+        ai.answers << words("A board.");
+        w->assistant()->ask("What is this?");
+        QTRY_VERIFY(ai.asked.size() == 6 && !w->assistant()->client()->busy());
+        QVERIFY(ai.asked[5]["messages"].toArray().last().toObject()["content"].toString().contains("looking at the page Board"));
+        QVERIFY(!bit<QPushButton>("undoAnswer"));  // that answer changed nothing
+        w->assistant()->undo();
+        QVERIFY(b.reports().sheets.empty() && b.interfaces().empty() && b.sheet(s)->forms.empty());
+        QCOMPARE(shown(0, 0, s), QString("Hand saw"));
+        // What is half typed in the form's settings is saved before the form is changed
+        w->showInterfaces(false);
+        b.setForms(s, {defaultForm(b, s)});
+        w->openForm(true, 0);
+        inForm<QLineEdit>("setTitle")->setText("Half way");
+        ai.answers << FakeAi::Answer{200, toolCall("save_form", R"j({"form":"Form","button":"Go"})j")} << words("ok");
+        w->assistant()->ask("go");
+        QTRY_VERIFY(ai.asked.size() == 8 && !w->assistant()->client()->busy());
+        QCOMPARE(qs(b.sheet(s)->forms[0].title), QString("Half way")); QCOMPARE(qs(b.sheet(s)->forms[0].button), QString("Go"));
+#endif
+    }
+    void assistantSheets() {
+#ifndef Q_MOC_RUN
+        orders();
+        auto* p = w->assistant();
+        Workbook& b = w->workbook();
+        AiTools t;
+        t.wb = &b; t.sheet = p->sheet; t.change = p->change;
+        bool bad = false;
+        auto run = [&](const char* name, const char* args) { const auto d = QJsonDocument::fromJson(args); if (d.isNull()) qWarning() << "not JSON" << args; return t.run(name, d.object(), &bad); };
+        QString r;
+        const int s = sheet();
+        GOOD("set_view", R"j({"match":"all","filters":[{"column":"Kind","test":"is","value":"Paint"}],"filter_groups":[{"match":"any","filters":[{"column":"C","test":"greater","value":20},{"column":"H","test":"is","value":"TRUE"}]}],"group_by":["B"],"group_colors":[{"column":"B","value":"Paint","color":"#FF0000"}],"summary_rows":true})j");
+        QCOMPARE(r, QString("2 of 3 rows show."));
+        QVERIFY(b.sheet(s)->view.sets.size() == 1 && b.sheet(s)->view.colors.size() == 1 && b.sheet(s)->view.summaryRow);
+        GOOD("read_design", R"j({"kind":"view"})j"); HAS("filter_groups"); HAS("#FF0000"); HAS("\"group_by\":[{\"column\":\"B\"}]");
+        GOOD("set_view", R"j({"filters":[],"filter_groups":[],"group_by":[]})j");
+        GOOD("set_column", R"j({"column":"Kind","option_colors":[{"option":"Tool","color":"#00AA00"}],"rename_options":[{"from":"Paint","to":"Color"}]})j");
+        QCOMPARE(shown(1, 1), QString("Color")); QVERIFY(b.sheet(s)->colType.at(1).option("Color") >= 0 && b.sheet(s)->colType.at(1).options[0].color == 0x00AA00);
+        BAD("set_column", R"j({"column":"Kind","rename_options":[{"from":"Tool","to":"Color"}]})j", "already an option");
+        GOOD("change_rows_or_columns", R"j({"action":"move","kind":"columns","at":"B","to":"A"})j"); QCOMPARE(shown(0, 0), QString("Tool")); QCOMPARE(shown(0, 4), QString("$37.00"));
+        b.undo(); g()->refresh(); QCOMPARE(shown(0, 0), QString("Hand saw"));
+        GOOD("change_rows_or_columns", R"j({"action":"hide","kind":"columns","at":"I"})j"); QVERIFY(b.sheet(s)->colSize.at(8) <= 0);
+        GOOD("change_rows_or_columns", R"j({"action":"show","kind":"columns","at":"I"})j"); QVERIFY(!b.sheet(s)->colSize.count(8) || b.sheet(s)->colSize.at(8) > 0);
+        GOOD("change_rows_or_columns", R"j({"action":"resize","kind":"rows","at":1,"size":60})j"); QCOMPARE(int(b.sheet(s)->rowSize.at(0)), 60);
+        GOOD("copy_cells", R"j({"range":"E1:E3","to":"K1"})j"); QVERIFY(b.inputText(s, 0, 10).find("J1") != std::string::npos);
+        GOOD("replace_text", R"j({"find":"paint","with":"varnish"})j"); QCOMPARE(shown(1, 0), QString("White varnish"));
+        GOOD("change_sheet", R"j({"action":"freeze","rows":1,"columns":1})j"); QCOMPARE(b.sheet(s)->freezeRows, 1);
+        GOOD("change_sheet", R"j({"action":"move","sheet":"Customers","position":1})j"); QVERIFY(b.order()[0] != s);
+        GOOD("change_sheet", R"j({"action":"add_row_history"})j");
+        GOOD("format_cells", R"j({"range":"A1","strikethrough":true,"vertical_align":"top"})j"); QVERIFY(b.styleAt(s, 0, 0).strike);
+        while (b.canUndo()) b.undo();
+#undef GOOD
+#undef BAD
+#undef HAS
+#endif
     }
     void formsMenu() {
         orders();

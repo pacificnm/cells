@@ -39,7 +39,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.26.0_amd64.deb
+    sudo apt install ./cells_0.27.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -161,14 +161,20 @@ Open it with **Assistant** in the toolbar (Ctrl+Shift+A) and choose a provider. 
 their website and charge for use. Ollama and LM Studio run models on your own computer, free, and your cells
 stay there. The model has to support tools; bigger ones make fewer mistakes.
 
-It can read cells, write values and formulas, format, sort, filter, group, and add or change rows, columns and
-sheets. It can't open files or websites, and it can't write custom functions yet. One click on **Undo these
+It can read cells, write values and formulas, format, sort, filter and group, and add or change rows, columns
+with their types, rules, links and lookups, and sheets. It can also make and change forms, interfaces with all
+their kinds of pages, reports, calculated fields, dashboards and custom functions, and show them to you when they
+are ready. It can't open files or websites, add pictures or change the app's settings. One click on **Undo these
 changes** takes back everything an answer changed. Turn on **Ask before changing** to approve each change first.
 
-Each question sends the names of the sheets, which cells are in use, the names of the open sheet's columns, what is selected, and then the cells the
-model asks to read. API keys are kept in the system's password store, never in a workbook or a settings file.
+Each question sends the names of the sheets, which cells are in use, the names of the open sheet's columns, what is selected or which
+form, page or report is showing, and then the cells, forms, pages and reports the model asks to read. API keys are kept in the system's password store, never in a workbook or a settings file.
 Chats aren't saved. The default Claude model, Claude Opus 5.6, needs an Anthropic account that allows 30-day data
 retention.
+
+Everything it can do takes about 12,000 tokens in each question. For Ollama set **Memory** to 32,000 tokens or more if
+your computer can take it. At 16,000 the assistant gets shorter explanations, and below that it only works with cells,
+columns and sheets.
 
 To try the assistant with a real local model: `CELLS_OLLAMA=<model> ./build/src/app/ui_tests assistantLive`.
 

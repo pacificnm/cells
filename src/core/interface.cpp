@@ -157,6 +157,32 @@ Page newPage(const Workbook& wb, PageKind kind, int id) {
     if (kind == PageKind::Details && p.items.size() > 7) pairFields(wb, p, 2);
     return p;
 }
+void startBoard(const Workbook& wb, Page& p, Reports& reports) {
+    auto put = [&](int id, int wide, int tall) { PageItem i; i.type = PageItem::Show; i.report = id; i.wide = wide; i.tall = tall; p.items.push_back(i); };
+    for (auto& r : wb.reports().sheets) if (r.sheet == p.sheet && !r.empty() && p.items.size() < 8) { const bool number = reportData(wb, r).number(); put(r.id, number ? 3 : 6, number ? 0 : 1); }
+    std::stable_sort(p.items.begin(), p.items.end(), [](auto& a, auto& b) { return a.tall < b.tall; });  // numbers on top
+    if (!p.items.empty()) return;
+    for (auto& [r, size] : starterReports(wb, p.sheet)) { Report n = r; n.id = reports.freeId(); reports.sheets.push_back(n); put(n.id, size.first, size.second); }
+}
+void startOverview(Page& p, const std::vector<Page>& others, const std::string& heading) {
+    PageItem g;
+    g.type = PageItem::Group;
+    g.title = heading;
+    p.items.push_back(g);
+    for (auto& o : others) if (o.kind != PageKind::Overview) { PageItem l; l.type = PageItem::PageLink; l.page = o.id; p.items.push_back(l); }
+}
+void linkPage(Interface& f, int page) {
+    for (auto& o : f.pages) if (o.kind == PageKind::Overview) {
+        size_t at = 0;
+        bool side = false;
+        for (size_t i = 0; i < o.items.size(); ++i) { if (o.items[i].type == PageItem::Group) side = o.items[i].side; if (!side) at = i + 1; }
+        PageItem l;
+        l.type = PageItem::PageLink;
+        l.page = page;
+        o.items.insert(o.items.begin() + at, l);
+        return;
+    }
+}
 std::string rowName(const Workbook& wb, int id, int row) {
     const Sheet* s = wb.sheet(id);
     return s ? trim(wb.display(id, row, s->primary)) : std::string();

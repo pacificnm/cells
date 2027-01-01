@@ -303,7 +303,7 @@ bool FormView::leave() {
     if (stay_ || (inner_ && !inner_->leave())) return false;
     if (!wb_->sheet(sheet_)) return true;
     flush();
-    if (!designing_ && page_ == Filling && typedAnything()) {
+    if (unsent() && !inner_) {
         stay_ = true;
         const bool leave = QMessageBox::question(this, tr("Close the form"), tr("Close this form? What you filled in will be lost.")) == QMessageBox::Yes;
         stay_ = false;
