@@ -113,6 +113,7 @@ Page newPage(const Workbook& wb, PageKind kind, int id) {
     const size_t most = kind == PageKind::Cards ? 5 : kind == PageKind::Calendar ? 0 : kMaxPageItems;
     for (int c : pageColumns(wb, id)) {
         const ColumnType t = formType(wb, id, c);
+        if (t.filled()) continue;  // there to add
         if (t.kind == Kind::Date && p.dateCol < 0 && kind == PageKind::Calendar) p.dateCol = c;
         if (t.kind == Kind::Select && p.colorCol < 0 && kind != PageKind::Details) p.colorCol = c;
         if (p.items.size() < most && !(kind == PageKind::Cards && t.kind == Kind::LongText)) { PageItem i; i.col = c; p.items.push_back(i); }
@@ -173,7 +174,7 @@ std::vector<DayEntry> dayEntries(const Workbook& wb, const Page& p, const std::v
 }
 bool canEdit(const Workbook& wb, int id, int row, int col) {
     const Sheet* s = wb.sheet(id);
-    return s && row >= 0 && row < kMaxRows && col >= 0 && col < kMaxCols && !s->at(row, col).formula && !s->at(row, col).spilled;
+    return s && !s->filledCol(col) && row >= 0 && row < kMaxRows && col >= 0 && col < kMaxCols && !s->at(row, col).formula && !s->at(row, col).spilled;
 }
 bool canMove(const Workbook& wb, const Page& p, int row) {
     const Sheet* s = wb.sheet(p.sheet);

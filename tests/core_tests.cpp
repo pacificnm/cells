@@ -19,7 +19,7 @@ static int failed = 0, passed = 0;
 static void check(const std::string& got, const std::string& want, const std::string& what, int line) {
     if (got == want) { ++passed; return; }
     ++failed;
-    std::cout << "line " << line << ": " << what << "\n  got  [" << got << "]\n  want [" << want << "]\n";
+    std::cout << std::unitbuf << "line " << line << ": " << what << "\n  got  [" << got << "]\n  want [" << want << "]\n";
 }
 #define EQ(got, want) check(got, want, #got, __LINE__)
 #define OK(x) check((x) ? "true" : "false", "true", #x, __LINE__)
@@ -503,6 +503,11 @@ static void excel(const std::string& data) {
         OK(importExcel(data + "/answers.xlsx", v, n, &err, false)); EQ(std::to_string(n.formulas), "475"); OK(n.saved);
         if (n.fixedCount || n.differsCount) EQ(n.text(v), "");
     }
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests";
+    fs::create_directories(dir);
+    // Ahead of w, so that it goes after w has closed it: Windows doesn't delete a file that is open
+    struct Gone { fs::path p; ~Gone() { std::error_code ec; fs::remove(p, ec); } } second{dir / "imported2.cells"};
     Workbook w;
     ImportReport r;
     OK(importExcel(data + "/orders.xlsx", w, r, &err, false)); EQ(err, "");
@@ -529,15 +534,12 @@ static void excel(const std::string& data) {
     const Sheet* s = w.sheet(a);
     EQ(std::to_string(s->freezeRows) + std::to_string(s->freezeCols), "11"); EQ(std::to_string(s->rowSize.at(0)), "60"); EQ(std::to_string(s->rowSize.at(10)), "0"); EQ(std::to_string(s->colSize.at(2)), "0"); EQ(std::to_string(s->colSize.at(0)), "153");
     // It saves and opens like any other workbook
-    namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "cells-tests";
-    fs::create_directories(dir);
     const std::string p = (dir / "imported.cells").string();
     fs::remove(p);
     OK(w.create(p, &err)); OK(!w.canUndo()); OK(w.flush(&err)); EQ(err, "");
-    OK(w.saveAs((dir / "imported2.cells").string(), &err));
+    OK(w.saveAs(second.p.string(), &err));
     { Workbook v; OK(v.open(p, &err)); EQ(v.display(a, 6, 3), "2.6"); v.setInput(a, 1, 1, "2.5"); EQ(v.display(a, 6, 0), "36"); EQ(v.styleAt(a, 98, 25).format, "\"$\"#,##0.00"); }
-    fs::remove(p); fs::remove(dir / "imported2.cells");
+    fs::remove(p);
     // Files that aren't what they seem
     auto bad = [&](const std::string& name, const std::string& bytes) {
         const std::string q = (dir / name).string();
@@ -1042,7 +1044,9 @@ static void profiles() {
     Profile who; Settings s; std::string err;
     OK(readProfile(p, who, s, &err)); OK(who.empty() && s.empty() && !fs::exists(p));
     OK(saveProfile(p, nullptr, {{"view.zoom", "125"}, {"view.theme", "2"}}, &err)); EQ(err, "");
+#ifndef _WIN32  // there, the folder's permissions decide
     OK((fs::status(p).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+#endif
     Profile me; me.name = "Zo\xC3\xAB O'Hara"; me.email = "zoe@example.com"; me.avatar = std::make_shared<const std::string>(std::string("\x89PNG\0\1", 6));
     OK(saveProfile(p, &me, {}, &err)); OK(saveProfile(p, nullptr, {{"view.zoom", "90"}}, &err));
     OK(readProfile(p, who, s, &err)); EQ(who.name, me.name); EQ(who.email, me.email); OK(who.avatar && *who.avatar == *me.avatar); EQ(s["view.zoom"] + " " + s["view.theme"], "90 2");
@@ -1061,7 +1065,87 @@ static void profiles() {
     fs::remove_all(dir);
 }
 
+static int64_t now = 0;
+static void rowColumns(const std::string& data) {
+    namespace fs = std::filesystem; const auto dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
+    const int64_t day = 86400, start = 1798800000;  // in January 2027
+    now = start; Workbook::clock = [] { return now; }; Workbook::person = "Ann"; Workbook::rowColumnsByDefault = true;
+    auto as = [&](const char* who, int64_t at) { Workbook::person = who; now = start + at * day; };
+    auto stamps = [&](const Workbook& w, int id, int r) {  // who and on which day, as the columns say it
+        std::string o;
+        for (auto& [c, t] : w.sheet(id)->colType) if (t.filled()) { const Value& v = w.valueAt(id, r, c); o += v.isBlank() ? "-" : v.isNumber() ? std::to_string(int64_t(std::round(v.num() - serialOf(start)))) : std::string(v.str()); o += " "; }
+        return o;
+    };
+    auto titles = [](const Workbook& w, int id) { std::string o; for (auto& [c, t] : w.sheet(id)->colTitle) o += colName(c) + "=" + t + ";"; return o; };
+    const std::string four = "=Created;F=Created By;G=Last Modified;H=Modified By;";
+    T t; Workbook& w = t.wb; const int a = t.a, b = t.b;
+    // Every sheet has them, and every row is filled in
+    EQ(titles(w, a), "E" + four); EQ(titles(w, b), "E" + four); OK(!anyColumns(w, a)); EQ(std::to_string(w.rowColumnsAt(a)), "4");
+    OK(isDateFormat(w.formatAt(*w.sheet(a), 0, 4)));
+    t.set("A1", "Pen"); EQ(stamps(w, a, 0), "0 Ann 0 Ann "); EQ(stamps(w, a, 1), "- - - - ");
+    EQ(t.get("E1"), formatValue(Value::number(serialOf(start)), "m/d/yyyy h:mm AM/PM"));
+    as("Bo", 1); t.set("B1", "5"); EQ(stamps(w, a, 0), "0 Ann 1 Bo ");
+    w.undo(); EQ(stamps(w, a, 0), "0 Ann 0 Ann "); w.redo(); EQ(stamps(w, a, 0), "0 Ann 1 Bo ");
+    as("Cy", 2); t.set("B1", "5"); EQ(stamps(w, a, 0), "0 Ann 1 Bo ");  // the same again isn't a change
+    w.restyle(a, {0, 0, 0, 1}, [](Style& s) { s.bold = true; }); EQ(stamps(w, a, 0), "0 Ann 1 Bo ");  // nor is a look
+    // A formula's row changes when the formula does, not with its answer
+    t.set("C2", "=B1*2"); EQ(stamps(w, a, 1), "2 Cy 2 Cy "); as("Di", 3); t.set("B1", "6"); EQ(t.get("C2") + " " + stamps(w, a, 1), "12 2 Cy 2 Cy "); EQ(stamps(w, a, 0), "0 Ann 3 Di ");
+    // Nobody types in them
+    OK(w.setInput(a, 0, 5, "Me").has_value()); OK(w.setInput(a, 0, 7, "Me").has_value()); OK(!w.setInput(a, 0, 5, "")); EQ(stamps(w, a, 0), "0 Ann 3 Di ");
+    w.clear(a, {0, 4, 5, 7}); EQ(stamps(w, a, 0), "0 Ann 3 Di ");
+    // Emptied, a row starts over
+    w.clear(a, {1, 0, 1, 7}); EQ(stamps(w, a, 1), "- - - - "); OK(w.sheet(a)->logAt(1).empty()); w.undo(); EQ(stamps(w, a, 1), "2 Cy 2 Cy ");
+    // They make room for a fifth column, for anything after them, and for a title there
+    t.set("E1", "x"); EQ(titles(w, a), "F=Created;G=Created By;H=Last Modified;I=Modified By;"); EQ(t.get("E1"), "x"); EQ(stamps(w, a, 0), "0 Ann 3 Di "); w.undo(); EQ(titles(w, a), "E" + four);
+    t.set("J3", "x"); EQ(t.get("J3"), "x"); EQ(std::to_string(w.rowColumnsAt(a)), "10"); w.undo(); EQ(std::to_string(w.rowColumnsAt(a)), "4");
+    w.begin(); { const int c = w.openColumn(a, 8); w.setColumnTitle(a, c, "Size"); } w.commit(); EQ(titles(w, a), "E=Size;F=Created;G=Created By;H=Last Modified;I=Modified By;"); EQ(stamps(w, a, 0), "0 Ann 3 Di "); w.undo();
+    OK(w.setInput(a, 0, 4, "=1+").has_value()); EQ(titles(w, a), "E" + four);
+    // Answers of one formula in many cells push them along too, as one step
+    t.set("A5", "=SEQUENCE(2,6)"); EQ(t.get("F6"), "12"); EQ(std::to_string(w.rowColumnsAt(a)), "6"); EQ(stamps(w, a, 4), "3 Di 3 Di "); EQ(stamps(w, a, 5), "- - - - "); w.undo(); EQ(titles(w, a), "E" + four); EQ(t.in("A5"), "");
+    // Rows take their history along
+    as("Ed", 4); w.insertLines(a, true, 0, 2); EQ(stamps(w, a, 0) + stamps(w, a, 2) + stamps(w, a, 3), "- - - - 0 Ann 3 Di 2 Cy 2 Cy "); w.deleteLines(a, true, 0, 1); EQ(stamps(w, a, 1), "0 Ann 3 Di "); w.undo(); w.undo(); EQ(stamps(w, a, 0), "0 Ann 3 Di ");
+    w.insertLines(a, false, 0, 1); EQ(stamps(w, a, 0), "0 Ann 3 Di "); w.undo();
+    t.set("A2", "Cup"); w.sortRange(a, {0, 0, 1, 7}, 0, true); EQ(t.get("A1") + " " + stamps(w, a, 0) + stamps(w, a, 1), "Cup 2 Cy 4 Ed 0 Ann 3 Di "); w.undo();
+    w.sortRange(a, {0, 0, 1, 2}, 0, true); EQ(stamps(w, a, 0) + stamps(w, a, 1), "2 Cy 4 Ed 0 Ann 3 Di "); w.undo();
+    w.moveCells(a, {0, 0, 0, kMaxCols - 1}, a, 9, 0); EQ(stamps(w, a, 0) + stamps(w, a, 9), "- - - - 0 Ann 3 Di "); EQ(stamps(w, a, 1), "2 Cy 4 Ed "); w.undo();
+    w.copyCells(a, {0, 0, 0, 7}, a, 9, 0); EQ(t.get("A10") + " " + stamps(w, a, 9), "Pen 4 Ed 4 Ed "); EQ(titles(w, a), "E" + four); w.undo();
+    w.fill(a, {0, 0, 0, 7}, {0, 0, 3, 7}); EQ(stamps(w, a, 0) + stamps(w, a, 3), "0 Ann 3 Di 4 Ed 4 Ed "); w.undo();
+    w.fill(a, {0, 1, 0, 1}, {0, 1, 0, 5}); EQ(t.get("F1"), "6"); EQ(std::to_string(w.rowColumnsAt(a)), "6"); w.undo();
+    { const int d = w.duplicateSheet(a); EQ(stamps(w, d, 0), "0 Ann 3 Di "); w.undo(); }
+    // Types, filters, groups, sorting, formulas, forms, pages
+    as("Flo", 5); { ColumnType k; k.kind = Kind::Text; w.setColumnType(a, 0, k); } EQ(stamps(w, a, 0), "0 Ann 3 Di "); w.undo();
+    OK(columnKind(w, a, 4) == ColumnKind::Date && columnKind(w, a, 5) == ColumnKind::Text);
+    { View v; v.conditions = {{7, Match::Is, "Di"}}; w.setView(a, v); std::set<std::string> closed; EQ(std::to_string(arrange(w, a, {}, closed).matching), "1"); w.setView(a, {}); }
+    t.set("A1", "=COUNTIF(Budget!F1:F9,\"Ann\")", b); EQ(t.get("A1", b), "1"); EQ(stamps(w, b, 0), "5 Flo 5 Flo ");
+    { const Form f = defaultForm(w, a); for (auto& q : f.items) OK(!w.sheet(a)->filledCol(q.col)); OK(!canEdit(w, a, 0, 5)); OK(canEdit(w, a, 0, 1)); }
+    EQ(std::to_string(nextRow(*w.sheet(a))), "2");
+    for (auto& i : newPage(w, PageKind::Details, a).items) OK(!w.sheet(a)->filledCol(i.col));
+    EQ(std::to_string(w.replaceAll(a, "Ann", "Zed", false, false)), "0");
+    // The type can go and come back, and the history is still there
+    w.deleteLines(a, false, 4, 4); EQ(titles(w, a), ""); as("Gus", 6); t.set("B1", "9"); w.addRowColumns(a); EQ(titles(w, a), "E" + four); EQ(stamps(w, a, 0), "0 Ann 6 Gus "); { const auto n = w.sheet(a)->colType.size(); w.addRowColumns(a); EQ(std::to_string(w.sheet(a)->colType.size()), std::to_string(n)); }
+    // All of it is in the file
+    const std::string p = (dir / "history.cells").string(), q = (dir / "history2.cells").string(); fs::remove(p); fs::remove(q); std::string err;
+    OK(w.create(q, &err)); OK(w.flush(&err)); OK(w.saveCopy(p, &err));
+    { Workbook v; OK(v.open(p, &err)); EQ(stamps(v, a, 0) + stamps(v, a, 1), stamps(w, a, 0) + stamps(w, a, 1)); EQ(titles(v, a), titles(w, a)); as("Hal", 7); v.setInput(a, 0, 1, "10"); v.clear(a, {1, 0, 1, 3}); OK(v.flush(&err)); EQ(err, ""); }
+    { Workbook v; OK(v.open(p, &err)); EQ(stamps(v, a, 0) + stamps(v, a, 1), "0 Ann 7 Hal - - - - "); OK(!v.canUndo()); }
+    // A file from before: nothing is made up for its rows, and looking doesn't change it
+    auto sql = [](const std::string& p, const char* q) { sqlite3* db = nullptr; std::string o; OK(sqlite3_open(p.c_str(), &db) == SQLITE_OK); char* e = nullptr; sqlite3_exec(db, q, [](void* o, int, char** v, char**) { *static_cast<std::string*>(o) += v[0] ? v[0] : "-"; return 0; }, &o, &e); if (e) { o += e; sqlite3_free(e); } sqlite3_close(db); return o; };
+    fs::remove(p); const std::string old = (dir / "history3.cells").string(); fs::remove(old); Workbook::rowColumnsByDefault = false;
+    { Workbook v; OK(v.create(p, &err)); const int id = v.order()[0]; for (int c = 0; c < 6; ++c) v.setInput(id, 0, c, std::to_string(c)); v.setInput(id, 1, 0, "=SUM(A1:G1)"); v.setInput(id, 2, 0, "old"); OK(v.flush(&err)); }
+    sql(p, "DROP TABLE row_log"); Workbook::rowColumnsByDefault = true;
+    { Workbook v; OK(v.open(p, &err)); const int id = v.order()[0]; EQ(titles(v, id), "H=Created;I=Created By;J=Last Modified;K=Modified By;"); EQ(stamps(v, id, 0), "- - - - "); OK(!v.canUndo()); }
+    EQ(sql(p, "SELECT count(*) FROM sqlite_master WHERE name='row_log'"), "0"); EQ(sql(p, "SELECT count(*) FROM sqlite_master WHERE name='column_type'"), "0");
+    { Workbook v; OK(v.open(p, &err)); const int id = v.order()[0]; OK(v.saveAs(old, &err)); v.setInput(id, 2, 0, "new"); EQ(stamps(v, id, 2) + stamps(v, id, 0), "- - 7 Hal - - - - "); OK(v.flush(&err)); }
+    { Workbook v; OK(v.open(old, &err)); const int id = v.order()[0]; EQ(titles(v, id), "H=Created;I=Created By;J=Last Modified;K=Modified By;"); EQ(stamps(v, id, 2), "- - 7 Hal "); v.deleteLines(id, false, 7, 4); OK(v.flush(&err)); }
+    { Workbook v; OK(v.open(old, &err)); EQ(titles(v, v.order()[0]), ""); }  // taken away, they stay away
+    { Workbook v; ImportReport rep; OK(importExcel(data + "/answers.xlsx", v, rep, &err)); for (int id : v.order()) OK(v.rowColumnsAt(id) >= 4 || !v.sheet(id)->rowHeld(0)); }
+    Workbook::person.clear(); w.setInput(a, 20, 0, "x"); EQ(stamps(w, a, 20), "7 - 7 - ");
+    Workbook::clock = nullptr; Workbook::rowColumnsByDefault = false;
+}
+
 int main(int argc, char**) {
+    Workbook::rowColumnsByDefault = false;  // the other tests count their own columns
+    rowColumns(CELLS_TEST_DATA);
     operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); scripts(); borders(); files(); profiles(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) speed();
     std::cout << passed << " passed, " << failed << " failed\n";

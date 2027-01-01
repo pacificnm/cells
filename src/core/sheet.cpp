@@ -55,6 +55,29 @@ bool Sheet::rowUsed(int r) const {
     for (int c = 0, n = colCount(); c < n; ++c) if (const Cell& x = at(r, c); !x.value.isBlank() || x.formula) return true;
     return false;
 }
+bool Sheet::rowHeld(int r) const {
+    for (int c = 0, n = colCount(); c < n; ++c) if (const Cell& x = at(r, c); ((!x.value.isBlank() && !x.spilled) || x.formula) && !filledCol(c)) return true;
+    return false;
+}
+static const RowLog kNoLog;
+const RowLog& Sheet::logAt(int r) const {
+    const size_t b = r / kBlock;
+    return r >= 0 && b < logs_.size() && logs_[b] ? (*logs_[b])[r % kBlock] : kNoLog;
+}
+void Sheet::setLog(int r, RowLog l) {
+    if (logAt(r) == l) return;
+    const size_t b = r / kBlock;
+    if (b >= logs_.size()) logs_.resize(b + 1);
+    if (!logs_[b]) logs_[b] = std::make_shared<Logs>();
+    else if (logs_[b].use_count() > 1) logs_[b] = std::make_shared<Logs>(*logs_[b]);
+    (*logs_[b])[r % kBlock] = std::move(l);
+}
+void Sheet::diffLogs(const Sheet& a, const Sheet& b, const std::function<void(int, const RowLog&)>& fn) {
+    for (size_t k = 0; k < std::max(a.logs_.size(), b.logs_.size()); ++k) {
+        const Logs *x = k < a.logs_.size() ? a.logs_[k].get() : nullptr, *y = k < b.logs_.size() ? b.logs_[k].get() : nullptr;
+        if (x != y) for (int i = 0; i < kBlock; ++i) if (const RowLog &p = x ? (*x)[i] : kNoLog, &q = y ? (*y)[i] : kNoLog; !(p == q)) fn(int(k) * kBlock + i, q);
+    }
+}
 int Sheet::styleAt(int r, int c) const {
     if (int s = at(r, c).style) return s;
     if (auto i = rowStyle.find(r); i != rowStyle.end()) return i->second;
@@ -93,6 +116,11 @@ void Sheet::shift(bool rows, int at, int count) {
     if (rows) {
         shiftMap(rowSize, at, count, kMaxRows);
         shiftMap(rowStyle, at, count, kMaxRows);
+        if (at < logBound()) {
+            const Sheet old = *this;
+            for (int r = at; r < old.logBound(); ++r) setLog(r, {});
+            for (int r = count < 0 ? at - count : at; r < old.logBound() && r + count < kMaxRows; ++r) if (!old.logAt(r).empty()) setLog(r + count, old.logAt(r));
+        }
         if (at < nameRows) nameRows = count > 0 ? std::min(nameRows + count, 100) : std::max(at, nameRows + count);
         for (auto& col : cols_) {
             const size_t first = at / kBlock;

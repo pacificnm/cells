@@ -4,6 +4,7 @@
 
 #include "profile.h"
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -14,6 +15,7 @@ struct AppView {
     int theme = 0;       // as in Theme::apply
     double zoom = 1;
     QString side;        // the panel on the right: "functions", "assistant" or none
+    bool rowColumns = true;  // sheets get Created, Created By, Last Modified and Modified By
 };
 
 namespace Prefs {
@@ -71,4 +73,5 @@ private:
     QLabel *note_, *moves_;
     QPushButton* standard_;
     QComboBox *theme_, *zoom_, *side_;
+    QCheckBox* columns_;
 };

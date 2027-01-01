@@ -12,6 +12,7 @@ kept in one SQLite file. Version 0.19.
 - Column types: single and multiple select with colors, long text with formatting, dates with a calendar,
   checkboxes, phone numbers, email addresses, web addresses, currency, percentages, whole and decimal
   numbers, and links to the rows of another sheet
+- Created, Created By, Last Modified and Modified By in every sheet, filled in by Cells
 - Column titles of your own in place of the letters (double-click a column header). Row 1 is a row like any other, and
   any row of names can become the titles (right-click its number)
 - An assistant that answers questions about the workbook and makes changes, with Claude, OpenAI, Gemini,
@@ -35,7 +36,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.19.1_amd64.deb
+    sudo apt install ./cells_0.20.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -44,7 +45,7 @@ leaves your workbooks and your profile alone. To make the package yourself, buil
 
 ## Build and run
 
-You need CMake 3.21, a C++20 compiler, Qt 6.4 or later (Widgets, Network and Svg), SQLite 3.37
+You need CMake 3.21, a C++20 compiler, Qt 6.4 or later (Widgets, Network, PrintSupport and Svg), SQLite 3.37
 or later and zlib. QtKeychain is optional: without it, API keys are forgotten when Cells closes. CMake downloads QuickJS-ng, which runs the JavaScript functions.
 
 **Linux (Ubuntu 24.04)**: built and tested here.
@@ -61,14 +62,59 @@ or later and zlib. QtKeychain is optional: without it, API keys are forgotten wh
     cmake --build build
     open build/src/app/cells.app
 
-**Windows**: not tried yet. Install Visual Studio 2022, Qt 6 (MSVC) and vcpkg, then in a
-developer prompt:
+**Windows 10 or 11, 64-bit**: version 0.19.1 was built and started on Windows 11 with Visual Studio Build Tools 2022, Qt 6.8.3
+and the libraries from step 3, after a fix to one line. That fix is in the code now, but this version hasn't been built on
+Windows yet, and neither has QtKeychain (step 4). All the tools can be used free for an open source project.
 
-    vcpkg install sqlite3:x64-windows zlib:x64-windows
-    cmake -B build -DCMAKE_PREFIX_PATH=C:\Qt\<version>\msvc2022_64 -DCMAKE_TOOLCHAIN_FILE=<vcpkg>\scripts\buildsystems\vcpkg.cmake
-    cmake --build build --config Release
+1. Install Git and Visual Studio 2022 Build Tools, 17.5 or later, with the "Desktop development with C++" workload. It
+   brings the compiler, CMake and Ninja. In a terminal:
 
-Run the tests with `ctest --test-dir build --output-on-failure`.
+       winget install Git.Git
+       winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --wait"
+
+2. Install Qt with the [Qt online installer](https://doc.qt.io/qt-6.8/qt-online-installation.html), which asks for a free Qt
+   account. Choose a custom installation and, under Qt 6.8 or later, "MSVC 2022 64-bit". The steps below assume 6.8.3
+   in `C:\Qt`, so change the version in them if yours differs.
+
+3. Open "x64 Native Tools Command Prompt for VS 2022" from the Start menu and use it for everything that follows. Get
+   SQLite and zlib with vcpkg:
+
+       git clone https://github.com/microsoft/vcpkg C:\vcpkg
+       C:\vcpkg\bootstrap-vcpkg.bat
+       C:\vcpkg\vcpkg install sqlite3:x64-windows zlib:x64-windows
+
+4. Build QtKeychain. This is optional: it keeps API keys in the Windows Credential Manager.
+
+       cd /d %USERPROFILE%
+       git clone --branch v0.14.0 https://github.com/frankosterfeld/qtkeychain
+       cmake -G Ninja -S qtkeychain -B qtkeychain\build -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_QT6=ON -DBUILD_TRANSLATIONS=OFF -DCMAKE_PREFIX_PATH=C:/Qt/6.8.3/msvc2022_64 -DCMAKE_INSTALL_PREFIX=C:/qtkeychain
+       cmake --build qtkeychain\build --target install
+
+5. Build Cells and start it. The `set PATH` line lets Windows find Qt, and lasts until you close the prompt.
+
+       git clone https://github.com/pacificnm/cells
+       cd cells
+       cmake -G Ninja -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.8.3/msvc2022_64;C:/qtkeychain" -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+       cmake --build build
+       set PATH=C:\Qt\6.8.3\msvc2022_64\bin;C:\qtkeychain\bin;%PATH%
+       build\src\app\cells.exe
+
+6. To start Cells without that prompt, gather it and its libraries in a folder of its own, then open `dist\cells.exe`.
+   Leave out the `qt6keychain.dll` line if you skipped step 4. There is no Windows installer yet.
+
+       mkdir dist
+       copy build\src\app\cells.exe dist
+       copy build\src\app\*.dll dist
+       copy C:\qtkeychain\bin\qt6keychain.dll dist
+       windeployqt --release dist\cells.exe
+
+**Tests**, on any system:
+
+    ctest --test-dir build --output-on-failure
+
+On Windows, run them in the prompt from step 5, after this line:
+
+    set QT_PLUGIN_PATH=C:\Qt\6.8.3\msvc2022_64\plugins
 
 ## Your profile and preferences
 
@@ -149,6 +195,23 @@ formula can be linked to, but links don't follow it when the answer changes.
 - **Email, URL**: Ctrl+click, or the button in the cell, opens them. Only web and email addresses are ever opened.
 
 Formulas work in typed columns too.
+
+### Who added a row, and when
+
+Every sheet has four columns that Cells fills in: **Created**, **Created By**, **Last Modified** and **Modified By**. The
+names come from your profile. Filters, groups, sorting, formulas and charts work with them like with any other column, but
+nobody can type over them, and forms don't ask for them.
+
+- They stay after your own columns. Typing or pasting into the first of them, or to the right of them, moves them along.
+  So does giving a column on their right a title or a type.
+- A change is something typed, pasted, filled or cleared in the row. Formatting, sorting, moving rows and a formula's new
+  answer are not. Undo takes the change back here too. An empty row has no history.
+- The columns can be hidden or deleted like others. Rows are recorded anyway, so **Insert > Row history columns**, or
+  choosing the type for a column of your own, brings everything back.
+- A workbook from before 0.20 gets the columns when you open it. Cells doesn't know who added its rows or when, so those
+  cells stay empty until somebody changes the row, which fills in the last two. Rows from Excel count as added when they were imported.
+- A sheet doesn't get them by itself if a formula refers to whole rows of it. To turn them off for new and older sheets, use **File > Preferences**.
+- The name is saved as it was at the time. It is what the profile says, not proof of who it was.
 
 ### Rules
 

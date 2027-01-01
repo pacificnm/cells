@@ -15,6 +15,7 @@ Ymd dateFromSerial(double serial);
 int weekdayOf(double serial);  // 1 = Sunday
 int daysInMonth(int y, int m);
 double nowSerial();
+double serialOf(int64_t unixSeconds);  // on this computer's clock
 
 // Shows a value with an Excel number format. An empty format is "General".
 // *red is set when the format asks for red.

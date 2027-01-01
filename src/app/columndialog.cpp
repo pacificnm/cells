@@ -259,7 +259,7 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
 
     for (auto& o : had_.options) rows_.push_back({o.name, o.name, o.color});
     auto start = [&](Kind k) { return had_.kind == k ? had_.format : wb_.suggestType(sheet_, col_, k).format; };
-    std::string f = start(Kind::Date);
+    std::string f = start(had_.filled() && had_.dated() ? had_.kind : Kind::Date);
     if (const size_t at = f.find(" h"); at != f.npos) { time_->setChecked(true); f.erase(at); }
     if (date_->findData(qs(f)) < 0) date_->addItem(qs(formatValue(Value::number(today), f)), qs(f));
     date_->setCurrentIndex(date_->findData(qs(f)));
@@ -271,6 +271,7 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     connect(kind_, &QComboBox::currentIndexChanged, this, [this] {
         ColumnType t = had_;
         t.kind = Kind(kind_->currentData().toInt());
+        if (t.filled() && t.dated() && !had_.dated()) time_->setChecked(true);
         if (t.numeric()) showLook(t.kind == had_.kind ? had_.look() : wb_.suggestType(sheet_, col_, t.kind).look());
     });
     connect(symbol_, &QComboBox::editTextChanged, this, &ColumnDialog::check);
@@ -303,7 +304,7 @@ QString ColumnDialog::title() const { return title_->text(); }
 ColumnType ColumnDialog::type() const {
     ColumnType t;
     t.kind = Kind(kind_->currentData().toInt());
-    if (t.kind == Kind::Date) t.format = ss(date_->currentData().toString()) + (time_->isChecked() ? " h:mm AM/PM" : "");
+    if (t.dated()) t.format = ss(date_->currentData().toString()) + (time_->isChecked() ? " h:mm AM/PM" : "");
     if (t.kind == Kind::Phone) t.format = ss(phone_->currentData().toString());
     if (t.numeric()) t.setLook({ss(symbol_->currentText()), decimals_->value(), Negative(std::max(0, negative_->currentIndex())), commas_->isChecked()});
     if (t.kind == Kind::Link) { t.target = target_->currentData().toInt(); t.many = many_->isChecked(); }
@@ -337,7 +338,9 @@ void ColumnDialog::changed() {
         QT_TR_NOOP("Notes with bold text, headings, lists and links, in an editor that opens on the cell."), QT_TR_NOOP("Dates, with a calendar to choose from."), QT_TR_NOOP("A box to check. In formulas it is TRUE or FALSE."),
         QT_TR_NOOP("Phone numbers, all written the same way."), QT_TR_NOOP("Email addresses that open a new message."), QT_TR_NOOP("Web addresses that open in your browser."),
         QT_TR_NOOP("Amounts of money."), QT_TR_NOOP("Percentages. Typing 45 gives 45%."), QT_TR_NOOP("Numbers without decimals."), QT_TR_NOOP("Numbers with a fixed number of decimals."),
-        QT_TR_NOOP("Rows of another sheet, shown by the name in its primary column.")};
+        QT_TR_NOOP("Rows of another sheet, shown by the name in its primary column."),
+        QT_TR_NOOP("When the row was added. Cells fills it in."), QT_TR_NOOP("Who added the row, by the name in their profile. Cells fills it in."),
+        QT_TR_NOOP("When somebody last changed the row. Cells fills it in."), QT_TR_NOOP("Who last changed the row, by the name in their profile. Cells fills it in.")};
     about_->setText(tr(about[int(k)]));
     if (const Limits l = t.limits(); l != limits_) {  // 5 characters isn't 5 choices
         typed_[limits_] = {least_->text(), most_->text()};
@@ -345,6 +348,8 @@ void ColumnDialog::changed() {
         most_->setText(typed_[l].second);
         limits_ = l;
     }
+    required_->setVisible(!t.filled());
+    findChild<QLabel*>("columnRules")->setVisible(!t.filled());
     required_->setText(k == Kind::Checkbox ? tr("&Required: it has to be checked in every row in use") : tr("&Required: no empty cells in rows in use"));
     strict_->setVisible(t.looks());
     strict_->setText(k == Kind::Email ? tr("Has to &look like an email address") : k == Kind::Url ? tr("Has to &look like a web address") : tr("Has to &look like a phone number"));
@@ -355,7 +360,7 @@ void ColumnDialog::changed() {
     limitPart_->setVisible(limits_ != Limits::None);
     domainPart_->setVisible(k == Kind::Email || k == Kind::Url);
     optionPart_->setVisible(t.picks());
-    datePart_->setVisible(k == Kind::Date);
+    datePart_->setVisible(t.dated());
     phonePart_->setVisible(k == Kind::Phone);
     numberPart_->setVisible(t.numeric());
     moneyPart_->setVisible(k == Kind::Currency);
@@ -476,6 +481,11 @@ void ColumnDialog::check() {
         const std::string title = s ? columnTitle(wb_, t.target, s->primary) : std::string();
         const QString col = !s ? QString() : title.empty() ? tr("column %1").arg(qs(colName(s->primary))) : qs(title);
         names_->setText(!s ? tr("Choose a sheet to link to.") : tr("Its primary column is %1, with %2 names. To use another one, right-click that column in %3.").arg(col).arg(rows).arg(qs(wb_.sheetName(t.target))));
+    }
+    if (const Sheet* s = wb_.sheet(sheet_); s && t.filled() && !had_.filled()) {
+        int n = 0;
+        s->each({s->nameRows, col_, kMaxRows - 1, col_}, [&](int, int, const Cell& x) { n += !x.value.isBlank() || x.formula; });
+        if (n) { note_->setText(!bad.isEmpty() ? bad : n == 1 ? tr("1 cell in this column holds something. Saving replaces it.") : tr("%1 cells in this column hold something. Saving replaces them.").arg(n)); return; }
     }
     int left = 0, broken = 0;
     if (bad.isEmpty() && !(t == ColumnType())) {

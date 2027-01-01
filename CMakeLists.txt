@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Cells VERSION 0.19.1 LANGUAGES C CXX)
+project(cells VERSION 0.20.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,6 +53,9 @@ enable_testing()
 add_executable(core_tests tests/core_tests.cpp)
 target_link_libraries(core_tests PRIVATE cells_core)
 target_compile_definitions(core_tests PRIVATE CELLS_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
+if(MSVC)
+  target_link_options(core_tests PRIVATE /STACK:8388608)  # as for the app
+endif()
 add_test(NAME core COMMAND core_tests)
 
 if(CELLS_BUILD_APP AND EXISTS ${CMAKE_SOURCE_DIR}/src/app/main.cpp)

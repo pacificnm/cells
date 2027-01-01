@@ -83,6 +83,14 @@ CREATE TABLE IF NOT EXISTS column_option (
 )";
 // Files from before 0.15 have no rules for columns. Forms had their own, in the json of a question.
 bool hasRules(sqlite3* db) { Stmt s(db, "SELECT rules FROM column_type LIMIT 0"); return s.s; }
+// Files from before 0.20 don't say who added a row, or when.
+bool hasLogs(sqlite3* db) { Stmt s(db, "SELECT changed_by FROM row_log LIMIT 0"); return s.s; }
+const char* const kLogs = R"(
+CREATE TABLE IF NOT EXISTS row_log (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE, row INTEGER NOT NULL,
+  created INTEGER, created_by TEXT, changed INTEGER, changed_by TEXT,
+  PRIMARY KEY (sheet_id, row)) STRICT, WITHOUT ROWID;
+)";
 // Files from before 0.10 have no primary columns: it is the first one.
 bool hasPrimary(sqlite3* db) { Stmt s(db, "SELECT primary_col FROM tab LIMIT 0"); return s.s; }
 // Files from before 0.14 have no forms.
@@ -499,6 +507,13 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             for (int id = 0, n = 0, len = 0; std::sscanf(p, "%d:%d%n", &id, &n, &len) == 2; p += len) if (const auto i = wb.sheets_.find(id); i != wb.sheets_.end()) i->second->nameRows = std::clamp(n, 0, 100);
         } else for (auto& [id, sh] : wb.sheets_) sh->nameRows = sh->view.empty() && sh->colType.empty() ? guessNames(wb, id).rows : old[id];
     }
+    wb.noLogs_ = !hasLogs(db_);
+    if (!wb.noLogs_) {
+        std::unordered_map<std::string, RowLog::Name> names;
+        auto name = [&](const std::string& n) -> RowLog::Name { if (n.empty()) return nullptr; auto& p = names[n]; if (!p) p = std::make_shared<const std::string>(n); return p; };
+        Stmt s(db_, "SELECT sheet_id, row, created, created_by, changed, changed_by FROM row_log");
+        while (s.step()) if (const auto i = wb.sheets_.find(int(s.num(0))); i != wb.sheets_.end() && s.num(1) >= 0 && s.num(1) < kMaxRows) i->second->setLog(int(s.num(1)), {s.num(2), s.num(4), name(s.text(3)), name(s.text(5))});
+    }
     // Style ids in memory follow their order in the file. If they don't match, write them again.
     bool same = true;
     for (size_t i = 0; i < styleOf.size(); ++i) same = same && styleOf[i] == int(i);
@@ -552,6 +567,7 @@ void Storage::save(const Workbook& wb) {
         const auto old = saved_.find(id);
         const Sheet& before = old == saved_.end() ? none : *old->second;
         Sheet::diff(before, *s, [&, id = id](int r, int c, const Cell&, const Cell& now) { j.cells.push_back({id, r, c, now, now.spilled ? wb.filledBy(id, r, c).value_or(0) : 0}); });
+        Sheet::diffLogs(before, *s, [&, id = id](int r, const RowLog& l) { j.logs.emplace_back(id, r, l); });
         if (!before.sameLayout(*s)) j.layouts.push_back(std::make_shared<Sheet>(*s));
         if (!(before.forms == s->forms)) j.forms.push_back(std::make_shared<Sheet>(*s));
     }
@@ -571,7 +587,7 @@ void Storage::save(const Workbook& wb) {
         j.faces = wb.faces_;
         for (auto& f : wb.faces_) for (auto& p : f.pages) if (const Page* was = findPage(savedFaces_, p.id); !was || !(*was == p)) j.pages.push_back(p.id);
     }
-    if (!j.faces && j.cells.empty() && j.layouts.empty() && !tabs && j.removed.empty() && j.styles.empty() && !j.scripts) return;
+    if (!j.faces && j.cells.empty() && j.layouts.empty() && !tabs && j.removed.empty() && j.styles.empty() && !j.scripts && j.logs.empty()) return;
     remember(wb);
     { std::lock_guard g(mu_); jobs_.push_back(std::move(j)); }
     wake_.notify_all();
@@ -643,6 +659,16 @@ bool Storage::write(const Job& j, std::string& error) {
                 if (c.cell.style) s.bind(7, c.cell.style);
                 if (c.cell.rich) s.bind(8, *c.cell.rich);
             }
+            if (!s.exec()) return fail();
+        }
+    }
+    if (!sql(db_, kLogs)) return fail();
+    {
+        Stmt del(db_, "DELETE FROM row_log WHERE sheet_id=? AND row=?"), ins(db_, "INSERT OR REPLACE INTO row_log (sheet_id, row, created, created_by, changed, changed_by) VALUES (?, ?, ?, ?, ?, ?)");
+        for (auto& [sheet, row, l] : j.logs) {
+            Stmt& s = l.empty() ? del : ins;
+            s.bind(1, sheet); s.bind(2, row);
+            if (!l.empty()) { if (l.made) s.bind(3, l.made); if (l.by) s.bind(4, *l.by); if (l.changed) s.bind(5, l.changed); if (l.changedBy) s.bind(6, *l.changedBy); }
             if (!s.exec()) return fail();
         }
     }
