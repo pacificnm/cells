@@ -21,6 +21,10 @@ class Storage {
 public:
     ~Storage();
     static std::unique_ptr<Storage> open(const std::string& path, bool create, std::string* error);
+    // A workbook in memory, for sending parts of one to another computer
+    static std::unique_ptr<Storage> fromBytes(const std::string& bytes, std::string* error);
+    std::string bytes();
+    uint64_t hash();  // of every row in it
     // `spilled` gets each cell that a formula in another cell fills, with that cell.
     bool load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spilled, std::string* error);
     void remember(const Workbook& wb);  // the file already holds exactly this
@@ -32,6 +36,7 @@ public:
     bool busy() const;
 
 private:
+    static std::unique_ptr<Storage> open(const std::string& path, bool create, const std::string* bytes, std::string* error);
     struct CellRow { int sheet, row, col; Cell cell; CellKey by = 0; };
     struct Job {
         std::vector<CellRow> cells;

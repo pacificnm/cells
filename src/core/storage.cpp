@@ -200,7 +200,38 @@ std::string itemJson(const FormItem& q) {
 int pragma(sqlite3* db, const char* sql) { Stmt s(db, sql); return s.step() ? int(s.num(0)) : 0; }
 }  // namespace
 
-std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, std::string* error) {
+std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, std::string* error) { return open(path, create, nullptr, error); }
+std::unique_ptr<Storage> Storage::fromBytes(const std::string& bytes, std::string* error) { return open(":memory:", false, &bytes, error); }
+std::string Storage::bytes() {
+    if (!flush(nullptr)) return {};
+    std::lock_guard g(mu_);
+    sqlite3_int64 n = 0;
+    unsigned char* p = sqlite3_serialize(db_, "main", &n, 0);
+    std::string o = p ? std::string(reinterpret_cast<const char*>(p), size_t(n)) : std::string();
+    sqlite3_free(p);
+    return o;
+}
+uint64_t Storage::hash() {
+    flush(nullptr);
+    std::lock_guard g(mu_);
+    uint64_t h = 1469598103934665603ull;
+    auto add = [&](const void* d, size_t n) { const auto* p = static_cast<const unsigned char*>(d); for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull; h = (h ^ n) * 1099511628211ull; };
+    std::vector<std::string> tables;
+    { Stmt t(db_, "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"); while (t.step()) tables.push_back(t.text(0)); }
+    for (auto& t : tables) {
+        Stmt s(db_, ("SELECT * FROM " + t).c_str());  // the names are ours
+        for (bool first = true; s.step(); first = false) {
+            if (first) add(t.data(), t.size());
+            for (int c = 0; c < sqlite3_column_count(s.s); ++c) {
+                const int type = sqlite3_column_type(s.s, c);
+                if (type == SQLITE_BLOB) add(sqlite3_column_blob(s.s, c), sqlite3_column_bytes(s.s, c));
+                else { const std::string x = type == SQLITE_NULL ? "" : s.text(c); add(x.data(), x.size()); }
+            }
+        }
+    }
+    return h;
+}
+std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, const std::string* bytes, std::string* error) {
     if (error) error->clear();
     auto fail = [&](const std::string& m) { if (error) *error = m; return nullptr; };
     auto st = std::make_unique<Storage>();
@@ -208,6 +239,12 @@ std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, std
     if (sqlite3_open_v2(path.c_str(), &st->db_, flags | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK)
         return fail(std::string("Cells couldn't open this file: ") + (st->db_ ? sqlite3_errmsg(st->db_) : "out of memory"));
     sqlite3* db = st->db_;
+    if (bytes) {
+        auto* p = static_cast<unsigned char*>(sqlite3_malloc64(bytes->size()));
+        if (!p) return fail("out of memory");
+        std::copy(bytes->begin(), bytes->end(), p);
+        if (sqlite3_deserialize(db, "main", p, sqlite3_int64(bytes->size()), sqlite3_int64(bytes->size()), SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE) != SQLITE_OK) return fail("This isn't a Cells workbook.");
+    } else if (path == ":memory:") sql(db, "PRAGMA page_size=512");
     // Files can come from anyone, so nothing stored in the database's structure gets to run.
     sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, nullptr);
     sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr);

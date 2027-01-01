@@ -60,10 +60,32 @@ struct Spill {
     bool blocked = false;  // something is in the way, so it shows #SPILL! instead
 };
 
+// Which row or column is which, while others come, go and change places. Every row and column has a number that it keeps
+// for as long as the workbook is open. It isn't saved, and each computer has its own numbers; see share.h.
+struct Axis {
+    struct Run { int64_t id = 0, count = 0; bool operator==(const Run&) const = default; };
+    std::vector<Run> runs{{0, int64_t(1) << 40}};  // the last goes on past the end of the sheet
+    int64_t idAt(int pos) const;
+    std::vector<Run> cut(int at, int count) const;  // what is there
+    void insert(int at, const std::vector<Run>& add);
+    void erase(int at, int count);
+    void move(int from, int count, int to);
+    void reorder(int at, const std::vector<int>& from);  // the nth from `at` on becomes what was at from[n]
+    static std::vector<Run> fresh(int count);
+    bool operator==(const Axis&) const = default;
+private:
+    void split(int at, size_t& i);
+    void join();
+};
+using AxisPtr = std::shared_ptr<const Axis>;
+
 class Sheet {
 public:
     static constexpr int kBlock = 128;
     using Block = std::array<Cell, kBlock>;
+
+    AxisPtr rowIds = firstAxis(), colIds = firstAxis();
+    static const AxisPtr& firstAxis();
 
     int id = 0;
     std::string name;
@@ -116,7 +138,8 @@ public:
     // Calls fn(r, c, before, after) for cells that differ.
     static void diff(const Sheet& a, const Sheet& b, const std::function<void(int, int, const Cell&, const Cell&)>& fn);
     bool sameLayout(const Sheet& o) const;
-    void shift(bool rows, int at, int count);  // moves cells, sizes and styles; not references
+    // Moves cells, sizes and styles; not references. `ids`: for lines that come back, or else they are new.
+    void shift(bool rows, int at, int count, const std::vector<Axis::Run>* ids = nullptr);
     void moveCols(int from, int count, int to);  // the same, for columns that change places; see movedCol
 
 private:

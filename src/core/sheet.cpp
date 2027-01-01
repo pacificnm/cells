@@ -1,12 +1,80 @@
 #include "sheet.h"
 
 #include <algorithm>
+#include <atomic>
 
 #include "json.h"
 
 namespace cells {
 
 static const Cell kEmpty;
+
+const AxisPtr& Sheet::firstAxis() { static const AxisPtr a = std::make_shared<Axis>(); return a; }
+int64_t Axis::idAt(int pos) const {
+    int64_t at = 0;
+    for (auto& r : runs) { if (pos < at + r.count) return r.id + (pos - at); at += r.count; }
+    return -1;
+}
+// Makes a run start at `at`, and gives its place
+void Axis::split(int at, size_t& i) {
+    int64_t p = 0;
+    for (i = 0; i < runs.size() && p + runs[i].count <= at; ++i) p += runs[i].count;
+    if (i == runs.size() || p == at) return;
+    const int64_t n = at - p;
+    runs.insert(runs.begin() + i + 1, {runs[i].id + n, runs[i].count - n});
+    runs[i++].count = n;
+}
+void Axis::join() {
+    size_t n = 0;
+    for (size_t i = 0; i < runs.size(); ++i) {
+        if (n && runs[n - 1].id + runs[n - 1].count == runs[i].id) runs[n - 1].count += runs[i].count;
+        else if (runs[i].count) runs[n++] = runs[i];
+    }
+    runs.resize(n);
+}
+std::vector<Axis::Run> Axis::cut(int at, int count) const {
+    Axis a = *this;
+    size_t i, j;
+    a.split(at, i);
+    a.split(at + count, j);
+    a.split(at, i);
+    return {a.runs.begin() + i, a.runs.begin() + j};
+}
+void Axis::insert(int at, const std::vector<Run>& add) {
+    size_t i;
+    split(at, i);
+    runs.insert(runs.begin() + i, add.begin(), add.end());
+    join();
+}
+void Axis::erase(int at, int count) {
+    size_t i, j;
+    split(at, i);
+    split(at + count, j);
+    runs.erase(runs.begin() + i, runs.begin() + j);
+    join();
+}
+void Axis::move(int from, int count, int to) {
+    const auto moved = cut(from, count);
+    erase(from, count);
+    insert(to, moved);
+}
+void Axis::reorder(int at, const std::vector<int>& from) {
+    if (from.empty()) return;
+    const int count = int(from.size());
+    std::vector<int64_t> ids;
+    for (auto& r : cut(at, count)) for (int64_t k = 0; k < r.count; ++k) ids.push_back(r.id + k);
+    std::vector<Run> now;
+    for (int f : from) {
+        const int64_t id = ids[f - at];
+        if (!now.empty() && now.back().id + now.back().count == id) ++now.back().count; else now.push_back({id, 1});
+    }
+    erase(at, count);
+    insert(at, now);
+}
+std::vector<Axis::Run> Axis::fresh(int count) {
+    static std::atomic<int64_t> next{int64_t(1) << 41};
+    return {{next.fetch_add(count + 1), count}};  // a gap, so that two that come after each other don't become one
+}
 
 const Cell& Sheet::at(int r, int c) const {
     if (c < 0 || r < 0 || c >= colCount()) return kEmpty;
@@ -112,7 +180,13 @@ template <class V> static void shiftMap(std::map<int, V>& m, int at, int count, 
     }
     m = std::move(n);
 }
-void Sheet::shift(bool rows, int at, int count) {
+void Sheet::shift(bool rows, int at, int count, const std::vector<Axis::Run>* ids) {
+    {
+        AxisPtr& axis = rows ? rowIds : colIds;
+        auto a = std::make_shared<Axis>(*axis);
+        if (count < 0) a->erase(at, -count); else a->insert(at, ids ? *ids : Axis::fresh(count));
+        axis = std::move(a);
+    }
     if (rows) {
         shiftMap(rowSize, at, count, kMaxRows);
         shiftMap(rowStyle, at, count, kMaxRows);
@@ -168,6 +242,7 @@ void Sheet::shift(bool rows, int at, int count) {
 void Sheet::moveCols(int from, int count, int to) {
     const auto at = [=](int c) { return movedCol(c, from, count, to); };
     const int end = std::max(from, to) + count;
+    { auto a = std::make_shared<Axis>(*colIds); a->move(from, count, to); colIds = std::move(a); }
     if (primary > 0 || colTitle.count(0) || colAbout.count(0) || colType.count(0) || [&] {  // an empty first column stays the primary one
             bool used = false;
             each({0, 0, kMaxRows - 1, 0}, [&](int, int, const Cell& x) { used = used || !x.value.isBlank() || x.formula; });

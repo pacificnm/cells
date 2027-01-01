@@ -1,6 +1,7 @@
 #include "interface.h"
 
 #include <algorithm>
+#include <random>
 #include <cmath>
 #include <map>
 #include <set>
@@ -38,8 +39,14 @@ const Page* findPage(const Interfaces& all, int id, int* place) {
     for (size_t i = 0; i < all.size(); ++i) for (auto& p : all[i].pages) if (p.id == id) { if (place) *place = int(i); return &p; }
     return nullptr;
 }
-int freePageId(const Interfaces& all) { int n = 0; for (auto& f : all) for (auto& p : f.pages) n = std::max(n, p.id); return n + 1; }
-int freeInterfaceId(const Interfaces& all) { int n = 0; for (auto& f : all) n = std::max(n, f.id); return n + 1; }
+bool sharedIds = false;
+int newId(int most) {
+    if (!sharedIds && most < 900000000) return most + 1;
+    static std::mt19937 rng{std::random_device{}()};
+    return std::uniform_int_distribution<int>(1000000, 899999999)(rng);
+}
+int freePageId(const Interfaces& all) { int n = 0; for (auto& f : all) for (auto& p : f.pages) n = std::max(n, p.id); return newId(n); }
+int freeInterfaceId(const Interfaces& all) { int n = 0; for (auto& f : all) n = std::max(n, f.id); return newId(n); }
 
 void tidyInterfaces(Interfaces& all) {
     if (all.size() > size_t(kMaxInterfaces)) all.resize(kMaxInterfaces);

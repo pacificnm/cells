@@ -38,7 +38,7 @@ find_package(ZLIB REQUIRED)  # unpacks Excel workbooks
 
 add_library(cells_core STATIC
   src/core/value.cpp src/core/formula.cpp src/core/format.cpp src/core/sheet.cpp
-  src/core/eval.cpp src/core/script.cpp src/core/storage.cpp src/core/workbook.cpp src/core/arrange.cpp src/core/coltype.cpp src/core/form.cpp src/core/chart.cpp src/core/keys.cpp src/core/report.cpp src/core/interface.cpp src/core/profile.cpp
+  src/core/eval.cpp src/core/script.cpp src/core/storage.cpp src/core/workbook.cpp src/core/arrange.cpp src/core/coltype.cpp src/core/form.cpp src/core/chart.cpp src/core/keys.cpp src/core/report.cpp src/core/interface.cpp src/core/profile.cpp src/core/share.cpp
   src/core/fn_math.cpp src/core/fn_statistics.cpp src/core/fn_text.cpp src/core/fn_dates.cpp src/core/fn_lookup.cpp
   src/core/fn_money.cpp src/core/fn_engineering.cpp src/core/zip.cpp src/core/xlsx.cpp)
 target_include_directories(cells_core PUBLIC src/core)
@@ -57,6 +57,12 @@ if(MSVC)
   target_link_options(core_tests PRIVATE /STACK:8388608)  # as for the app
 endif()
 add_test(NAME core COMMAND core_tests)
+add_executable(share_tests tests/share_tests.cpp)
+target_link_libraries(share_tests PRIVATE cells_core)
+if(MSVC)
+  target_link_options(share_tests PRIVATE /STACK:8388608)
+endif()
+add_test(NAME share COMMAND share_tests)
 
 if(CELLS_BUILD_APP AND EXISTS ${CMAKE_SOURCE_DIR}/src/app/main.cpp)
   add_subdirectory(src/app)
