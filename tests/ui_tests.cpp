@@ -21,6 +21,7 @@
 #include <QStatusBar>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTextDocument>
 #include <QtTest>
 #include <clocale>
@@ -1893,6 +1894,81 @@ private slots:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         w->activateWindow(); QTest::qWait(20); g()->setFocus();
     }
+    void columnDescriptions() {
+        orders();
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        auto about = [&](int c) { return qs(columnAbout(b, s, c)); };
+        auto infoAt = [&](int c) { const QRect h = g()->headerRect(c); return QPoint(h.right() - 12, h.center().y()); };
+        auto window = [&] { return w->findChild<QDialog*>("columnDialog"); };
+        auto done = [&] { QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); };
+        // From the menu of the header. The window opens on the description
+        g()->selectRange({0, 2, kMaxRows - 1, 2}, 0, 2);
+        QString found;
+        QTimer::singleShot(200, this, [&] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; for (auto* a : m->actions()) if (a->objectName() == "columnDescription") { found = a->text(); a->trigger(); break; } m->close(); });
+        emit g()->menuRequested(vp()->mapToGlobal(g()->headerRect(2).center()), 2);
+        QCOMPARE(found, QString("Add description..."));
+        auto* d = window();
+        QVERIFY(d && QTest::qWaitForWindowActive(d));
+        auto* e = d->findChild<QPlainTextEdit*>("columnAbout");
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(e));
+        const int low = e->height();
+        const QString words = "What we pay for one, in dollars, before tax.\nFrom the supplier's price list; check it every January.";
+        e->setPlainText(words + "\n3\n4\n5\n6\n7");
+        QVERIFY(e->height() > low);  // grows with the text, up to a point
+        e->setPlainText(QString(kMaxAbout + 3, 'x'));
+        QVERIFY(!d->findChild<QPushButton*>("columnSave")->isEnabled());
+        QCOMPARE(d->findChild<QLabel*>("columnNote")->text(), QString("The description is 3 characters too long."));
+        e->setPlainText(words);
+        QVERIFY(d->findChild<QPushButton*>("columnSave")->isEnabled());
+        if (const auto at = qEnvironmentVariable("CELLS_SHOTS"); !at.isEmpty()) { QTest::qWait(60); d->grab().save(at + "/about-window.png"); }
+        const ColumnType was = b.sheet(s)->colType.at(2);
+        d->findChild<QPushButton*>("columnSave")->click();
+        done();
+        QCOMPARE(about(2), words);
+        QVERIFY(b.sheet(s)->colType.at(2) == was);
+        QCOMPARE(qs(b.sheet(s)->colTitle.at(2)), QString("Price"));
+        // Pointing at the header shows it
+        QHelpEvent tip(QEvent::ToolTip, infoAt(2), vp()->mapToGlobal(infoAt(2)));
+        QApplication::sendEvent(vp(), &tip);
+        QVERIFY2(QToolTip::text().contains("before tax") && QToolTip::text().contains("Column C: Price"), qPrintable(QToolTip::text()));
+        shot("about-header");
+        if (const auto at = qEnvironmentVariable("CELLS_SHOTS"); !at.isEmpty()) for (auto* t : QApplication::topLevelWidgets()) if (t->inherits("QTipLabel") && t->isVisible()) t->grab().save(at + "/about-tip.png");
+        QToolTip::hideText();
+        // A click on the sign opens it; one column over there is no sign, so it selects
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, infoAt(3));
+        QVERIFY(!window());
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, infoAt(2));
+        QVERIFY(window());
+        window()->findChild<QPlainTextEdit*>("columnAbout")->setPlainText("Never mind");
+        window()->reject();
+        done();
+        QCOMPARE(about(2), words);
+        b.undo(); g()->refresh(); QCOMPARE(about(2), QString()); b.redo(); g()->refresh(); QCOMPARE(about(2), words);
+        b.setColumnAbout(s, 0, "What was ordered"); b.setColumnAbout(s, 6, "Who it is for"); b.setColumnAbout(s, 8, "Anything the person who delivers it should know"); g()->refresh();
+        shot("about-signs");
+        g()->setZoom(2); shot("about-200"); g()->setZoom(1);
+        applyLook(2); shot("about-dark"); applyLook(1);
+        // Forms
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->formButton().center());
+        QVERIFY(formNow());
+        QCOMPARE(inForm<QLineEdit>("answer2")->accessibleDescription(), words);
+        auto says = [&](const QString& t) { settle(); for (auto* l : formNow()->findChildren<QLabel*>()) if (l->isVisible() && l->text() == t) return true; return false; };
+        QVERIFY(says(words));
+        formShot("about-form");
+        b.setColumnAbout(s, 2, "Each"); formNow()->sync();
+        QVERIFY(says("Each") && !says(words));
+        b.undo(); formNow()->sync();
+        formNow()->reject();
+        settle();
+        // Interfaces
+        w->showInterfaces(true);
+        faces()->addPage(-1, "Home", PageKind::Details, s, "One order", false);
+        settle();
+        QVERIFY(onPage<QToolButton>("about2") && !onPage<QToolButton>("about3"));
+        QVERIFY(onPage<QToolButton>("about2")->toolTip().contains("before tax"));
+        shot("about-details");
+    }
     void columnWindowFits() {
         QApplication::clipboard()->setText("Pay From\tDue\nAccount 1\tsoon\nAccount 2\tlater");
         w->goTo("A1"); w->paste(false);
@@ -2074,6 +2150,9 @@ private slots:
         run("change_rows_or_columns", R"j({"action":"delete","kind":"columns","at":"A"})j");
         QCOMPARE(shown(2, 0), QString("Status"));
         run("set_column", R"j({"column":"A","title":"State","width":150})j");
+        run("set_column", R"j({"column":"A","description":"Where the job\nstands"})j"); QVERIFY(!bad);
+        QCOMPARE(w->workbook().sheet(sheet())->colAbout.at(0), std::string("Where the job\nstands"));
+        QVERIFY(run("describe_workbook", "{}").contains("described as: Where the job"));
         QCOMPARE(w->workbook().sheet(sheet())->colTitle.at(0), std::string("State"));
         r = run("set_column", R"j({"column":"A","type":"select","options":["Done","Open"]})j");
         QVERIFY2(!bad && r.startsWith("Done. 2 cells don't fit"), qPrintable(r));

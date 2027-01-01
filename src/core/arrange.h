@@ -66,6 +66,7 @@ ColumnKind columnKind(const Workbook& wb, int sheet, int col);  // what most of 
 std::vector<std::string> columnChoices(const Workbook& wb, int sheet, int col, size_t limit = 500);
 std::string columnTitle(const Workbook& wb, int sheet, int col);  // or its name in Sheet::nameRows, or nothing
 std::string columnLabel(const Workbook& wb, int sheet, int col);  // its title, or else its letter
+std::string columnAbout(const Workbook& wb, int sheet, int col);  // its description, or nothing
 int columnsInUse(const Workbook& wb, int sheet);
 // Whether a sheet that comes from elsewhere starts with a row of names. `rows` counts from the top of the sheet, with the
 // empty rows above it. Not sure: it could just as well be data. `marked` means that the file itself says there is one.

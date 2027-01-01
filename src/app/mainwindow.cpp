@@ -341,7 +341,8 @@ MainWindow::MainWindow() {
     connect(grid_, &GridView::openRequested, this, [this] { openCell({}, false); });
     connect(grid_, &GridView::linkRequested, this, &MainWindow::openLink);
     connect(grid_, &GridView::ticked, this, &MainWindow::tick);
-    connect(grid_, &GridView::typeRequested, this, &MainWindow::editColumn);
+    connect(grid_, &GridView::typeRequested, this, [this](int c) { editColumn(c); });
+    connect(grid_, &GridView::aboutRequested, this, [this](int c) { editColumn(c, true); });
     connect(grid_, &GridView::formRequested, this, [this] { openForm(); });
     connect(grid_, &GridView::formMenuRequested, this, [this](const QPoint& at) {
         if (!commitEdit()) return;
@@ -860,6 +861,7 @@ void MainWindow::buildMenus() {
     fmt->addAction(act("", tr("Column &title"), {}, [this] { if (commitEdit()) grid_->editTitle(grid_->col()); }));
     fmt->addAction(act("", tr("&Use this row as column titles"), {}, [this] { if (commitEdit()) useAsTitles(grid_->row()); }));
     fmt->addAction(act("", tr("Column t&ype..."), {}, [this] { editColumn(grid_->col()); }));
+    fmt->addAction(act("", tr("Column descr&iption..."), {}, [this] { editColumn(grid_->col(), true); }));
     auto* nf = fmt->addMenu(tr("&Number format"));
     for (auto& [n, f] : kFormats) nf->addAction(tr(n), this, [this, f = f] { numberStyle(f, 0); });
     fmt->addSeparator();
@@ -1481,6 +1483,7 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
         const auto& types = wb_->sheet(grid_->sheet())->colType;
         const auto t = types.find(g.c0);
         m.addAction(t == types.end() || t->second.kind == Kind::Any ? tr("Column type...") : tr("Column type: %1...").arg(kindTitle(t->second.kind)), this, [this, g] { editColumn(g.c0); });
+        m.addAction(wb_->sheet(grid_->sheet())->colAbout.count(g.c0) ? tr("Edit description...") : tr("Add description..."), this, [this, g] { editColumn(g.c0, true); })->setObjectName("columnDescription");
         const bool first = wb_->sheet(grid_->sheet())->primary == g.c0;
         auto* key = m.addAction(first ? tr("Primary column") : tr("Make this the primary column"), this, [this, g] {
             change([&] { wb_->setPrimary(grid_->sheet(), g.c0); });
@@ -1630,7 +1633,7 @@ void MainWindow::endEdit() {
 QString MainWindow::problem() const { return error_->isHidden() ? QString() : error_->text(); }
 // ---- columns with a type ----
 
-void MainWindow::editColumn(int c) {
+void MainWindow::editColumn(int c, bool about) {
     if (!commitEdit() || findChild<ColumnDialog*>()) return;
     const int id = grid_->sheet();
     auto* d = new ColumnDialog(this, *wb_, id, c);
@@ -1641,16 +1644,20 @@ void MainWindow::editColumn(int c) {
         if (!s) return;
         const auto now = s->colType.find(c);
         const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
+        const std::string had = columnAbout(*wb_, id, c);
         int left = 0;
         change([&] {
             wb_->setColumnTitle(id, c, ss(d->title()));
+            wb_->setColumnAbout(id, c, ss(d->about()));
             if (!same) left = wb_->setColumnType(id, c, t, d->renamed());
             if (d->primary()) wb_->setPrimary(id, c);
         });
         if (!same) say(left ? (left == 1 ? tr("1 cell doesn't fit or breaks a rule and was left as it is") : tr("%1 cells don't fit or break a rule and were left as they are").arg(left))
                             : t.kind == Kind::Any ? tr("Column %1 can hold anything again").arg(qs(columnLabel(*wb_, id, c))) : tr("Column %1 is now: %2").arg(qs(columnLabel(*wb_, id, c)), kindTitle(t.kind)));
+        else if (const std::string now = columnAbout(*wb_, id, c); now != had) say((now.empty() ? tr("Took away the description of column %1") : tr("Saved the description of column %1")).arg(qs(columnLabel(*wb_, id, c))));
     });
     d->open();
+    if (about) d->editAbout();
 }
 void MainWindow::setHere(int id, int r, int c, const std::function<void()>& fn) {
     if (!wb_ || !wb_->sheet(id) || !commitEdit()) return;

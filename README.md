@@ -154,6 +154,13 @@ red corner; point at it or select it to read why. A required cell counts as miss
 Forms use the same rules and don't take an answer that breaks one. In a file from 0.14, limits that were set on a form's
 questions move to the columns.
 
+### Descriptions
+
+Every column can have a description: what belongs in it, or where it comes from. Right-click the header and choose **Add
+description**, or use the Format menu. The header gets a small **i**: point at it, or anywhere on the header, to read the
+description, and click the i to change it. Forms show it under the question unless the question has help text of its own,
+and pages in Interfaces that show a whole row have the same i beside the column's name. It can be 2,000 characters long.
+
 ## Borders
 
 The **Borders** button repeats the last border you used; its arrow opens the same choices as Excel's.

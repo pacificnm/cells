@@ -62,7 +62,7 @@ public:
     ViewPanel* viewPanel() const { return viewPanel_; }
     void showViewPanel(int mode, int col = -1);  // 0 filter, 1 group. A column starts a rule for it
     void numberStyle(const std::string& format, int decimals);  // a format, or more or fewer decimals
-    void editColumn(int col);  // its type, options and title
+    void editColumn(int col, bool about = false);  // its type, options and title
     FormWindow* openForm(bool design = false, int which = 0);  // the form of the open sheet
     FormWindow* openFormOf(int sheet, const cells::Answers& start = {}, bool design = false, int which = 0);
     InterfaceView* interfaces() const { return faces_; }

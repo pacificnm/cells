@@ -35,7 +35,7 @@ private:
         int col = 0;
         bool edits = false;
         cells::ColumnType type;
-        std::string title;
+        std::string title, about;
         std::function<void()> load, give;
         QLabel* error = nullptr;
     };

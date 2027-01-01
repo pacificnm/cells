@@ -482,6 +482,16 @@ void Workbook::setColumnTitle(int id, int col, const std::string& title) {
     if (Sheet* e = touch(id)) { if (s.empty()) e->colTitle.erase(col); else e->colTitle[col] = s; }
     commit();
 }
+void Workbook::setColumnAbout(int id, int col, const std::string& about) {
+    const std::string s = cleanAbout(about);
+    const Sheet* now = sheet(id);
+    if (!now || col < 0 || col >= kMaxCols) return;
+    const auto i = now->colAbout.find(col);
+    if (s == (i == now->colAbout.end() ? std::string() : i->second)) return;
+    begin();
+    if (Sheet* e = touch(id)) { if (s.empty()) e->colAbout.erase(col); else e->colAbout[col] = s; }
+    commit();
+}
 
 // ---- column types ----
 
@@ -1055,11 +1065,14 @@ void Workbook::moveCells(int from, const Range& g, int to, int r0, int c0) {
             });
         b->set(r + dr, c + dc, x);
     }
-    if (g.r0 == 0 && g.r1 == kMaxRows - 1) {  // whole columns take their titles along
-        std::map<int, std::string> titles;
+    if (g.r0 == 0 && g.r1 == kMaxRows - 1) {  // whole columns take their titles and descriptions along
+        std::map<int, std::string> titles, abouts;
         for (int c = g.c0; c <= g.c1; ++c) if (auto t = a->colTitle.extract(c)) titles[c + dc] = t.mapped();
         for (int c = dest.c0; c <= dest.c1; ++c) b->colTitle.erase(c);
         for (auto& [c, t] : titles) b->colTitle[c] = t;
+        for (int c = g.c0; c <= g.c1; ++c) if (auto t = a->colAbout.extract(c)) abouts[c + dc] = t.mapped();
+        for (int c = dest.c0; c <= dest.c1; ++c) b->colAbout.erase(c);
+        for (auto& [c, t] : abouts) b->colAbout[c] = t;
         const bool inside = a->primary >= g.c0 && a->primary <= g.c1;
         if (inside) { const int p = a->primary; if (a == b) a->primary = p + dc; else a->primary = 0; }
         std::map<int, ColumnType> types;

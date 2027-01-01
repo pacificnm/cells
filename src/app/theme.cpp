@@ -81,6 +81,8 @@ QComboBox:focus { border-color: @acc; }
 QComboBox QAbstractItemView { background: @bar; border: 1px solid @line; selection-background-color: @tint; selection-color: @acc; }
 QLineEdit { background: @bg; border: 1px solid @line; border-radius: 5px; padding: 5px 8px; selection-background-color: @acc; selection-color: @accink; }
 QLineEdit:focus { border-color: @acc; }
+QPlainTextEdit#columnAbout { background: @bg; border: 1px solid @line; border-radius: 5px; padding: 1px 4px; selection-background-color: @acc; selection-color: @accink; }
+QPlainTextEdit#columnAbout:focus { border-color: @acc; }
 QPushButton { background: @bar; border: 1px solid @line; border-radius: 5px; padding: 6px 14px; }
 QPushButton:hover { background: @hover; }
 QPushButton:disabled { color: @mute; }
@@ -237,3 +239,4 @@ QIcon appIcon() {
     }
     return i;
 }
+QString aboutTip(const std::string& about) { return "<p style='white-space:pre-wrap'>" + QString::fromStdString(about).toHtmlEscaped() + "</p>"; }

@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -56,6 +57,19 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     title_->setMaxLength(200);
     label(v, tr("&Title"), title_);
     v->addWidget(title_);
+    details_ = new QPlainTextEdit(qs(columnAbout(wb, sheet, col)));
+    details_->setObjectName("columnAbout");
+    details_->setTabChangesFocus(true);
+    details_->setPlaceholderText(tr("What belongs here, or where it comes from"));
+    v->addSpacing(4);
+    label(v, tr("Descript&ion"), details_);
+    v->addWidget(details_);
+    connect(details_, &QPlainTextEdit::textChanged, this, [this, was = false]() mutable {
+        const int h = details_->height();
+        fitDetails();
+        if (details_->height() != h) QTimer::singleShot(0, this, [this] { fit(true); });
+        if (const bool over = about().size() > kMaxAbout; over || was) { was = over; check(); }
+    });
     kind_ = new QComboBox;
     kind_->setObjectName("columnKind");
     kind_->setMaxVisibleItems(kKindCount);
@@ -278,6 +292,13 @@ void ColumnDialog::showLook(const NumberLook& l) {
     commas_->setChecked(l.commas);
 }
 void ColumnDialog::setKind(Kind k) { kind_->setCurrentIndex(int(k)); }
+QString ColumnDialog::about() const { return details_->toPlainText().trimmed(); }
+void ColumnDialog::editAbout() { details_->setFocus(); details_->moveCursor(QTextCursor::End); }
+void ColumnDialog::fitDetails() {
+    const int lines = std::clamp(int(details_->document()->size().height()), 2, 5);  // a plain text editor counts in lines
+    const int h = lines * details_->fontMetrics().lineSpacing() + int(2 * details_->document()->documentMargin()) + details_->height() - details_->viewport()->height() + 4;
+    if (details_->height() != h || details_->minimumHeight() != h) details_->setFixedHeight(h);
+}
 QString ColumnDialog::title() const { return title_->text(); }
 ColumnType ColumnDialog::type() const {
     ColumnType t;
@@ -306,7 +327,7 @@ void ColumnDialog::fit(bool shrink) {
 }
 bool ColumnDialog::event(QEvent* e) {
     const bool done = QDialog::event(e);
-    if (e->type() == QEvent::LayoutRequest || e->type() == QEvent::Resize || e->type() == QEvent::Show || e->type() == QEvent::FontChange) fit(false);
+    if (e->type() == QEvent::LayoutRequest || e->type() == QEvent::Resize || e->type() == QEvent::Show || e->type() == QEvent::FontChange) { fitDetails(); fit(false); }
     return done;
 }
 void ColumnDialog::changed() {
@@ -430,6 +451,7 @@ void ColumnDialog::check() {
     QString bad;
     if (t.picks()) for (auto& r : rows_) if (const std::string n = cells::lower(trim(r.name)); !n.empty()) { if (std::find(names.begin(), names.end(), n) != names.end()) bad = tr("Two options are called %1. Give one of them another name.").arg(qs(trim(r.name))); names.push_back(n); }
     if (bad.isEmpty()) bad = qs(t.badRules());
+    if (const auto n = about().size(); bad.isEmpty() && n > kMaxAbout) bad = tr("The description is %1 characters too long.").arg(n - kMaxAbout);
     save_->setEnabled(bad.isEmpty());
     if (t.numeric()) {
         for (int i = 0; i < 4; ++i) {
