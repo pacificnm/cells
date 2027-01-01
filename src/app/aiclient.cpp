@@ -431,7 +431,7 @@ void AiClient::complete() {
     std::vector<AiCall> calls;
     auto call = [&](const QString& id, const QString& name, const QString& json) {
         QJsonParseError bad;
-        const auto d = QJsonDocument::fromJson(json.trimmed().isEmpty() ? "{}" : json.toUtf8(), &bad);
+        const auto d = QJsonDocument::fromJson(json.trimmed().isEmpty() ? QByteArray("{}") : json.toUtf8(), &bad);
         calls.push_back({id, name, d.object(), !bad.error && d.isObject()});
     };
     switch (settings_.provider.format) {

@@ -504,10 +504,11 @@ private slots:
             b->showPopup(); QTest::qWait(30);
             QTest::mouseClick(b->view()->viewport(), Qt::LeftButton, {}, b->view()->visualRect(b->model()->index(2, 0)).center());
             QCOMPARE(b->currentText(), "Owner"); QVERIFY(w->viewPanel()->isVisible());
-            auto* values = part<QPushButton>("value-1.0");
-            QTimer::singleShot(50, [values] { auto* l = values->findChild<QListWidget*>("choices"); const QRect q = l->visualItemRect(l->item(1)); QTest::mouseClick(l->viewport(), Qt::LeftButton, {}, QPoint(q.left() + 16, q.center().y())); QTimer::singleShot(30, [values] { values->menu()->close(); }); });
+            QPointer<QPushButton> values = part<QPushButton>("value-1.0");
+            QTimer::singleShot(50, [values] { auto* l = values->findChild<QListWidget*>("choices"); const QRect q = l->visualItemRect(l->item(1)); QTest::mouseClick(l->viewport(), Qt::LeftButton, {}, QPoint(q.left() + 16, q.center().y())); QTimer::singleShot(30, [values] { if (values) values->menu()->close(); }); });
             QTest::mouseClick(values, Qt::LeftButton);
-            QCOMPARE(lines(), "1 3 4 9"); QVERIFY(w->viewPanel()->isVisible());
+            // In newer versions of Qt the click returns while the list is still open
+            QTRY_COMPARE(lines(), "1 3 4 9"); QTRY_VERIFY(!values || !values->menu()->isVisible()); QVERIFY(w->viewPanel()->isVisible());
             QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier); QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier);
             QCOMPARE(lines(), "1 3 5 6 8"); QCOMPARE(part<QComboBox>("column-1.0")->currentText(), "Status");
         }
@@ -2122,7 +2123,7 @@ private slots:
         QVERIFY(Prefs::setProfile(me, &why));
         auto pick = [](QDialog* d, const char* n, int i) { d->findChild<QComboBox*>(n)->setCurrentIndex(i); };
         inDialog<PreferencesDialog>("Pr&eferences...", [&](PreferencesDialog* d) {
-            QCOMPARE(d->findChild<QLineEdit*>("folderPath")->text(), first);
+            QCOMPARE(d->findChild<QLineEdit*>("folderPath")->text(), QDir::toNativeSeparators(first));
             pick(d, "viewTheme", 2); pick(d, "viewZoom", 4); pick(d, "viewPanelSide", 1);
             d->findChild<QPushButton*>("save")->click();
         });
