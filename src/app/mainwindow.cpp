@@ -130,6 +130,23 @@ void MainWindow::restoreSession(const QStringList& files) {
     if (windows.isEmpty()) newWorkbook();
     if (!ok && !windows.isEmpty()) windows.first()->say(tr("%1. See Preferences in the File menu").arg(why));
 }
+void MainWindow::quitAll() {
+    QStringList open;
+    for (auto* w : windows) if (!w->isEmptyDraft()) open << w->path_;
+    saveSession(open);
+    quitting = true;
+    QApplication::closeAllWindows();
+}
+void MainWindow::askProfile() {
+    Profile p;
+    // A folder or file that can't be read is a problem of its own, and not a reason to keep anyone out
+    if (!Prefs::profile(p, nullptr) || !(p.name.empty() || p.email.empty()) || windows.isEmpty()) return;
+    QTimer::singleShot(0, windows.first(), [w = windows.first()] {
+        ProfileDialog d(w, true);
+        if (d.exec() == QDialog::Accepted) w->say(tr("Profile saved"));
+        else if (!d.stuck()) quitAll();
+    });
+}
 void MainWindow::applyTheme(int mode) {
     theme_ = mode;
     Theme::apply(mode);
@@ -827,13 +844,7 @@ void MainWindow::buildMenus() {
     }));
     file->addSeparator();
     file->addAction(act("", tr("&Close window"), QKeySequence::Close, [this] { close(); }));
-    auto* quit = act("", tr("&Quit"), QKeySequence("Ctrl+Q"), [] {
-        QStringList open;
-        for (auto* w : windows) if (!w->isEmptyDraft()) open << w->path_;
-        saveSession(open);
-        quitting = true;
-        QApplication::closeAllWindows();
-    });
+    auto* quit = act("", tr("&Quit"), QKeySequence("Ctrl+Q"), [] { quitAll(); });
     quit->setMenuRole(QAction::QuitRole);
     file->addAction(quit);
 
