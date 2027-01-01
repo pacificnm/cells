@@ -48,6 +48,7 @@
 #include "functionspanel.h"
 #include "gridview.h"
 #include "interfaceview.h"
+#include "parts.h"
 #include "profiledialog.h"
 #include "striplabel.h"
 #include "theme.h"
@@ -69,7 +70,7 @@ static QString clean(const QString& p) { return QDir::cleanPath(QFileInfo(p).abs
 static void remember(const QString& path) {
     QSettings s;
     QStringList l = s.value("recent").toStringList();
-    l.removeAll(path);
+    l.removeIf([&](const QString& p) { return samePath(p, path); });
     l.prepend(path);
     s.setValue("recent", l.mid(0, 10));
 }
@@ -87,7 +88,7 @@ MainWindow* MainWindow::newWorkbook() {
 MainWindow* MainWindow::openWorkbook(const QString& file, bool quiet) {
     const QString path = clean(file);
     if (isExcelFile(ss(path))) return importWorkbook(path);
-    for (auto* w : windows) if (w->path_ == path) { w->raise(); w->activateWindow(); return w; }
+    for (auto* w : windows) if (samePath(w->path_, path)) { w->raise(); w->activateWindow(); return w; }
     auto* now = qobject_cast<MainWindow*>(qApp->activeWindow());
     MainWindow* w = now && now->isEmptyDraft() ? now : new MainWindow;
     if (!w->load(path, quiet)) { if (w != now) delete w; return nullptr; }
@@ -485,7 +486,7 @@ void MainWindow::attach(std::unique_ptr<Workbook> wb, const QString& path) {
     faces_->setWorkbook(wb.get());
     std::swap(wb_, wb);
     path_ = path;
-    draft_ = path.startsWith(clean(draftsDir()) + "/");
+    draft_ = path.startsWith(clean(draftsDir()) + "/", kPathCase);
     clip_.reset();
     for (auto* e : {bar_, grid_->editor()}) e->setEngine(&wb_->engine());
     panel_->setWorkbook(wb_.get());
@@ -547,8 +548,8 @@ bool MainWindow::load(const QString& file, bool quiet) {
 }
 bool MainWindow::saveTo(const QString& file) {
     const QString path = clean(file);
-    if (path == path_) return true;
-    for (auto* w : windows) if (w->path_ == path) { QMessageBox::information(this, tr("Save as"), tr("That workbook is open in another window. Close it first, or choose another name.")); return false; }
+    if (samePath(path, path_)) return true;
+    for (auto* w : windows) if (samePath(w->path_, path)) { QMessageBox::information(this, tr("Save as"), tr("That workbook is open in another window. Close it first, or choose another name.")); return false; }
     if (!commitEdit()) return false;
     std::string why;
     if (!wb_->saveAs(ss(path), &why)) { QMessageBox::warning(this, tr("Not saved"), qs(why)); return false; }
@@ -831,7 +832,7 @@ void MainWindow::buildMenus() {
         const QString p = QFileDialog::getSaveFileName(this, tr("Save a copy"), folderNow() + "/" + tr("%1 copy").arg(QFileInfo(path_).completeBaseName()) + ".cells", tr("Cells workbook (*.cells)"));
         std::string why;
         if (p.isEmpty()) return;
-        if (clean(p) == path_) { QMessageBox::information(this, tr("Save a copy"), tr("Choose a different name for the copy.")); return; }
+        if (samePath(clean(p), path_)) { QMessageBox::information(this, tr("Save a copy"), tr("Choose a different name for the copy.")); return; }
         if (wb_->saveCopy(ss(p.endsWith(".cells") ? p : p + ".cells"), &why)) say(tr("Copy saved"));
         else QMessageBox::warning(this, tr("Not saved"), qs(why));
     }));

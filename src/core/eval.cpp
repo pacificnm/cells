@@ -330,7 +330,7 @@ Op vhlookup(Args& a, bool vertical) {
 double serialArg(double s) { if (s < 0 || s >= 2958466) stop(Err::Num); return std::floor(s); }
 double addMonths(double serial, int months, bool end) {
     const Ymd d = dateFromSerial(serialArg(serial));
-    const long t = long(d.y) * 12 + d.m - 1 + months;
+    const int64_t t = int64_t(d.y) * 12 + d.m - 1 + months;
     if (t < 1900 * 12 || t >= 10000L * 12) stop(Err::Num);
     const int y = int(t / 12), m = int(t % 12) + 1, last = daysInMonth(y, m);
     return serialFromDate(y, m, end ? last : std::min(d.d, last));
@@ -673,7 +673,7 @@ static std::vector<Entry> firstFunctions() {
             const int m = a.whole(1), d = a.whole(2);
             if (y >= 0 && y < 1900) y += 1900;
             if (y < 1900 || y > 9999 || std::abs(m) > 120000 || std::abs(d) > 4000000) stop(Err::Num);
-            const long t = long(y) * 12 + m - 1;
+            const int64_t t = int64_t(y) * 12 + m - 1;
             if (t < 0) stop(Err::Num);
             const double s = serialFromDate(y, m, d);
             if (s < 0 || s >= 2958466) stop(Err::Num);

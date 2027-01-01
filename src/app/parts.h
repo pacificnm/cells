@@ -36,6 +36,13 @@ QImage readPicture(QIODevice* d);  // a PNG or JPEG
 QImage picture(const cells::Picture& p);
 cells::Picture loadPicture(const QString& file, bool cover);  // made smaller if it is large; null if it can't be used
 QIcon dot(int color, qreal dpr);
+// Windows doesn't tell Orders.cells from orders.cells
+#ifdef Q_OS_WIN
+constexpr Qt::CaseSensitivity kPathCase = Qt::CaseInsensitive;
+#else
+constexpr Qt::CaseSensitivity kPathCase = Qt::CaseSensitive;
+#endif
+inline bool samePath(const QString& a, const QString& b) { return !a.compare(b, kPathCase); }
 QWidget* richTools(RichEdit* e);   // buttons for formatting the text in it
 RichEdit* richBox(const std::string& plain, const std::string& rich, const QFont& base, int height);
 void inert(QWidget* w);            // a picture of itself, for the designer

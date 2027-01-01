@@ -89,7 +89,7 @@ static void formats() {
     auto fm = [](double v, const char* f) { return formatValue(Value::number(v), f); };
     EQ(fm(1234.5, "#,##0.00"), "1,234.50"); EQ(fm(-1234.5, "$#,##0.00"), "-$1,234.50"); EQ(fm(0.5, "0%"), "50%"); EQ(fm(-5, "0;(0)"), "(5)"); EQ(fm(0, "0;-0;\"zero\""), "zero"); EQ(fm(1234567, "0.0,,\"M\""), "1.2M");
     EQ(fm(0.05, ".00"), ".05"); EQ(fm(5, "000"), "005"); EQ(fm(12345, "0.00E+00"), "1.23E+04"); EQ(fm(1.005, "0.00"), "1.01"); EQ(fm(-0.001, "0.00"), "0.00"); EQ(fm(1e15, "#,##0"), "1,000,000,000,000,000");
-    EQ(fm(46401.604166666664, "m/d/yyyy h:mm AM/PM"), "1/14/2027 2:30 PM"); EQ(fm(1.5, "[h]:mm"), "36:00"); EQ(fm(0.999999999, "h:mm:ss"), "0:00:00"); EQ(fm(46401, "yy-mm-dd ddd"), "27-01-14 Thu");
+    EQ(fm(46401.604166666664, "m/d/yyyy h:mm AM/PM"), "1/14/2027 2:30 PM"); EQ(fm(1.5, "[h]:mm"), "36:00"); EQ(fm(46023, "[s]"), "3976387200"); EQ(fm(2958465, "[m]"), "4260189600"); EQ(fm(0.999999999, "h:mm:ss"), "0:00:00"); EQ(fm(46401, "yy-mm-dd ddd"), "27-01-14 Thu");
     EQ(fm(123456789012.0, ""), "1.23457E+11"); EQ(fm(0.1 + 0.2, ""), "0.3"); EQ(fm(1.0 / 3, ""), "0.333333333"); EQ(fm(1e-10, ""), "1E-10"); EQ(fm(-1.0 / 3, ""), "-0.333333333"); EQ(fm(100000, ""), "100000");
     EQ(changeDecimals("$#,##0", 1), "$#,##0.0"); EQ(changeDecimals("0.0%", -1), "0%"); EQ(changeDecimals("", 1), "0.0");
     // Formats that Excel workbooks use
@@ -148,6 +148,7 @@ static void blocks() {
     t.set("J1", "=F3+1"); t.set("F9", "=SEQUENCE(J1)"); EQ(t.get("F14"), "6"); t.set("B4", "2"); EQ(t.get("F11"), "3"); EQ(t.get("F12"), ""); t.set("F9", "");
     t.set("L1", "=SEQUENCE(L2)"); OK(t.raw("L1") != ""); t.set("L1", ""); t.set("M1", "=SEQUENCE(COUNT(M1:M9)+2)"); OK(t.raw("M1")[0] == '#'); t.set("M1", "");
     // Cells read as they are picked
+    F("=OFFSET(A1,2000000000,0,2000000000)", "#REF!");
     t.set("N1", "4"); t.set("N2", "=OFFSET(N1,0,0)*2"); t.set("N3", "=INDIRECT(\"N\"&2)+1"); EQ(t.raw("N3"), "9"); t.set("N1", "5"); EQ(t.raw("N2"), "10"); EQ(t.raw("N3"), "11"); t.set("N4", "=SUM(OFFSET(N1,0,0,3))"); EQ(t.raw("N4"), "26"); t.set("N1", "1"); EQ(t.raw("N4"), "6");
     t.set("P1", "1"); t.set("P2", "2"); t.set("P3", "=SUBTOTAL(9,P1:P2)"); t.set("P4", "=SUBTOTAL(109,P1:P3)"); EQ(t.raw("P4"), "3"); w.setSize(t.a, true, 0, 0, 0); EQ(t.raw("P4"), "2"); EQ(t.raw("P3"), "3"); w.undo(); EQ(t.raw("P4"), "3");
     t.set("Q1", "=ROW()&\",\"&COLUMN()"); EQ(t.raw("Q1"), "1,17"); t.set("Q2", "=@B1:B4"); EQ(t.raw("Q2"), "1"); EQ(t.in("Q2"), "=@B1:B4"); t.set("Q3", "=FORMULATEXT(Q2)"); EQ(t.raw("Q3"), "=@B1:B4"); t.set("Q4", "=CELL(\"address\",B2)"); EQ(t.raw("Q4"), "$B$2");

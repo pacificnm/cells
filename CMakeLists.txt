@@ -44,7 +44,7 @@ add_library(cells_core STATIC
 target_include_directories(cells_core PUBLIC src/core)
 target_link_libraries(cells_core PUBLIC cells_quickjs SQLite::SQLite3 Threads::Threads ZLIB::ZLIB)
 if(MSVC)
-  target_compile_options(cells_core PRIVATE /W4 /utf-8 /wd4244 /wd4267 /wd4996)
+  target_compile_options(cells_core PUBLIC /utf-8 PRIVATE /W4 /wd4244 /wd4267 /wd4996)  # /utf-8 also for what uses it, such as the tests
 else()
   target_compile_options(cells_core PRIVATE -Wall -Wextra)
 endif()
