@@ -42,7 +42,8 @@ protected:
 class ProfileDialog : public FitDialog {
     Q_OBJECT
 public:
-    explicit ProfileDialog(QWidget* parent);
+    explicit ProfileDialog(QWidget* parent, bool first = false);  // first: Cells has just started, and needs one
+    bool stuck() const { return stuck_; }  // it couldn't be saved
     bool usePicture(const QString& file);
     void accept() override;
 
@@ -51,7 +52,8 @@ private:
     cells::Profile now_;
     QLabel *face_, *note_;
     QLineEdit *name_, *email_;
-    QPushButton* remove_;
+    QPushButton *remove_, *cancel_;
+    bool first_, stuck_ = false;
 };
 
 class PreferencesDialog : public FitDialog {

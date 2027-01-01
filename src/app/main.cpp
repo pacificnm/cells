@@ -27,5 +27,6 @@ int main(int argc, char** argv) {
     QNetworkProxyFactory::setUseSystemConfiguration(true);
     MainWindow::applyTheme(Prefs::view().theme);
     MainWindow::restoreSession(App::arguments().mid(1));
+    MainWindow::askProfile();
     return app.exec();
 }

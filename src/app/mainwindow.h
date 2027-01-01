@@ -40,6 +40,8 @@ public:
     static MainWindow* openWorkbook(const QString& path, bool quiet = false); // a window for this file, or null
     static void restoreSession(const QStringList& files); // at startup
     static void applyTheme(int mode);
+    static void askProfile();  // soon, if this person has no name or email address yet
+    static void quitAll();
 
     static MainWindow* importWorkbook(const QString& path);  // brings an Excel file into a new workbook, or null
     bool load(const QString& path, bool quiet = false);  // quiet: say nothing if it's open elsewhere
