@@ -2,6 +2,8 @@
 #pragma once
 #include <memory>
 #include <optional>
+#include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -93,6 +95,14 @@ public:
     // Turns what the column holds into this type where it can, and leaves the rest. Returns how many
     // cells don't fit. `renamed` has new names for options, by their old ones.
     int setColumnType(int sheet, int col, ColumnType t, const std::map<std::string, std::string>& renamed = {});
+    // Columns beside a link column that show these columns of the sheet it links to. Returns where they are.
+    std::vector<int> addLookups(int sheet, int link, std::vector<int> shows);
+    std::vector<int> lookupsOf(int sheet, int link) const;  // the columns that go through this link
+    // What a column looks and sorts like: its own type, or for a lookup that of the column it shows. Null if it has none,
+    // and for a lookup of a column without a type, one that is Kind::Any. Good until the next change.
+    const ColumnType* lookType(int sheet, int col) const;
+    const ColumnType* lookAt(int sheet, int r, int c) const { return typeAt(sheet, r, c) ? lookType(sheet, c) : nullptr; }
+    std::string lookupText(int sheet, int col) const;       // "Price in Products, through Item"; empty if something is gone
     int addRow(int sheet, const std::string& name);  // below the others, with this in its primary column
     void setPrimary(int sheet, int col);  // links to this sheet change to the names in that column
     void setFreeze(int sheet, int rows, int cols);
@@ -186,6 +196,11 @@ private:
     bool holdsRows(const Sheet& s, const Range& g) const;  // whether those columns have all that the rows hold
     int lastNeeded(const Sheet& from, const Range& g, int sheet, int at) const;
     void roomForSpills(const std::vector<int>& sheets);
+    void remapLookups(const std::function<int(int)>& fn, int target);  // columns of that sheet have new numbers
+    bool anyLookups() const;
+    void clearLookups();  // no formulas where a lookup goes
+    bool fillLookups(std::vector<CellKey>& seeds, bool stuck);  // gives the cells that changed
+    void noteCol(int sheet, int col) { if (lookups_ && lastCol_ != std::pair(sheet, col)) moved_.insert(lastCol_ = {sheet, col}); }
     void fitTypes();  // changed cells follow the type of their column
     void followNames();  // links follow a row whose name changed
     Value linkValue(const ColumnType& t, const Value& v, const std::string& shown) const;
@@ -217,6 +232,12 @@ private:
 
     mutable std::unordered_map<int, std::shared_ptr<const Names>> names_;  // worked out when needed
 
+    mutable std::map<std::pair<int, int>, ColumnType> looks_;  // see lookType
+    // While values are brought up to date: whether there are lookups, whether all of them have to be worked out, the
+    // columns with new values, and the lookups that somebody wrote in
+    bool lookups_ = false, lookAll_ = false;
+    std::set<std::pair<int, int>> moved_, written_;
+    std::pair<int, int> lastCol_{0, 0};
     bool noLogs_ = false;  // the file is from before 0.20
     RowLog::Name person_;
     int depth_ = 0;

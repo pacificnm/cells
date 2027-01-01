@@ -139,10 +139,10 @@ std::vector<int> pageRows(const Workbook& wb, const Page& p, const std::string& 
         });
     }
     if (p.sortCol >= 0) {
-        const auto t = s->colType.find(p.sortCol);
+        const ColumnType* t = wb.lookType(p.sheet, p.sortCol);
         std::vector<std::pair<Value, int>> keys;
         keys.reserve(rows.size());
-        for (int r : rows) { const Value& v = s->at(r, p.sortCol).value; keys.emplace_back(t == s->colType.end() ? v : t->second.order(v), r); }
+        for (int r : rows) { const Value& v = s->at(r, p.sortCol).value; keys.emplace_back(t ? t->order(v) : v, r); }
         std::stable_sort(keys.begin(), keys.end(), [&](auto& a, auto& b) {
             if (a.first.isBlank() || b.first.isBlank()) return !a.first.isBlank() && b.first.isBlank();  // blanks last, either way
             const int d = compareValues(a.first, b.first);

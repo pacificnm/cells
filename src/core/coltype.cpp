@@ -11,7 +11,7 @@
 
 namespace cells {
 
-static const char* const kNames[kKindCount] = {"any", "text", "select", "multi_select", "long_text", "date", "checkbox", "phone", "email", "url", "currency", "percent", "whole_number", "decimal", "link", "created", "created_by", "last_modified", "modified_by"};
+static const char* const kNames[kKindCount] = {"any", "text", "select", "multi_select", "long_text", "date", "checkbox", "phone", "email", "url", "currency", "percent", "whole_number", "decimal", "link", "created", "created_by", "last_modified", "modified_by", "lookup"};
 const char* kindName(Kind k) { return kNames[int(k)]; }
 bool kindFromName(const std::string& s, Kind& out) {
     for (int i = 0; i < kKindCount; ++i) if (s == kNames[i]) { out = Kind(i); return true; }
@@ -70,8 +70,16 @@ static std::optional<double> readNumber(const std::string& text, const std::stri
     const auto n = textToNumber(t, &f);
     return n && !isDateFormat(f) ? n : std::nullopt;
 }
-std::string ColumnType::settings() const { return kind == Kind::Link ? std::to_string(target) + (many ? ",many" : "") : format; }
+std::string ColumnType::settings() const {
+    if (kind == Kind::Lookup) return std::to_string(target) + "," + std::to_string(via) + "," + std::to_string(show);
+    return kind == Kind::Link ? std::to_string(target) + (many ? ",many" : "") : format;
+}
 void ColumnType::setSettings(const std::string& s) {
+    if (kind == Kind::Lookup) {
+        if (std::sscanf(s.c_str(), "%d,%d,%d", &target, &via, &show) != 3) target = 0, via = show = -1;
+        target = std::max(0, target); via = std::clamp(via, -1, kMaxCols - 1); show = std::clamp(show, -1, kMaxCols - 1);
+        return;
+    }
     if (kind != Kind::Link) { format = s; return; }
     target = std::max(0, std::atoi(s.c_str()));
     many = s.find(",many") != s.npos;
@@ -402,7 +410,7 @@ Value ColumnType::order(const Value& v) const {
 }
 void ColumnType::tidy() {
     if (!picks()) options.clear();
-    if (kind != Kind::Link) { target = 0; many = false; }
+    if (kind != Kind::Link) { if (kind != Kind::Lookup) target = 0, via = show = -1; many = false; } else via = show = -1;
     if (numeric()) setLook(look()); else if (!dated() && kind != Kind::Phone) format.clear();
     if (filled()) { rules = {}; if (dated() && !isDateFormat(format)) format = "m/d/yyyy h:mm AM/PM"; }
     if (kind == Kind::Date && !isDateFormat(format)) format = "m/d/yyyy";

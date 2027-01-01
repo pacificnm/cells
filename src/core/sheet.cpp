@@ -155,6 +155,7 @@ void Sheet::shift(bool rows, int at, int count) {
         shiftMap(colAbout, at, count, kMaxCols);
         shiftMap(colType, at, count, kMaxCols);
         const auto to = [&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; };
+        for (auto& [c, t] : colType) if (t.kind == Kind::Lookup && t.via >= 0) t.via = to(t.via);
         view.remap(to);
         remapForms(forms, to);
         if (at >= colCount()) return;

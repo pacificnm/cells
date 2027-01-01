@@ -93,6 +93,7 @@ public:
     const ColumnType* rulesAt(int r, int c) const; // the column's type if it has rules, also when it can hold anything
     bool rowUsed(int r) const;
     bool filledCol(int c) const { const auto i = colType.find(c); return i != colType.end() && i->second.filled(); }
+    bool lookupCol(int c) const { const auto i = colType.find(c); return i != colType.end() && i->second.kind == Kind::Lookup; }
     bool rowHeld(int r) const;          // whether a person put something in the row
     const RowLog& logAt(int r) const;
     void setLog(int r, RowLog l);

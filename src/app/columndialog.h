@@ -10,6 +10,7 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
@@ -26,6 +27,7 @@ public:
     QString about() const;  // the description
     void editAbout();       // starts there
     void setKind(cells::Kind k);
+    std::vector<int> lookups() const;  // for links: columns of the other sheet to add beside it
     bool primary() const;  // whether it should be the sheet's primary column
 
 protected:
@@ -39,6 +41,8 @@ private:
     void fitDetails();  // as many lines as the description needs, up to a few
     void check();       // says what will happen to the cells
     void addOption();
+    void listShown();   // the columns a lookup can show
+    void listPicks();
     void showLook(const cells::NumberLook& l);
     const cells::Workbook& wb_;
     int sheet_, col_;
@@ -46,14 +50,29 @@ private:
     std::vector<Row> rows_;
     QLineEdit *title_, *least_, *most_, *domains_;
     QPlainTextEdit* details_;
-    QComboBox *kind_, *date_, *phone_, *symbol_, *negative_, *target_;
+    QComboBox *kind_, *date_, *phone_, *symbol_, *negative_, *target_, *via_, *show_;
     QSpinBox* decimals_;
     QCheckBox *time_, *commas_, *many_, *primary_, *required_, *strict_;
-    QWidget *optionPart_, *datePart_, *phonePart_, *numberPart_, *moneyPart_, *linkPart_, *limitPart_, *domainPart_;
+    QWidget *optionPart_, *datePart_, *phonePart_, *numberPart_, *moneyPart_, *linkPart_, *lookupPart_, *limitPart_, *domainPart_;
     QLabel *leastName_, *mostName_;
     cells::Limits limits_ = cells::Limits::None;                          // what the limits are about now
     std::map<cells::Limits, std::pair<QString, QString>> typed_;          // limits of other types, in case the person goes back
     QScrollArea* scroll_;
     QLabel *about_, *note_, *sample_, *names_;
     QPushButton* save_;
+    QListWidget* picks_;
+    QLabel* picksName_;
 };
+
+// Ticks columns of the sheet that a link column links to, to show them beside it.
+class LookupDialog : public QDialog {
+    Q_OBJECT
+public:
+    LookupDialog(QWidget* parent, const cells::Workbook& wb, int sheet, int link);
+    std::vector<int> lookups() const;
+
+private:
+    QListWidget* picks_;
+};
+
+int makeColumn(cells::Workbook& wb, int sheet, int col, cells::ColumnType& t, std::vector<int>& lookups);  // where it is

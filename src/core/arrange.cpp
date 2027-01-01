@@ -170,9 +170,9 @@ struct Test {
             case Match::IsNot: return blank || !same(r, v);
             case Match::AnyOf: case Match::NoneOf: {
                 bool in = !blank && std::find(any.begin(), any.end(), shown(r)) != any.end();
-                if (const ColumnType* t = s.typeAt(r, col); !blank && !in && t && t->kind == Kind::Link)
+                if (const ColumnType* t = wb.lookAt(s.id, r, col); !blank && !in && t && t->kind == Kind::Link)
                     for (auto& p : wb.linkParts(*t, text(r))) in = in || std::find(any.begin(), any.end(), lower(oneLine(p.name))) != any.end();
-                if (const ColumnType* t = s.typeAt(r, col); !blank && !in && t && t->kind == Kind::MultiSelect)
+                if (const ColumnType* t = wb.lookAt(s.id, r, col); !blank && !in && t && t->kind == Kind::MultiSelect)
                     for (auto& p : t->parts(text(r))) in = in || std::find(any.begin(), any.end(), lower(oneLine(p))) != any.end();
                 return in == (op == Match::AnyOf);
             }
@@ -298,7 +298,7 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
             else if (Value& have = keys[k][it->second].value; have.isNumber() && val.isNumber() && val.num() < have.num()) have = val;
             of[k][i] = it->second;
         }
-        if (const auto t = s->colType.find(c); t != s->colType.end()) for (auto& key : keys[k]) key.value = t->second.order(key.value);
+        if (const ColumnType* t = wb.lookType(id, c)) for (auto& key : keys[k]) key.value = t->order(key.value);
         std::vector<int> order(keys[k].size());
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(), [&](int x, int y) {
@@ -321,8 +321,8 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
             const std::string low = lower(key.label);
             const auto it = auto_.find(low);
             key.color = it == auto_.end() ? kNoGroupColor : it->second;
-            if (const auto t = s->colType.find(c); t != s->colType.end() && t->second.picks())  // an option brings its own
-                if (const auto p = t->second.parts(key.label); !p.empty()) if (const int i = t->second.option(p[0]); i >= 0) key.color = t->second.options[i].color;
+            if (const ColumnType* t = wb.lookType(id, c); t && t->picks())  // an option brings its own
+                if (const auto p = t->parts(key.label); !p.empty()) if (const int i = t->option(p[0]); i >= 0) key.color = t->options[i].color;
             for (auto& p : v.colors) if (p.col == c && p.value == low) { key.color = p.color; key.picked = true; }
         }
     }
@@ -440,7 +440,7 @@ CalcResult calculate(const Workbook& wb, int id, const int* rows, int count, int
     if (!std::isfinite(r)) { out.error = "#NUM!"; return out; }
     // It looks like the numbers it comes from, with decimals where whole numbers give a fraction
     std::string f = wb.formatAt(*s, first, col);
-    const ColumnType* t = s->typeAt(first, col);
+    const ColumnType* t = wb.lookAt(id, first, col);
     if (t && t->kind == Kind::Whole) f = t->format;
     if (isDateFormat(f) && calc != Calc::Min && calc != Calc::Max) f.clear();
     const bool general = f.empty() || f == "General" || f == "@";
@@ -465,7 +465,7 @@ SummaryText summarize(const Workbook& wb, int id, const int* rows, int count, in
 
 ColumnKind columnKind(const Workbook& wb, int id, int col) {
     const Sheet* s = wb.sheet(id);
-    if (s) if (const auto t = s->colType.find(col); t != s->colType.end() && t->second.kind != Kind::Any) return t->second.dated() ? ColumnKind::Date : t->second.kind == Kind::Checkbox ? ColumnKind::Bool : t->second.numeric() ? ColumnKind::Number : ColumnKind::Text;
+    if (const ColumnType* t = wb.lookType(id, col); t && t->kind != Kind::Any) return t->dated() ? ColumnKind::Date : t->kind == Kind::Checkbox ? ColumnKind::Bool : t->numeric() ? ColumnKind::Number : ColumnKind::Text;
     int n = 0, nums = 0, dates = 0, bools = 0;
     if (s) for (int r = s->nameRows, e = s->colRowBound(col); r < e && n < 1000; ++r) {
         const Value& v = s->at(r, col).value;
@@ -483,9 +483,9 @@ std::vector<std::string> columnChoices(const Workbook& wb, int id, int col, size
     std::unordered_map<std::string, size_t> seen;
     std::vector<std::pair<Value, std::string>> v;
     const Sheet* s = wb.sheet(id);
-    const auto type = s ? s->colType.find(col) : std::map<int, ColumnType>::const_iterator();
-    const ColumnType* t = s && type != s->colType.end() && type->second.picks() ? &type->second : nullptr;
-    const ColumnType* link = s && type != s->colType.end() && type->second.kind == Kind::Link ? &type->second : nullptr;
+    const ColumnType* type = wb.lookType(id, col);
+    const ColumnType* t = type && type->picks() ? type : nullptr;
+    const ColumnType* link = type && type->kind == Kind::Link ? type : nullptr;
     std::vector<std::string> named;  // options come first, in their own order
     if (t) for (auto& o : t->options) if (seen.try_emplace(lower(o.name), 0).second) named.push_back(o.name);
     if (s) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {

@@ -922,7 +922,7 @@ void InterfaceView::sideForRows(QVBoxLayout* v, const Page& p) {
     };
     const auto any = [](int) { return true; };
     const auto dates = [&](int c) { return formType(*wb_, p.sheet, c).dated(); };
-    const auto picks = [&](int c) { const auto t = s->colType.find(c); return t != s->colType.end() && t->second.kind == Kind::Select; };
+    const auto picks = [&](int c) { const auto* t = wb_->lookType(p.sheet, c); return t && t->kind == Kind::Select; };
     if (p.kind == PageKind::Calendar) {
         column(tr("Date"), "faceDate", p.dateCol, {}, dates, [](Page& p, int c) { p.dateCol = c; });
         column(tr("Last day, for rows that take longer"), "faceEnd", p.endCol, tr("None"), dates, [](Page& p, int c) { p.endCol = c; });
@@ -1418,8 +1418,8 @@ void InterfaceView::sideForChart(QVBoxLayout* v, const Page& p) {
     m.pick(tr("Width"), "chartWide", {tr("A quarter of the page"), tr("A third"), tr("Half"), tr("Two thirds"), tr("Three quarters"), tr("All of it")}, wide, [put, w = std::vector<int>(std::begin(wides), std::end(wides))](int k) { put([n = w[k]](Chart& c) { c.wide = n; }); });
     if (!number) m.pick(tr("Height"), "chartTall", {tr("Small"), tr("Medium"), tr("Large")}, c.tall, [put](int k) { put([k](Chart& c) { c.tall = k; }); });
     const Sheet* s = wb_->sheet(c.sheet);
-    const auto t = s ? s->colType.find(c.by) : std::map<int, ColumnType>::const_iterator();
-    const bool options = s && c.bars() && c.split < 0 && c.measures.size() == 1 && t != s->colType.end() && t->second.picks();
+    const ColumnType* t = wb_->lookType(c.sheet, c.by);
+    const bool options = s && c.bars() && c.split < 0 && c.measures.size() == 1 && t && t->picks();
     if (options) m.tick(tr("Use the colors of the options"), "chartTint", c.tint, [put](bool y) { put([y](Chart& c) { c.tint = y; }); });
     if (c.split < 0 && !c.pie() && !(options && c.tint) && !(number && c.target.empty())) {
         auto* b = m.pick(tr("Color"), "chartColor", {tr("Blue"), tr("Orange"), tr("Aqua"), tr("Yellow"), tr("Pink"), tr("Green"), tr("Violet"), tr("Red")}, c.color, [put](int k) { put([k](Chart& c) { c.color = k; }); });

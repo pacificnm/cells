@@ -48,14 +48,14 @@ static bool putRowColumns(const Workbook& wb, Sheet& s) {
 }
 int Workbook::rowColumnsAt(int id) const {
     const Sheet* s = sheet(id);
-    if (!s || s->colType.empty() || !s->colType.rbegin()->second.filled()) return -1;
+    if (!s || s->colType.empty() || !s->colType.rbegin()->second.stamped()) return -1;
     const int last = s->colType.rbegin()->first;
     if ((!s->colTitle.empty() && s->colTitle.rbegin()->first > last) || (!s->colAbout.empty() && s->colAbout.rbegin()->first > last)) return -1;
     bool after = false;
     if (s->colCount() > last + 1) s->each({0, last + 1, kMaxRows - 1, kMaxCols - 1}, [&](int, int, const Cell& x) { after = after || !x.value.isBlank() || x.formula; });
     if (after) return -1;
     int at = last;
-    while (at > 0 && s->filledCol(at - 1)) --at;
+    while (at > 0 && s->filledCol(at - 1) && !s->lookupCol(at - 1)) --at;
     return at;
 }
 void Workbook::makeRoom(int id, int col) {
@@ -112,9 +112,9 @@ void Workbook::fillRowColumns() {
         if (i == sheets_.end()) continue;
         Sheet& s = *i->second;
         std::map<int, Kind> cols, had;
-        for (auto& [c, t] : s.colType) if (t.filled()) cols[c] = t.kind;
+        for (auto& [c, t] : s.colType) if (t.stamped()) cols[c] = t.kind;
         if (cols.empty()) continue;
-        if (snap.before) for (auto& [c, t] : snap.before->colType) if (t.filled()) had[c] = t.kind;
+        if (snap.before) for (auto& [c, t] : snap.before->colType) if (t.stamped()) had[c] = t.kind;
         std::vector<bool> hit(std::max(s.rowBound(), s.logBound()), !snap.before || cols != had);
         if (snap.before && cols == had) {
             Sheet::diffLogs(*snap.before, s, [&](int r, const RowLog&) { if (size_t(r) < hit.size()) hit[r] = true; });
@@ -245,11 +245,12 @@ Sheet* Workbook::touch(int id) {
     const auto i = sheets_.find(id);
     if (i == sheets_.end()) return nullptr;
     names_.clear();
+    looks_.clear();
     if (!step_.sheets.count(id)) step_.sheets[id].before = std::make_shared<Sheet>(*i->second);
     return i->second.get();
 }
 void Workbook::commit() {
-    if (depth_ == 1) { fitTypes(); noteRows(); followNames(); fillRowColumns(); }
+    if (depth_ == 1) { fitTypes(); clearLookups(); noteRows(); followNames(); fillRowColumns(); }
     if (--depth_) return;
     Step s = std::move(step_);
     step_ = {};
@@ -333,10 +334,16 @@ int Workbook::redo() {
 void Workbook::settle(const std::unordered_map<int, std::shared_ptr<const Sheet>>& before, bool structure) {
     static const Sheet none;
     std::vector<CellKey> seeds, gone;
+    names_.clear();
+    looks_.clear();
+    lookups_ = anyLookups();
+    lookAll_ = lookAll_ || structure;
     for (auto& [id, old] : before) {
         const Sheet* now = sheet(id);
+        lookAll_ = lookAll_ || !old || !now || !old->sameLayout(*now);
         const auto* spills = now && !now->spills.empty() ? &now->spills : nullptr;
         Sheet::diff(old ? *old : none, now ? *now : none, [&, id = id](int r, int c, const Cell& a, const Cell& b) {
+            if (lookups_ && (a.style != b.style || !(a.sameContent(b) && a.value == b.value))) { noteCol(id, c); if (now && now->lookupCol(c)) written_.insert({id, c}); }
             if (a.sameContent(b) && a.value == b.value && a.spilled == b.spilled) return;
             const CellKey k = key(id, r, c);
             if (spills) for (auto& [at, sp] : *spills) {
@@ -383,7 +390,7 @@ int Workbook::duplicateSheet(int id) {
     s->id = nextSheet_++;
     s->name = src->name + " copy";
     for (int i = 2; sheetByName(s->name); ++i) s->name = src->name + " copy " + std::to_string(i);
-    for (auto& [c, t] : s->colType) if (t.kind == Kind::Link && t.target == id) t.target = s->id;  // rows that link to each other
+    for (auto& [c, t] : s->colType) if ((t.kind == Kind::Link || t.kind == Kind::Lookup) && t.target == id) t.target = s->id;  // rows that link to each other
     step_.sheets[s->id].base = std::make_shared<Sheet>(*s);  // its rows keep their history
     order_.insert(std::find(order_.begin(), order_.end(), id) + 1, s->id);
     sheets_[s->id] = s;
@@ -429,6 +436,10 @@ std::optional<std::string> Workbook::setInput(int id, int r, int c, const std::s
     const int own = rowColumnsAt(id);
     const bool filled = s->filledCol(c) && r >= s->nameRows;
     if (filled && text.empty()) return {};
+    if (filled && s->lookupCol(c)) {
+        const std::string from = lookupText(id, c);
+        return from.empty() ? "This column is a lookup, so nothing can be typed in it." : "This shows " + from + ". Change it there.";
+    }
     if (!text.empty() && (filled || (own >= 0 && c >= own))) {
         if (filled && (own < 0 || (c > own && !s->at(r, c).value.isBlank()) || s->colType.rbegin()->first + c - own + 1 >= kMaxCols)) return "Cells fills in this column by itself.";
         if (s->colType.rbegin()->first + c - own + 1 < kMaxCols) {
@@ -504,7 +515,7 @@ void Workbook::clear(int id, const Range& g) {
     begin();
     if (Sheet* s = touch(id)) {
         std::vector<std::pair<int, int>> hit;
-        s->each(g, [&](int r, int c, const Cell& x) { if (x.formula || !x.value.isBlank()) hit.emplace_back(r, c); });
+        s->each(g, [&](int r, int c, const Cell& x) { if (x.formula || (!x.value.isBlank() && !(s->lookupCol(c) && r >= s->nameRows))) hit.emplace_back(r, c); });
         for (auto [r, c] : hit) { Cell& x = s->edit(r, c); x.value = Value(); x.formula = nullptr; x.rich = nullptr; x.spilled = false; }
     }
     commit();
@@ -727,6 +738,174 @@ void Workbook::fitTypes() {
     }
 }
 
+// ---- lookups: columns of the rows that a link column links to ----
+
+// They are worked out with the formulas: in recalc(), after each time round, until nothing changes any more.
+bool Workbook::anyLookups() const {
+    for (auto& [id, s] : sheets_) for (auto& [c, t] : s->colType) if (t.kind == Kind::Lookup) return true;
+    return false;
+}
+static const ColumnType* linkOfLookup(const Workbook& wb, const Sheet& s, const ColumnType& t) {  // null if something is gone
+    const auto i = s.colType.find(t.via);
+    return i != s.colType.end() && i->second.kind == Kind::Link && i->second.target == t.target && wb.sheet(t.target) && t.show >= 0 ? &i->second : nullptr;
+}
+const ColumnType* Workbook::lookType(int id, int col) const {
+    static const ColumnType any;
+    const Sheet* s = sheet(id);
+    if (!s) return nullptr;
+    const auto i = s->colType.find(col);
+    if (i == s->colType.end()) return nullptr;
+    if (i->second.kind != Kind::Lookup) return &i->second;
+    const auto [have, fresh] = looks_.try_emplace({id, col});  // stays Anything for lookups that go in a circle
+    if (!fresh) return &have->second;
+    const ColumnType* link = linkOfLookup(*this, *s, i->second);
+    const ColumnType* to = link ? lookType(i->second.target, i->second.show) : nullptr;
+    if (!to) return &any;
+    ColumnType t = *to;
+    t.rules = {};
+    if (link->many) {  // one cell can have several
+        if (t.kind == Kind::Select) t.kind = Kind::MultiSelect;
+        else if (t.kind == Kind::Link) t.many = true;
+        else if (!t.picks() && t.kind != Kind::Link && t.kind != Kind::LongText && t.kind != Kind::Text) t = {};
+    }
+    return &(have->second = std::move(t));
+}
+std::string Workbook::lookupText(int id, int col) const {
+    const Sheet* s = sheet(id);
+    const auto i = s ? s->colType.find(col) : std::map<int, ColumnType>::const_iterator();
+    if (!s || i == s->colType.end() || i->second.kind != Kind::Lookup || !linkOfLookup(*this, *s, i->second)) return {};
+    const ColumnType& t = i->second;
+    return columnLabel(*this, t.target, t.show) + " in " + sheetName(t.target) + ", through " + columnLabel(*this, id, t.via);
+}
+std::vector<int> Workbook::lookupsOf(int id, int link) const {
+    std::vector<int> out;
+    if (const Sheet* s = sheet(id)) for (auto& [c, t] : s->colType) if (t.kind == Kind::Lookup && t.via == link) out.push_back(c);
+    return out;
+}
+std::vector<int> Workbook::addLookups(int id, int link, std::vector<int> shows) {
+    const Sheet* s = sheet(id);
+    const auto i = s ? s->colType.find(link) : std::map<int, ColumnType>::const_iterator();
+    if (!s || i == s->colType.end() || i->second.kind != Kind::Link || !sheet(i->second.target)) return {};
+    const int target = i->second.target, n = int(shows.size());
+    int at = link + 1;
+    while (s->lookupCol(at) && s->colType.at(at).via == link) ++at;  // after the ones that are there
+    if (!n || std::max(columnsInUse(*this, id), at) + n > kMaxCols) return {};
+    begin();
+    insertLines(id, false, at, n);
+    std::vector<int> out;
+    for (int k = 0; k < n; ++k) {
+        if (target == id && shows[k] >= at) shows[k] += n;
+        ColumnType t;
+        t.kind = Kind::Lookup;
+        t.target = target;
+        t.via = link;
+        t.show = shows[k];
+        setColumnType(id, at + k, t);
+        // The same title, if it isn't taken here
+        const std::string title = columnLabel(*this, target, shows[k]);
+        bool taken = false;
+        for (auto& [c, x] : sheet(id)->colTitle) taken = taken || lower(x) == lower(title);
+        setColumnTitle(id, at + k, taken ? title + " (" + columnLabel(*this, id, link) + ")" : title);
+        if (const auto w = sheet(target)->colSize.find(shows[k]); w != sheet(target)->colSize.end() && w->second) setSize(id, false, at + k, at + k, w->second);
+        out.push_back(at + k);
+    }
+    commit();
+    return out;
+}
+void Workbook::remapLookups(const std::function<int(int)>& fn, int target) {
+    for (int id : order_) {
+        std::vector<std::pair<int, int>> hit;
+        for (auto& [c, t] : sheets_.at(id)->colType) if (t.kind == Kind::Lookup && t.target == target && t.show >= 0) if (const int n = fn(t.show); n != t.show) hit.emplace_back(c, n);
+        if (hit.empty()) continue;
+        Sheet* s = touch(id);
+        for (auto [c, n] : hit) s->colType[c].show = n;
+    }
+}
+void Workbook::clearLookups() {
+    for (auto& [id, snap] : step_.sheets) {
+        const auto i = sheets_.find(id);
+        if (i == sheets_.end()) continue;
+        Sheet& s = *i->second;
+        for (auto& [c, t] : s.colType) if (t.kind == Kind::Lookup) {
+            std::vector<int> hit;
+            s.each({s.nameRows, c, kMaxRows - 1, c}, [&](int r, int, const Cell& x) { if (x.formula || x.rich) hit.push_back(r); });
+            for (int r : hit) { Cell& x = s.edit(r, c); x.formula = nullptr; x.rich = nullptr; x.value = Value(); }
+        }
+    }
+}
+bool Workbook::fillLookups(std::vector<CellKey>& seeds, bool stuck) {
+    const auto moved = std::move(moved_), written = std::move(written_);
+    const bool all = lookAll_;
+    moved_.clear();
+    written_.clear();
+    lastCol_ = {0, 0};
+    lookAll_ = false;
+    seeds.clear();
+    if (!all && moved.empty() && written.empty()) return false;
+    names_.clear();
+    looks_.clear();
+    for (int id : order_) {
+        Sheet& s = *sheets_.at(id);
+        for (auto& [col, t] : s.colType) {
+            if (t.kind != Kind::Lookup) continue;
+            const ColumnType* link = linkOfLookup(*this, s, t);
+            const Sheet* to = link ? sheet(t.target) : nullptr;
+            const auto has = [&](int sheet, int c) { return moved.count({sheet, c}) > 0; };
+            if (!all && !written.count({id, col}) && link && !has(id, t.via) && !has(t.target, to->primary) && !has(t.target, t.show)) continue;
+            struct Answer { Value value; std::string format; };
+            std::unordered_map<std::string, Answer> known;  // many rows link to the same few
+            const ColumnType* shown = link ? lookType(t.target, t.show) : nullptr;
+            const bool box = shown && shown->kind == Kind::Checkbox && !to->lookupCol(t.show);
+            auto answer = [&](const std::string& text) {
+                Answer a;
+                std::vector<std::string> texts;
+                for (auto& p : linkParts(*link, text)) {
+                    if (p.row < 0) continue;
+                    Value v = to->at(p.row, t.show).value;
+                    if (v.isBlank() && box) v = Value::boolean(false);
+                    if (v.isBlank() || (v.isText() && v.str().empty())) continue;
+                    if (v.isError()) return Answer{v, {}};
+                    texts.push_back(v.isText() ? v.str() : v.isBool() ? valueToText(v) : display(t.target, p.row, t.show));
+                    a = {std::move(v), formatAt(*to, p.row, t.show)};
+                }
+                if (texts.size() > 1) a = {Value::text(ColumnType::join(texts)), {}};
+                return a;
+            };
+            std::vector<std::pair<int, Answer>> hit;
+            std::vector<bool> done(s.rowBound());
+            auto want = [&](int r, const Answer& a) {
+                done[r] = true;
+                const Cell& x = s.at(r, col);
+                if (x.spilled || x.formula) return;
+                if (!(x.value == a.value) || (a.value.isNumber() && style(s.styleAt(r, col)).format != a.format)) hit.emplace_back(r, a);
+            };
+            if (link) s.each({s.nameRows, t.via, kMaxRows - 1, t.via}, [&](int r, int, const Cell& x) {
+                if (x.value.isBlank()) return;
+                if (x.value.isError()) { want(r, {x.value, {}}); return; }
+                const std::string text = display(id, r, t.via);
+                const auto [k, fresh] = known.try_emplace(text);
+                if (fresh) k->second = answer(text);
+                want(r, k->second);
+            });
+            else for (int r = s.nameRows, n = s.rowBound(); r < n; ++r) if (s.rowHeld(r))
+                want(r, {Value::error(Err::Ref, "The link or the column that this showed is gone. Right-click the header and choose Column type to pick another"), {}});
+            s.each({s.nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) { if (!done[r] && !x.value.isBlank()) want(r, {}); });
+            for (auto& [r, a] : hit) {
+                if (stuck) {
+                    if (s.at(r, col).value.isError() && s.at(r, col).value.err() == Err::Circ) continue;
+                    a = {Value::error(Err::Circ, "This lookup depends on its own answer"), {}};
+                }
+                Cell& x = s.edit(r, col);
+                if (a.value.isNumber()) if (Style n = style(s.styleAt(r, col)); n.format != a.format) { n.format = a.format; x.style = internStyle(n); }
+                x.value = std::move(a.value);
+                seeds.push_back(key(id, r, col));
+            }
+            if (!hit.empty()) noteCol(id, col);
+        }
+    }
+    return !seeds.empty();
+}
+
 // ---- links to rows of another sheet ----
 
 std::string Workbook::nameAt(const Sheet& s, int r) const {
@@ -867,6 +1046,15 @@ ColumnType Workbook::suggestType(int id, int col, Kind kind) const {
         if (kind == Kind::Link) {  // the first other sheet, if possible one that holds something
             t.target = id;
             for (int o : order_) if (o != id && (t.target == id || (sheet(t.target)->used().r1 < 0 && sheet(o)->used().r1 >= 0))) t.target = o;
+        }
+        if (kind == Kind::Lookup) {  // through the nearest link before it, or else the first one
+            for (auto& [c, x] : s->colType) if (x.kind == Kind::Link && sheet(x.target) && (t.via < 0 || c < col)) { t.via = c; t.target = x.target; }
+            if (const Sheet* to = sheet(t.target)) {
+                const int n = columnsInUse(*this, t.target);
+                for (int c = 0; c < n && t.show < 0; ++c) if (c != to->primary && !to->filledCol(c) && !(t.target == id && (c == t.via || c == col)) && !columnTitle(*this, t.target, c).empty()) t.show = c;
+                for (int c = 0; c < n && t.show < 0; ++c) if (c != to->primary && !to->filledCol(c) && !(t.target == id && (c == t.via || c == col))) t.show = c;
+                if (t.show < 0) t.show = to->primary;
+            }
         }
         std::unordered_set<std::string> seen;
         if (t.picks()) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
@@ -1034,6 +1222,7 @@ void Workbook::insertLines(int id, bool rows, int at, int count) {
     Quiet quiet(*this);
     unspill(id);
     touch(id)->shift(rows, at, count);
+    if (!rows) remapLookups([&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; }, id);
     if (!rows) remapPages(id, [&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; });
     // Every formula that points past the change has to follow it.
     for (int sid : order_) {
@@ -1287,6 +1476,13 @@ void Workbook::moveCells(int from, const Range& g0, int to, int r0, int c0) {
         for (int c = g.c0; c <= g.c1; ++c) if (auto t = a->colType.extract(c)) types[c + dc] = t.mapped();
         for (int c = dest.c0; c <= dest.c1; ++c) b->colType.erase(c);
         for (auto& [c, t] : types) b->colType[c] = t;
+        remapLookups([&](int c) { return c >= g.c0 && c <= g.c1 ? (a == b ? c + dc : -1) : a == b && c >= dest.c0 && c <= dest.c1 ? -1 : c; }, from);
+        for (auto& [c, t] : b->colType) if (t.kind == Kind::Lookup && t.via >= 0) {
+            const bool came = c >= dest.c0 && c <= dest.c1;  // from the other sheet, if there are two
+            if (a == b || came) t.via = t.via >= g.c0 && t.via <= g.c1 ? t.via + dc : a != b || (t.via >= dest.c0 && t.via <= dest.c1) ? -1 : t.via;
+            else if (t.via >= dest.c0 && t.via <= dest.c1) t.via = -1;
+        }
+        if (a != b) for (auto& [c, t] : a->colType) if (t.kind == Kind::Lookup && t.via >= g.c0 && t.via <= g.c1) t.via = -1;
         const auto to = [&](int c) { return c >= g.c0 && c <= g.c1 ? (a == b ? c + dc : -1) : a == b && c >= dest.c0 && c <= dest.c1 ? -1 : c; };
         a->view.remap(to);
         remapForms(a->forms, to);
@@ -1498,6 +1694,7 @@ void Workbook::place(CellKey k, Value v, const std::shared_ptr<Matrix>& many, st
                 if (now.blocked || (r == r0 && c == c0) || (!x.formula && x.value.isBlank())) return;
                 now.blocked = x.formula || !x.spilled || was.blocked || r >= r0 + was.rows || c >= c0 + was.cols;
             });
+            if (lookups_) for (int c = c0 + 1; c < c0 + now.cols; ++c) now.blocked = now.blocked || s.lookupCol(c);
         }
         const int rows = now.blocked ? 1 : now.rows, cols = now.blocked ? 1 : now.cols;
         if (!was.blocked)
@@ -1556,21 +1753,30 @@ void Workbook::restoreSpills(const std::vector<std::pair<CellKey, CellKey>>& cel
 // cells they read as they go, can't be put in order beforehand, so this goes round until nothing changes.
 void Workbook::recalc(std::vector<CellKey> seeds) {
     engine_->newRound();
-    for (int round = 0; round < 50 && !seeds.empty(); ++round) {
-        std::vector<CellKey> filled;
-        recalcOnce(seeds, filled);
-        seeds = std::move(filled);
-        for (CellKey k : roving_) {
-            const Sheet* s = sheet(keySheet(k));
-            if (!s) continue;
-            const Cell& x = s->at(keyRow(k), keyCol(k));
-            if (!x.formula || (x.value.isError() && (x.value.err() == Err::Circ || x.value.err() == Err::Spill))) continue;
-            std::shared_ptr<Matrix> m;
-            bool stale = !(evaluate(*this, keySheet(k), keyRow(k), keyCol(k), x.formula, &m) == x.value);
-            if (m) for (int r = 0; r < m->rows && !stale; ++r) for (int c = 0; c < m->cols && !stale; ++c) stale = !(m->at(r, c) == s->at(keyRow(k) + r, keyCol(k) + c).value);
-            if (stale) seeds.push_back(k);
+    lookups_ = anyLookups();
+    for (int pass = 0; pass < 60; ++pass) {
+        for (int round = 0; round < 50 && !seeds.empty(); ++round) {
+            std::vector<CellKey> filled;
+            recalcOnce(seeds, filled);
+            seeds = std::move(filled);
+            for (CellKey k : roving_) {
+                const Sheet* s = sheet(keySheet(k));
+                if (!s) continue;
+                const Cell& x = s->at(keyRow(k), keyCol(k));
+                if (!x.formula || (x.value.isError() && (x.value.err() == Err::Circ || x.value.err() == Err::Spill))) continue;
+                std::shared_ptr<Matrix> m;
+                bool stale = !(evaluate(*this, keySheet(k), keyRow(k), keyCol(k), x.formula, &m) == x.value);
+                if (m) for (int r = 0; r < m->rows && !stale; ++r) for (int c = 0; c < m->cols && !stale; ++c) stale = !(m->at(r, c) == s->at(keyRow(k) + r, keyCol(k) + c).value);
+                if (stale) seeds.push_back(k);
+            }
         }
+        if (!lookups_ || !fillLookups(seeds, pass >= 40)) break;
     }
+    moved_.clear();
+    written_.clear();
+    lookAll_ = false;
+    lastCol_ = {0, 0};
+    looks_.clear();
     names_.clear();
 }
 // One time round, with each formula after the cells it uses.
@@ -1598,7 +1804,10 @@ void Workbook::recalcOnce(const std::vector<CellKey>& seeds, std::vector<CellKey
             if (e && !blocked) {
                 std::shared_ptr<Matrix> many;
                 Value v = evaluate(*this, keySheet(k), keyRow(k), keyCol(k), e, &many);
+                noteCol(keySheet(k), keyCol(k));
+                const size_t before = filled.size();
                 place(k, std::move(v), many, filled);
+                for (size_t n = before; n < filled.size(); ++n) noteCol(keySheet(filled[n]), keyCol(filled[n]));
             }
         }
         eachUser(k, [&](CellKey u) { if (--waiting[u] == 0) ready.push_back(u); });
