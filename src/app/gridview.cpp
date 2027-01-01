@@ -20,6 +20,8 @@ static constexpr int kGroupHeight = 34, kSummaryHeight = 30;
 
 using cells::Cell;
 using cells::kMaxCols;
+
+static constexpr int kHold = 300;  // milliseconds on a column's header before dragging moves the column
 using cells::kMaxRows;
 using cells::Range;
 using cells::Style;
@@ -83,6 +85,8 @@ void GridView::setWorkbook(cells::Workbook* wb) {
 void GridView::setSheet(int id) {
     if (id == sheet_) { refresh(); return; }
     finishTitle(true);
+    endHold();
+    if (drag_ == MoveCols) dropMove();
     if (sheet_) memory_[sheet_] = {QRect(anchor_, end_), QPoint(horizontalScrollBar()->value(), verticalScrollBar()->value())};
     sheet_ = id;
     QPoint scroll;
@@ -1033,6 +1037,29 @@ void GridView::paintEvent(QPaintEvent*) {
         p.setPen(QPen(th.acc, 1, Qt::DashLine));
         if (drag_ == SizeCol) p.drawLine(dragGuide_, 0, dragGuide_, H); else p.drawLine(0, dragGuide_, W, dragGuide_);
     }
+    if (drag_ == MoveCols) {
+        // The columns in their old place, their name next to the mouse, and a line where they would go
+        QColor shade = th.acc;
+        shade.setAlpha(36);
+        p.save();
+        p.setClipRect(QRect(hw, 0, W - hw, H));
+        const int last = moveFrom_ + moveCount_ - 1;
+        p.fillRect(QRect(QPoint(xOf(moveFrom_), hh), QPoint(xOf(last) + cols_.size(last) - 1, H)), shade);
+        if (moveTo_ != moveFrom_) p.fillRect(QRect(std::max(moveX_ - 2, hw), 0, 3, H), th.acc);
+        const auto t = s->colTitle.find(moveFrom_);
+        const QString name = moveCount_ > 1 ? tr("%1 columns").arg(moveCount_) : t == s->colTitle.end() ? qs(cells::colName(moveFrom_)) : qs(t->second);
+        p.setFont(fb);
+        const QString text = p.fontMetrics().elidedText(name, Qt::ElideRight, int(220 * zoom_));
+        const int w = std::max(p.fontMetrics().horizontalAdvance(text) + 28, 56);
+        const QRect tag(dragPos_.x() + 12, hh / 2 + 4, w, hh);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(th.acc, 1));
+        p.setBrush(th.bg);
+        p.drawRoundedRect(QRectF(tag).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5);
+        p.setPen(th.ink);
+        p.drawText(tag, Qt::AlignCenter, text);
+        p.restore();
+    }
 }
 
 // ---- mouse ----
@@ -1058,6 +1085,8 @@ int GridView::borderAt(const QPoint& pt, bool rows) const {
 
 void GridView::mousePressEvent(QMouseEvent* e) {
     const QPoint pt = e->pos();
+    if (drag_ == MoveCols) return;  // another button
+    endHold();
     dragPos_ = pt;
     if (!sh()) return;
     const bool shift = e->modifiers() & Qt::ShiftModifier;
@@ -1143,6 +1172,7 @@ void GridView::mousePressEvent(QMouseEvent* e) {
     if (pt.y() < hh) {
         if (e->button() == Qt::RightButton && sel.r0 == 0 && sel.r1 == kMaxRows - 1 && c >= sel.c0 && c <= sel.c1) return;
         drag_ = Cols;
+        if (e->button() == Qt::LeftButton && !shift) { held0_ = sel; holdAt_ = pt; holdTimer_ = startTimer(kHold); }
         dragLine_ = shift ? anchor_.x() : c;
         selectRange({0, std::min(dragLine_, c), kMaxRows - 1, std::max(dragLine_, c)}, rowAt(hh + 1), dragLine_);
         return;
@@ -1189,6 +1219,25 @@ void GridView::penTo(const QPoint& pt) {
     pen_ = {std::min(l0, l1), std::min(c0, c1), std::max(l0, l1), std::max(c0, c1)};
 }
 
+void GridView::lift() {
+    endHold();
+    if (drag_ != Cols || !sh()) return;
+    const int c = dragLine_;
+    const Range g = held0_;
+    const bool several = g.r0 == 0 && g.r1 == kMaxRows - 1 && g.c1 - g.c0 < kMaxCols - 1 && c >= g.c0 && c <= g.c1;  // all that were selected
+    moveFrom_ = several ? g.c0 : c;
+    moveCount_ = several ? g.c1 - g.c0 + 1 : 1;
+    if (several) selectRange(g, cur_.y(), c);
+    drag_ = MoveCols;
+    viewport()->setCursor(Qt::ClosedHandCursor);
+    dragTo(holdAt_);
+}
+void GridView::dropMove() {
+    drag_ = None;
+    if (scrollTimer_) { killTimer(scrollTimer_); scrollTimer_ = 0; }
+    viewport()->setCursor(Qt::ArrowCursor);
+    viewport()->update();
+}
 void GridView::dragTo(const QPoint& pt) {
     dragPos_ = pt;
     const int r = rowAt(std::max(pt.y(), headH())), c = colAt(std::max(pt.x(), headW()));
@@ -1207,6 +1256,14 @@ void GridView::dragTo(const QPoint& pt) {
             break;
         }
         case Lines: penTo(pt); viewport()->update(); break;
+        case MoveCols: {  // to the nearest edge between two columns
+            const bool after = pt.x() - xOf(c) > cols_.size(c) / 2;
+            const int edge = c + after;
+            moveTo_ = edge <= moveFrom_ ? edge : edge >= moveFrom_ + moveCount_ ? edge - moveCount_ : moveFrom_;
+            moveX_ = after ? xOf(c) + cols_.size(c) : xOf(c);
+            viewport()->update();
+            break;
+        }
         case SizeRow:
         case SizeCol:
             dragGuide_ = std::max(drag_ == SizeRow ? pt.y() : pt.x(), dragStart_ - dragSize_);
@@ -1239,21 +1296,39 @@ void GridView::mouseMoveEvent(QMouseEvent* e) {
                               : !editing_ && (cellButton().contains(pt) || (pt.y() < headH() && (typeIcon(colAt(pt.x())).contains(pt) || aboutIcon(colAt(pt.x())).contains(pt))) || ((e->modifiers() & Qt::ControlModifier) && overLink(pt))) ? Qt::PointingHandCursor : Qt::ArrowCursor);
         return;
     }
+    if (holdTimer_) {
+        if ((pt - holdAt_).manhattanLength() < QApplication::startDragDistance()) return;  // a hand is never quite still
+        endHold();
+    }
     dragTo(pt);
-    const QRect in = viewport()->rect().adjusted(headW(), headH(), 0, 0);
     const bool sizing = drag_ == SizeRow || drag_ == SizeCol;
-    if (!sizing && !in.contains(pt)) { if (!scrollTimer_) scrollTimer_ = startTimer(40); }
-    else if (scrollTimer_) { killTimer(scrollTimer_); scrollTimer_ = 0; }
+    const QRect in = scrollArea();
+    if (drag_ == MoveCols ? pt.x() >= in.left() && pt.x() <= in.right() : in.contains(pt)) { if (scrollTimer_) { killTimer(scrollTimer_); scrollTimer_ = 0; } return; }
+    if (!sizing && !scrollTimer_) scrollTimer_ = startTimer(40);
+}
+// Dragging past this area scrolls. Moving columns already does so near its sides, because a window can fill the screen.
+QRect GridView::scrollArea() const {
+    const int side = drag_ == MoveCols ? 24 : 0;
+    return viewport()->rect().adjusted(headW() + side, headH(), -side, 0);
 }
 void GridView::timerEvent(QTimerEvent* e) {
+    if (e->timerId() == holdTimer_) { lift(); return; }
     if (e->timerId() != scrollTimer_) return QAbstractScrollArea::timerEvent(e);
-    const QRect in = viewport()->rect().adjusted(headW(), headH(), 0, 0);
+    const QRect in = scrollArea();
     auto far = [](int v, int lo, int hi) { return v < lo ? v - lo : v > hi ? v - hi : 0; };
-    if (drag_ != Cols) if (const int d = far(dragPos_.y(), in.top(), in.bottom())) verticalScrollBar()->setValue(verticalScrollBar()->value() + d);
+    if (drag_ != Cols && drag_ != MoveCols) if (const int d = far(dragPos_.y(), in.top(), in.bottom())) verticalScrollBar()->setValue(verticalScrollBar()->value() + d);
     if (drag_ != Rows) if (const int d = far(dragPos_.x(), in.left(), in.right())) horizontalScrollBar()->setValue(horizontalScrollBar()->value() + d);
     dragTo(dragPos_);
 }
-void GridView::mouseReleaseEvent(QMouseEvent*) {
+void GridView::mouseReleaseEvent(QMouseEvent* e) {
+    if (drag_ == MoveCols) {
+        if (e->button() != Qt::LeftButton) return;
+        dropMove();
+        emit selectionDone();
+        if (moveTo_ != moveFrom_) emit moveRequested(moveFrom_, moveCount_, moveTo_);
+        return;
+    }
+    endHold();
     if (scrollTimer_) { killTimer(scrollTimer_); scrollTimer_ = 0; }
     const Drag d = drag_;
     drag_ = None;
@@ -1296,6 +1371,7 @@ void GridView::mouseReleaseEvent(QMouseEvent*) {
 void GridView::mouseDoubleClickEvent(QMouseEvent* e) {
     const QPoint pt = e->pos();
     if (e->button() != Qt::LeftButton) return;
+    endHold();
     drag_ = None;
     dragGuide_ = -1;
     for (int k = 0; k < 2; ++k) if (int line = borderAt(pt, k); line >= 0) { if (k) line = rowOf(line); emit autoFitRequested(k, line, line); return; }
@@ -1311,6 +1387,8 @@ void GridView::mouseDoubleClickEvent(QMouseEvent* e) {
 }
 void GridView::contextMenuEvent(QContextMenuEvent* e) {
     if (editing_) return;
+    endHold();
+    if (drag_ == MoveCols) { dropMove(); return; }
     if (e->reason() == QContextMenuEvent::Keyboard) { emit menuRequested(viewport()->mapToGlobal(cellRect(cur_.y(), cur_.x()).bottomLeft()), 0); return; }
     drag_ = None;
     if (formButton().contains(e->pos())) { emit formMenuRequested(e->globalPos()); return; }
@@ -1411,6 +1489,7 @@ int GridView::edge(int r, int c, int dr, int dc) const {
 }
 void GridView::keyPressEvent(QKeyEvent* e) {
     if (!sh()) return;
+    if (drag_ == MoveCols) { if (e->key() == Qt::Key_Escape) dropMove(); return; }
     const bool shift = e->modifiers() & Qt::ShiftModifier, ctrl = e->modifiers() & Qt::ControlModifier;
     const QPoint at = shift ? end_ : cur_;
     int dr = 0, dc = 0;

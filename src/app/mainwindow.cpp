@@ -435,6 +435,7 @@ MainWindow::MainWindow() {
             else wb_->setSize(grid_->sheet(), rows, a, b, px);
         });
     });
+    connect(grid_, &GridView::moveRequested, this, &MainWindow::moveColumns);
     connect(grid_, &GridView::titleRequested, this, [this](int c, const QString& t) {
         int at = c;
         change([&] { if (!t.trimmed().isEmpty()) at = wb_->openColumn(grid_->sheet(), c); wb_->setColumnTitle(grid_->sheet(), at, ss(t)); });
@@ -1389,6 +1390,23 @@ void MainWindow::tabMenu(const QPoint& at) {
     m.addAction(tr("Delete"), this, [=, this] { removeSheet(id); })->setEnabled(tabs_->count() > 1);
     m.exec(tabs_->mapToGlobal(at));
 }
+void MainWindow::moveColumns(int from, int count, int to) {
+    if (!commitEdit()) return;
+    const int id = grid_->sheet(), row = grid_->row(), into = std::clamp(grid_->col() - from, 0, count - 1);
+    const QString name = qs(columnLabel(*wb_, id, from));
+    bool done = false;
+    int changed = 0;
+    change([&] { done = wb_->moveColumns(id, from, count, to, &changed); });
+    if (!done) return;
+    grid_->selectRange({0, to, kMaxRows - 1, to + count - 1}, row, to + into);
+    const int down = grid_->verticalScrollBar()->value();
+    grid_->scrollTo(row, to + count - 1);
+    grid_->scrollTo(row, to);
+    grid_->verticalScrollBar()->setValue(down);
+    const QString what = count > 1 ? tr("%1 columns moved").arg(count) : tr("Column %1 moved").arg(name);
+    if (!changed) say(what);
+    else say(what + ". " + (changed == 1 ? tr("1 formula now has another answer, because of the new order.") : tr("%1 formulas now have another answer, because of the new order.").arg(changed)));
+}
 void MainWindow::lines(bool rows, bool insert, bool below) {
     if (!commitEdit()) return;
     const Range g = grid_->selection();
@@ -1594,6 +1612,16 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
     }
     if (area != 1) {
         const int n = g.c1 - g.c0 + 1;
+        if (area == 2) {  // one place, past any hidden columns
+            const int before = grid_->stepCol(g.c0, -1), after = grid_->stepCol(g.c1, 1);
+            auto* left = m.addAction(n == 1 ? tr("Move left") : tr("Move %1 columns left").arg(n), this, [=, this] { moveColumns(g.c0, n, before); });
+            left->setObjectName("moveLeft");
+            left->setEnabled(before < g.c0);
+            auto* right = m.addAction(n == 1 ? tr("Move right") : tr("Move %1 columns right").arg(n), this, [=, this] { moveColumns(g.c0, n, after - n + 1); });
+            right->setObjectName("moveRight");
+            right->setEnabled(after > g.c1);
+            m.addSeparator();
+        }
         m.addAction(n == 1 ? tr("Insert column to the left") : tr("Insert %1 columns to the left").arg(n), this, [this] { lines(false, true); });
         m.addAction(n == 1 ? tr("Delete column") : tr("Delete %1 columns").arg(n), this, [this] { lines(false, false); });
     }

@@ -68,6 +68,16 @@ ExprPtr refError();
 ExprPtr offsetRefs(const ExprPtr& e, int dr, int dc);
 // For inserting (count > 0) or deleting (count < 0) rows or columns at `at` on `sheet`.
 ExprPtr shiftRefs(const ExprPtr& e, int sheet, int ownSheet, bool rows, int at, int count);
+// The number a column gets when `count` columns from `from` on move, so that the first of them becomes number `to`.
+inline int movedCol(int c, int from, int count, int to) {
+    if (c >= from && c < from + count) return c + to - from;
+    if (to > from && c >= from + count && c < to + count) return c - count;
+    if (to < from && c >= to && c < from) return c + count;
+    return c;
+}
+// For moving columns. A range keeps its columns while they stay next to each other. If the move pulls them apart, it follows
+// those that weren't moved.
+ExprPtr moveRefs(const ExprPtr& e, int sheet, int ownSheet, int from, int count, int to);
 
 // Where the references are in formula text being typed, for coloring.
 struct RefSpan { size_t start, length; std::string sheet; Range range; };

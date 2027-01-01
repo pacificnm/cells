@@ -116,6 +116,7 @@ private:
     void goToSheet(int id);
     void rename(int id);
     void removeSheet(int id);
+    void moveColumns(int from, int count, int to);
     void lines(bool rows, bool insert, bool below = false);  // below is for inserting rows
     void cellMenu(const QPoint& at, int area);
     void useAsTitles(int row);  // the row's cells become the column titles

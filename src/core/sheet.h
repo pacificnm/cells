@@ -117,6 +117,7 @@ public:
     static void diff(const Sheet& a, const Sheet& b, const std::function<void(int, int, const Cell&, const Cell&)>& fn);
     bool sameLayout(const Sheet& o) const;
     void shift(bool rows, int at, int count);  // moves cells, sizes and styles; not references
+    void moveCols(int from, int count, int to);  // the same, for columns that change places; see movedCol
 
 private:
     std::vector<std::vector<std::shared_ptr<Block>>> cols_;

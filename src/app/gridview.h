@@ -63,6 +63,7 @@ public:
     void select(int r, int c, bool extend = false, bool scroll = true);
     void selectRange(const cells::Range& g, int curRow, int curCol);
     void scrollTo(int r, int c);
+    int stepCol(int from, int d) const;  // the next column that isn't hidden, or `from` if there is none
     void setZoom(double z);
     double zoom() const { return zoom_; }
     // Drawing lines with the mouse, until setPencil(NoPencil).
@@ -102,6 +103,7 @@ signals:
     void rowLeft(int row);  // it doesn't match the filter, so it went out of sight
     void sizeRequested(bool rows, int from, int to, int px);
     void autoFitRequested(bool rows, int from, int to);
+    void moveRequested(int from, int count, int to);  // columns were dragged: the first of them becomes column `to`
     void titleRequested(int col, const QString& title);
     void clearRequested();
     void openRequested();                 // the button at the edge of the cell: a list, a calendar or an editor
@@ -135,7 +137,7 @@ protected:
     void timerEvent(QTimerEvent*) override;
 
 private:
-    enum Drag { None, Cells, Rows, Cols, Fill, SizeRow, SizeCol, Ref, Lines };
+    enum Drag { None, Cells, Rows, Cols, Fill, SizeRow, SizeCol, Ref, Lines, MoveCols };
     const cells::Sheet* sh() const { return wb_ ? wb_->sheet(sheet_) : nullptr; }
     void layoutAxes();
     void arrange();        // works out arr_ again
@@ -189,7 +191,10 @@ private:
     void dragTo(const QPoint& p);
     void drawBorders(QPainter& p, int r0, int c0, int r1, int c1, bool fr, bool fc);  // rows are lines
     void penTo(const QPoint& p);  // works out which edges the mouse is drawing along
-    int stepCol(int from, int d) const;  // skips hidden columns
+    void lift();        // the mouse was held still on a column's header: from here on, dragging moves the column
+    void endHold() { if (holdTimer_) { killTimer(holdTimer_); holdTimer_ = 0; } }
+    QRect scrollArea() const;
+    void dropMove();    // puts the columns back where they were
 
     cells::Workbook* wb_ = nullptr;
     int sheet_ = 0;
@@ -217,7 +222,10 @@ private:
     QPoint linkAt_{-1, -1};
     int dragLine_ = 0, dragStart_ = 0, dragSize_ = 0, dragGuide_ = -1;
     QPoint dragPos_, refStart_;
-    int scrollTimer_ = 0;
+    int scrollTimer_ = 0, holdTimer_ = 0;
+    cells::Range held0_;          // what was selected before the mouse went down on a header
+    QPoint holdAt_;
+    int moveFrom_ = 0, moveCount_ = 0, moveTo_ = 0, moveX_ = 0;  // moveX_: the line that shows where they would go
     cells::Range fillTo_;
     FormulaEdit* editor_;
     QLineEdit* titleBox_;

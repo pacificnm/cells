@@ -526,6 +526,33 @@ ExprPtr shiftRefs(const ExprPtr& e, int sheet, int own, bool rows, int at, int c
         return n;
     });
 }
+ExprPtr moveRefs(const ExprPtr& e, int sheet, int own, int from, int count, int to) {
+    const int z0 = std::min(from, to), z1 = std::max(from, to) + count - 1;  // columns outside of these stay
+    return mapRefs(e, [=](const ExprPtr& r) -> ExprPtr {
+        if ((r->sheet ? r->sheet : own) != sheet || r->wholeRows) return r;
+        const int lo = r->a.col, hi = r->kind == K::Range ? r->b.col : lo;
+        if (hi < z0 || lo > z1 || (lo <= z0 && hi >= z1)) return r;
+        struct { int lo = kMaxCols, hi = -1; } all, rest;
+        auto part = [&](int a, int b, bool moved) {  // in each of these the columns keep their order
+            a = std::max(a, lo); b = std::min(b, hi);
+            if (a > b) return;
+            const int x = movedCol(a, from, count, to), y = movedCol(b, from, count, to);
+            all.lo = std::min(all.lo, x); all.hi = std::max(all.hi, y);
+            if (!moved) { rest.lo = std::min(rest.lo, x); rest.hi = std::max(rest.hi, y); }
+        };
+        part(0, z0 - 1, false);
+        part(z0, from - 1, false);
+        part(from, from + count - 1, true);
+        part(from + count, z1, false);
+        part(z1 + 1, kMaxCols - 1, false);
+        const auto& now = all.hi - all.lo == hi - lo ? all : rest;
+        if (now.lo == lo && now.hi == hi) return r;
+        auto n = std::make_shared<Expr>(*r);
+        n->a.col = now.lo;
+        if (r->kind == K::Range) n->b.col = now.hi;
+        return n;
+    });
+}
 
 std::vector<RefSpan> findRefs(std::string_view s) {
     std::vector<RefSpan> out;

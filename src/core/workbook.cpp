@@ -1238,6 +1238,51 @@ void Workbook::insertLines(int id, bool rows, int at, int count) {
     }
     commit();
 }
+bool Workbook::moveColumns(int id, int from, int count, int to, int* changed) {
+    if (changed) *changed = 0;
+    if (!sheet(id) || count < 1 || from < 0 || to < 0 || from == to || from + count > kMaxCols || to + count > kMaxCols) return false;
+    // Answers can only be compared after a whole step, so an open one that is still empty waits
+    const bool open = depth_ == 1 && step_.sheets.empty() && order_ == step_.orderBefore && scripts_ == step_.scriptsBefore && faces_ == step_.facesBefore;
+    const bool compare = changed && (!depth_ || open);
+    if (compare) depth_ = 0;
+    struct Again { Workbook* w; ~Again() { if (w) w->begin(); } } again{compare && open ? this : nullptr};
+    const auto at = [=](int c) { return movedCol(c, from, count, to); };
+    struct Was { int sheet, row, col; Value value; };
+    std::vector<Was> was;
+    if (compare) {
+        for (int sid : order_) sheet(sid)->each({0, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int c, const Cell& x) {
+            if (!x.formula) return;
+            bool steady = true;
+            visit(x.formula, [&](const Expr& e) { steady = steady && !(e.kind == K::Call && isUnsteady(e.text)); });
+            if (steady) was.push_back({sid, r, c, x.value});
+        });
+        if (!volatile_.empty()) {  // what follows an answer that changes by itself can't tell either
+            recalcVolatile();
+            std::erase_if(was, [&](const Was& w) { return !(valueAt(w.sheet, w.row, w.col) == w.value); });
+        }
+    }
+    begin();
+    {
+    Quiet quiet(*this);
+    unspill(id);
+    touch(id)->moveCols(from, count, to);
+    remapLookups(at, id);
+    remapPages(id, at);
+    for (int sid : order_) {
+        std::vector<std::tuple<int, int, ExprPtr>> hit;
+        sheets_[sid]->each({0, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int c, const Cell& x) {
+            if (!x.formula) return;
+            if (auto n = moveRefs(x.formula, id, sid, from, count, to); n != x.formula) hit.emplace_back(r, c, n);
+        });
+        if (hit.empty()) continue;
+        Sheet* s = touch(sid);
+        for (auto& [r, c, n] : hit) s->edit(r, c).formula = n;
+    }
+    }
+    commit();
+    for (auto& w : was) *changed += !(valueAt(w.sheet, w.row, w.sheet == id ? at(w.col) : w.col) == w.value);
+    return true;
+}
 void Workbook::setNameRows(int id, int rows) {
     begin();
     if (Sheet* s = touch(id)) s->nameRows = std::clamp(rows, 0, 100);

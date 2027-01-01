@@ -112,6 +112,10 @@ public:
     void setInterfaces(Interfaces all);
     void insertLines(int sheet, bool rows, int at, int count);
     void deleteLines(int sheet, bool rows, int at, int count);
+    // Moves columns that are next to each other, with all that belongs to them, so that the first becomes column `to`. What
+    // refers to a column follows it. `changed` counts the formulas that now have another answer, for which nothing else may
+    // have changed since begin(). False if there is nowhere to go.
+    bool moveColumns(int sheet, int from, int count, int to, int* changed = nullptr);
     void sortRange(int sheet, const Range& g, int byCol, bool ascending);
     void copyCells(int fromSheet, const Range& from, int toSheet, int r, int c);
     // Copies these rows, from column c0 to c1, onto the rows in `dest`. Both lists are as long.

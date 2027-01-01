@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.19.
+kept in one SQLite file. Version 0.22.
 
 ## What works
 
@@ -25,6 +25,7 @@ kept in one SQLite file. Version 0.19.
 - Borders as in Excel: 13 line styles, colors, diagonals, and drawing them with the mouse
 - Fonts, colors, alignment, wrapping, number and date formats
 - Copy, cut, paste, paste values, fill, sort, find and replace, freeze, resize, hide
+- Columns moved to the left or right, by dragging or from the menu, with everything that refers to them
 - Rows inserted above or below the ones you select
 - Undo and redo for everything, across the whole workbook
 - Every change is saved as you make it
@@ -37,7 +38,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.21.0_amd64.deb
+    sudo apt install ./cells_0.22.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -197,6 +198,17 @@ formula can be linked to, but links don't follow it when the answer changes.
 - **Email, URL**: Ctrl+click, or the button in the cell, opens them. Only web and email addresses are ever opened.
 
 Formulas work in typed columns too.
+
+### Moving columns
+
+Click a column header, hold the mouse still for a moment until the pointer becomes a closed hand, and drag the column to
+its new place. A line shows where it will go, and Esc leaves it where it was. Dragging without holding first selects
+several columns, as before; hold any one of the selected headers to move them together. **Move left** and **Move right**
+in the header's right-click menu move the selected columns by one place.
+
+The title, type, rules, description, width and formatting go along. Formulas, filters, groups, summaries, links, lookups,
+forms and pages keep using the same columns. Some formulas depend on the order itself: `=SUM(B:C)` can't follow a
+column that leaves the two, and `VLOOKUP` counts columns. Cells says how many answers changed, and Undo takes the move back.
 
 ### Lookup columns
 
