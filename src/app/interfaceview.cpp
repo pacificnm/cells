@@ -445,35 +445,12 @@ int InterfaceView::addPage(int place, const QString& title, PageKind k, int shee
     p.id = freePageId(wb_->interfaces());
     p.name = ss(name.isEmpty() ? pageKindTitle(k) : name);
     std::optional<Reports> reports;
-    if (k == PageKind::Dashboard) {  // the report sheets there are, or else some to start with
-        auto put = [&](int id, int wide, int tall) { PageItem i; i.type = PageItem::Show; i.report = id; i.wide = wide; i.tall = tall; p.items.push_back(i); };
-        for (auto& r : wb_->reports().sheets) if (r.sheet == sheet && !r.empty() && p.items.size() < 8) { const bool number = reportData(*wb_, r).number(); put(r.id, number ? 3 : 6, number ? 0 : 1); }
-        std::stable_sort(p.items.begin(), p.items.end(), [](auto& a, auto& b) { return a.tall < b.tall; });  // numbers on top
-        if (p.items.empty()) {
-            reports = wb_->reports();
-            for (auto& [r, size] : starterReports(*wb_, sheet)) { Report n = r; n.id = reports->freeId(); reports->sheets.push_back(n); put(n.id, size.first, size.second); }
-        }
-    }
+    if (k == PageKind::Dashboard) { reports = wb_->reports(); startBoard(*wb_, p, *reports); }
     change_([&](Interfaces& all) {
         if (place < 0 || place >= int(all.size())) { all.push_back({freeInterfaceId(all), ss(title.isEmpty() ? tr("Interface") : title), {}}); place = int(all.size()) - 1; }
         auto& pages = all[place].pages;
-        if (k == PageKind::Overview) {  // starts with links to the pages there are
-            PageItem g;
-            g.type = PageItem::Group;
-            g.title = ss(tr("Pages"));
-            p.items.push_back(g);
-            for (auto& o : pages) if (o.kind != PageKind::Overview) { PageItem l; l.type = PageItem::PageLink; l.page = o.id; p.items.push_back(l); }
-        } else if (linked) for (auto& o : pages) if (o.kind == PageKind::Overview) {
-            // After the last link that isn't in the column at the right
-            size_t at = 0;
-            bool side = false;
-            for (size_t i = 0; i < o.items.size(); ++i) { if (o.items[i].type == PageItem::Group) side = o.items[i].side; if (!side) at = i + 1; }
-            PageItem l;
-            l.type = PageItem::PageLink;
-            l.page = p.id;
-            o.items.insert(o.items.begin() + at, l);
-            break;
-        }
+        if (k == PageKind::Overview) startOverview(p, pages, ss(tr("Pages")));
+        else if (linked) linkPage(all[place], p.id);
         pages.push_back(p);
     }, {}, reports);
     if (!isVisible()) { page_ = p.id; return p.id; }

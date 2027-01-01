@@ -30,6 +30,10 @@ public:
     std::function<cells::Range()> selected;
     std::function<bool()> typing;  // someone is typing in a cell, so changes have to wait
     std::function<void()> undo;
+    std::function<void()> settle;     // see AiTools
+    std::function<QString()> where;
+    std::function<QString(const QString&, int, int)> show;
+    std::function<void()> approve;
 
     void setWorkbook(cells::Workbook* wb);  // starts a new chat
     void reload();          // after the settings changed
@@ -67,6 +71,7 @@ private:
     std::vector<AiCall> calls_;
     std::vector<AiResult> results_;
     int rounds_ = 0;
+    QString failed_;        // the last call, if it was a mistake
     uint64_t mine_ = 0;     // the undo step this answer's changes are in
     QLabel* now_ = nullptr; // the text being written
     QString text_;

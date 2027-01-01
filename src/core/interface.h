@@ -10,6 +10,8 @@
 
 namespace cells {
 
+struct Reports;
+
 constexpr int kMaxInterfaces = 50, kMaxPages = 50;  // pages in one interface
 constexpr int kMaxPageItems = 1000;
 
@@ -91,6 +93,11 @@ void pairFields(const Workbook& wb, Page& p, int across);
 
 // A page with a layout that suits the sheet: the first date column for a calendar, and so on.
 Page newPage(const Workbook& wb, PageKind kind, int sheet);
+// What a new page starts with: a dashboard the sheet's report sheets, or some new ones that are added to `reports`; an
+// overview links to the other pages under this heading.
+void startBoard(const Workbook& wb, Page& p, Reports& reports);
+void startOverview(Page& p, const std::vector<Page>& others, const std::string& heading);
+void linkPage(Interface& f, int page);  // on its first overview, after the last link that isn't in the column at the right
 std::vector<int> pageColumns(const Workbook& wb, int sheet);  // in use and not hidden, without the primary one
 std::string rowName(const Workbook& wb, int sheet, int row);  // what its primary column shows
 // The rows a page shows, in order. With `search`, only those with the text in some column.

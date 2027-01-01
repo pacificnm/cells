@@ -56,6 +56,7 @@ public:
     // `back` is on the button that closes it. `chain` has the sheets whose forms wait for this one, when it adds a row to link to.
     FormView(QWidget* parent, cells::Workbook* wb, int sheet, Change change, const QString& back, std::vector<int> chain = {});
     void sync();   // after the workbook changed
+    bool unsent() const { return inner_ || (!designing_ && page_ == Filling && typedAnything()); }  // answers that would be lost
     void flush();  // saves the design and draws what waits
     void relook();  // new colors
     void begin();   // puts the cursor in the first question

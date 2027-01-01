@@ -199,6 +199,15 @@ MainWindow::MainWindow() {
     ai_->selected = [this] { return grid_->selection(); };
     ai_->typing = [this] { return grid_->editing(); };
     ai_->undo = [this] { undo(false); };
+    ai_->settle = [this] { if (form_) { if (form_->designing()) form_->flush(); } else if (inInterfaces()) faces_->flush(); else if (inReports()) reports_->flush(); };
+    ai_->where = [this]() -> QString {
+        if (form_) return QString("The person is looking at the form %1 of the sheet %2.").arg(qs(form_->form().name), qs(wb_->sheetName(form_->sheet())));
+        if (inInterfaces()) if (const auto* p = findPage(wb_->interfaces(), faces_->page())) return QString("The person is looking at the page %1 of an interface.").arg(qs(p->name));
+        if (inReports()) if (const auto* r = wb_->reports().find(reports_->report())) return QString("The person is looking at the report %1.").arg(qs(reportTitle(*wb_, *r)));
+        return {};
+    };
+    ai_->show = [this](const QString& kind, int sheet, int id) { return showFor(kind, sheet, id); };
+    ai_->approve = [this] { approve(); };
     bar_ = new FormulaEdit;
     active_ = bar_;
 
@@ -1326,6 +1335,19 @@ FormView* MainWindow::openFormOf(int id, const Answers& start, bool design, int 
     f->show();
     if (design) f->setFocus(); else f->begin();
     return f;
+}
+QString MainWindow::showFor(const QString& kind, int sheet, int id) {
+    if (form_ && form_->unsent()) return "The person is filling in a form. Ask them to finish it first.";
+    const bool here = focusWidget() && ai_->isAncestorOf(focusWidget());
+    const auto shown = [&] {
+        if (kind == "page") return showInterfaces(true, id) && faces_->page() == id;
+        if (kind == "report") return showReports(true, id) && reports_->report() == id;
+        goToSheet(sheet);
+        if (grid_->sheet() != sheet || !inSheets()) return false;
+        return kind != "form" || openFormOf(sheet, {}, false, id);
+    }();
+    if (here) ai_->opened();  // the next question goes there
+    return shown ? QString() : QString("It can't be shown while the person is busy with something else.");
 }
 bool MainWindow::leaveForm() {
     if (!form_) return true;

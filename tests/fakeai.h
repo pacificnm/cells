@@ -57,6 +57,7 @@ inline QString schemaProblem(const QJsonValue& v, const QString& at) {
         if (o["enum"].toArray().isEmpty()) return at + " has no choices";
         for (const auto& e : o["enum"].toArray()) if (e.toString().isEmpty()) return at + " has an empty choice";
     }
+    for (auto& k : o.keys()) if (o[k].isNull() || (type != "object" && (k == "properties" || k == "required")) || (type != "array" && k == "items")) return at + " shouldn't have " + k;
     if (type == "array") return schemaProblem(o["items"], at + "[]");
     if (type != "object") return {};
     const QJsonObject p = o["properties"].toObject();
