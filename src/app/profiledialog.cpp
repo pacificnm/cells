@@ -114,8 +114,10 @@ QPixmap avatarPicture(const Profile& p, int size, qreal dpr) {
 
 bool FitDialog::event(QEvent* e) {
     const bool r = QDialog::event(e);
-    if (layout() && (e->type() == QEvent::Show || e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest))
+    if (layout() && (e->type() == QEvent::Show || e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest)) {
+        if (const int w = layout()->totalMinimumSize().width(); w > minimumWidth()) setMinimumWidth(w);
         if (const int h = layout()->totalHeightForWidth(width()); h > 0 && h != minimumHeight()) setMinimumHeight(h);
+    }
     return r;
 }
 static QVBoxLayout* page(QDialog* d, int width) {
@@ -126,7 +128,7 @@ static QVBoxLayout* page(QDialog* d, int width) {
     return v;
 }
 static QLabel* label(const QString& t, QWidget* of) { auto* l = new QLabel(t); l->setObjectName("muted"); l->setBuddy(of); return l; }
-static void saveOrCancel(QDialog* d, QVBoxLayout* v) {
+static QPushButton* saveOrCancel(QDialog* d, QVBoxLayout* v) {
     auto* box = new QDialogButtonBox(QDialogButtonBox::Cancel);
     auto* ok = box->addButton(QObject::tr("Save"), QDialogButtonBox::AcceptRole);
     ok->setObjectName("save");
@@ -136,14 +138,20 @@ static void saveOrCancel(QDialog* d, QVBoxLayout* v) {
     QObject::connect(box, &QDialogButtonBox::rejected, d, &QDialog::reject);
     v->addSpacing(6);
     v->addWidget(box);
+    return box->button(QDialogButtonBox::Cancel);
 }
 static void tell(QLabel* note, const QString& t) { note->setText(t); note->setVisible(!t.isEmpty()); }
 static QPushButton* push(const QString& t, const char* name) { auto* b = new QPushButton(t); b->setObjectName(name); b->setAutoDefault(false); return b; }
 
-ProfileDialog::ProfileDialog(QWidget* parent) : FitDialog(parent) {
+ProfileDialog::ProfileDialog(QWidget* parent, bool first) : FitDialog(parent), first_(first) {
     setObjectName("profileDialog");
-    setWindowTitle(tr("Profile"));
+    setWindowTitle(first ? tr("Welcome to Cells") : tr("Profile"));
     auto* v = page(this, 420);
+    if (first) {
+        v->addWidget(words(tr("Welcome to Cells"), "formSectionTitle"));
+        v->addWidget(words(tr("Enter your name and email address to start. You can add a picture now or later, with Profile in the File menu."), "muted"));
+        v->addSpacing(8);
+    }
     auto* top = new QHBoxLayout;
     top->setSpacing(16);
     face_ = new QLabel;
@@ -178,14 +186,15 @@ ProfileDialog::ProfileDialog(QWidget* parent) : FitDialog(parent) {
     note_ = words({}, "problem");
     v->addWidget(note_);
     v->addStretch();
-    saveOrCancel(this, v);
+    cancel_ = saveOrCancel(this, v);
+    if (first) cancel_->setText(tr("Quit"));
     QString why;
     Prefs::profile(now_, &why);
     name_->setText(qs(now_.name));
     email_->setText(qs(now_.email));
     tell(note_, why);
     showFace();
-    connect(name_, &QLineEdit::textChanged, this, [this](const QString& t) { now_.name = ss(t); showFace(); });
+    connect(name_, &QLineEdit::textChanged, this, [this](const QString& t) { now_.name = ss(t); tell(note_, {}); showFace(); });
     connect(email_, &QLineEdit::textChanged, this, [this] { tell(note_, {}); });
     connect(remove_, &QPushButton::clicked, this, [this] { now_.avatar.reset(); showFace(); });
     connect(choose, &QPushButton::clicked, this, [this] {
@@ -220,15 +229,20 @@ bool ProfileDialog::usePicture(const QString& file) {
 }
 void ProfileDialog::accept() {
     now_.name = ss(name_->text().trimmed());
+    if (now_.name.empty()) { tell(note_, tr("Enter your name.")); name_->setFocus(); return; }
     QString mail = email_->text().trimmed();
     if (mail.startsWith("mailto:", Qt::CaseInsensitive)) mail.remove(0, 7);
-    if (!mail.isEmpty() && linkOf(Kind::Email, ss(mail)).empty()) {
-        tell(note_, tr("That doesn't look like an email address."));
+    if (linkOf(Kind::Email, ss(mail)).empty()) {
+        tell(note_, mail.isEmpty() ? tr("Enter your email address.") : tr("That doesn't look like an email address."));
         email_->setFocus();
         return;
     }
     now_.email = ss(mail);
-    if (QString why; !Prefs::setProfile(now_, &why)) { tell(note_, why); return; }
+    if (QString why; !Prefs::setProfile(now_, &why)) {
+        tell(note_, why);
+        if (first_) { stuck_ = true; cancel_->setText(tr("Continue without a profile")); }
+        return;
+    }
     QDialog::accept();
 }
 

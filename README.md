@@ -35,7 +35,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.19.0_amd64.deb
+    sudo apt install ./cells_0.19.1_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -72,7 +72,8 @@ Run the tests with `ctest --test-dir build --output-on-failure`.
 
 ## Your profile and preferences
 
-**Profile** in the File menu holds your name, email address and picture. They stay on your computer: Cells doesn't send
+The first time Cells starts, it asks for your name and email address. A picture is optional. **Profile** in the File
+menu changes them later. They stay on your computer: Cells doesn't send
 them anywhere, and the assistant doesn't see them.
 
 **Preferences** (Ctrl+,) holds your default folder, which is `My Cells` in your documents until you choose another. New

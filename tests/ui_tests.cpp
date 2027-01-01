@@ -2013,6 +2013,36 @@ private slots:
         inDialog<ProfileDialog>("&Profile...", [&](ProfileDialog* d) { d->findChild<QPushButton*>("removePicture")->click(); d->findChild<QPushButton*>("save")->click(); });
         QVERIFY(Prefs::profile(p, &why)); QVERIFY(!p.avatar); QCOMPARE(qs(p.name), "Sam Rivera");
     }
+    void asksForAProfile() {
+        auto ask = [&](const std::function<void(ProfileDialog*)>& fn) {
+            bool ran = false;
+            QTimer::singleShot(200, this, [&] { auto* d = qobject_cast<ProfileDialog*>(QApplication::activeModalWidget()); if (!d) return; ran = true; fn(d); if (d->isVisible()) { qWarning("still open"); d->done(QDialog::Accepted); } });
+            MainWindow::askProfile();
+            QTest::qWait(400);
+            return ran;
+        };
+        auto press = [](QDialog* d, const QString& t) { for (auto* b : d->findChildren<QPushButton*>()) if (b->text().remove('&') == t) { b->click(); return true; } return false; };
+        QVERIFY(ask([&](ProfileDialog* d) {
+            auto* name = d->findChild<QLineEdit*>("profileName"); auto* mail = d->findChild<QLineEdit*>("profileEmail"); auto* note = d->findChild<QLabel*>("problem");
+            dialogShot(d, "welcome");
+            QVERIFY(press(d, "Save")); QCOMPARE(note->text(), "Enter your name.");
+            QTest::keyClicks(name, "Sam Rivera"); QVERIFY(press(d, "Save")); QCOMPARE(note->text(), "Enter your email address.");
+            QTest::keyClicks(mail, "sam@example.com"); QVERIFY(press(d, "Save")); QVERIFY(!d->isVisible());
+        }));
+        Profile p; QVERIFY(Prefs::profile(p, nullptr)); QCOMPARE(qs(p.email), "sam@example.com");
+        QVERIFY(!ask([](ProfileDialog*) {}));  // once is enough
+        p.email.clear(); QVERIFY(Prefs::setProfile(p, nullptr));
+        QVERIFY(ask([&](ProfileDialog* d) {  // half a profile: asks for the rest. Saving fails, and that keeps nobody out
+            QCOMPARE(d->findChild<QLineEdit*>("profileName")->text(), "Sam Rivera");
+            QTest::keyClicks(d->findChild<QLineEdit*>("profileEmail"), "sam@example.com");
+            const QString file = Prefs::file(Prefs::folder());
+            QFile::remove(file); { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(QByteArray(4096, 'x')); }
+            QVERIFY(press(d, "Save")); QVERIFY(d->isVisible());
+            QVERIFY(press(d, "Continue without a profile"));
+        }));
+        QVERIFY(w && w->isVisible());
+        QVERIFY(!ask([](ProfileDialog*) {}));  // a file that can't be read
+    }
     void viewIsRemembered() {
         action("Zoom &in")->trigger(); QTRY_COMPARE(qRound(Prefs::view().zoom * 100), 110);
         action("&Assistant")->trigger(); QCOMPARE(Prefs::view().side, "assistant");
@@ -2067,10 +2097,12 @@ private slots:
                     const int need = l->wordWrap() ? l->heightForWidth(l->width()) : l->sizeHint().height();
                     QVERIFY2(l->height() >= need, qPrintable(QString("%1 %2: %3 high, needs %4: %5").arg(family).arg(size).arg(l->height()).arg(need).arg(l->text())));
                 }
-                for (auto* b : d->findChildren<QPushButton*>()) QVERIFY2(b->width() >= b->sizeHint().width(), qPrintable(b->text()));
+                for (auto* b : d->findChildren<QPushButton*>()) QVERIFY2(b->width() >= b->sizeHint().width(), qPrintable(QString("%1 %2: %3 wide, needs %4: %5").arg(family).arg(size).arg(b->width()).arg(b->sizeHint().width()).arg(b->text())));
                 dialogShot(d, QString("%1-%2").arg(d->objectName()).arg(size));
             };
             inDialog<ProfileDialog>("&Profile...", [&](ProfileDialog* d) { check(d); });
+            { ProfileDialog d(w, true); d.show(); check(&d); }
+            if (QTest::currentTestFailed()) break;
             inDialog<PreferencesDialog>("Pr&eferences...", [&](PreferencesDialog* d) { check(d); if (QTest::currentTestFailed()) return; d->setFolder("/some/other/folder"); check(d); });
             if (QTest::currentTestFailed()) break;
         }
