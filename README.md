@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.22.
+kept in one SQLite file. Version 0.23.
 
 ## What works
 
@@ -38,7 +38,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.22.0_amd64.deb
+    sudo apt install ./cells_0.23.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -47,7 +47,7 @@ leaves your workbooks and your profile alone. To make the package yourself, buil
 
 ## Build and run
 
-You need CMake 3.21, a C++20 compiler, Qt 6.4 or later (Widgets, Network, PrintSupport and Svg), SQLite 3.37
+You need CMake 3.21, a C++20 compiler, Qt 6.4 or later (Widgets, Network and Svg), SQLite 3.37
 or later and zlib. QtKeychain is optional: without it, API keys are forgotten when Cells closes. CMake downloads QuickJS-ng, which runs the JavaScript functions.
 
 **Linux (Ubuntu 24.04)**: built and tested here.
@@ -305,7 +305,8 @@ undone. Which groups are closed isn't saved. `SUBTOTAL` doesn't skip rows that a
 
 The **+** under the last row, at the left edge, opens the sheet's form, and so does the **Forms** menu
 (Ctrl+Shift+M). Filling it in adds a row. A sheet starts with a form that asks about every column. Columns that a formula works out aren't asked: the formula of the row
-above continues in the new row.
+above continues in the new row. The form takes the place of the sheet, or of the interface it was opened from, and **Back** or
+Esc returns there. After **Submit** it shows a message, with a button to add a new record and one to close the form.
 
 **Edit form** opens the designer. Click or drag columns onto the form, drag questions to reorder them, and drop one on the
 right end of another to put them side by side, up to four on a line.
@@ -314,8 +315,8 @@ right end of another to put them side by side, up to four on a line.
   some of a select's options. Required and all limits come from the column's rules; **Change** opens them.
 - **Conditions**: a question or a whole section shows only when answers above it match. What isn't shown isn't saved.
 - **Links**: only the rows that the other sheet's filter shows, and a button to add a row there with that sheet's form.
-- **The form**: title, formatted description, cover picture, logo, sections with colors, the words on the button, a message or a
-  web page afterwards, a new form after 5 seconds, printing, and a switch to stop taking answers.
+- **The form**: title, formatted description, cover picture, logo, sections with colors, the words on the button and the
+  message afterwards.
 
 A sheet can have up to 50 forms. Right-click the + to choose one. Nothing typed into a form becomes a formula. A row added to
 another sheet from inside a form stays, even if the form is then closed. Forms can't be shared as web links, because Cells

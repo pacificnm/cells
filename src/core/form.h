@@ -44,12 +44,6 @@ struct Form {
     std::string about;       // formatted text; see coltype.h
     std::string button;      // on the button that sends it. Empty: Submit
     std::string thanks;      // shown afterwards. Empty: the usual words
-    std::string url;         // opened afterwards
-    std::string closed;      // shown instead of the form when it is off
-    bool open = true;        // takes answers
-    bool again = true;       // offers to fill in another one
-    bool renew = false;      // starts over by itself after 5 seconds
-    bool printing = true;
     Picture cover, logo;
     std::vector<FormItem> items;
     void remap(const std::function<int(int)>& fn);  // new numbers for columns; -1: it is gone

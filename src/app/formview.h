@@ -1,8 +1,8 @@
-// A sheet's form: filling it in adds a row. The same window designs it.
+// A sheet's form, in the place of the sheet: filling it in adds a row. It is designed here too.
 #pragma once
 #include <QAbstractButton>
-#include <QDialog>
 #include <QPointer>
+#include <QWidget>
 #include <functional>
 #include <map>
 #include <set>
@@ -16,7 +16,6 @@ class QFrame;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
-class QPrinter;
 class QListWidget;
 class QScrollArea;
 class QTimer;
@@ -49,14 +48,18 @@ private:
     QString hint_;
 };
 
-class FormWindow : public QDialog {
+class FormView : public QWidget {
     Q_OBJECT
 public:
     using Change = std::function<bool(const std::function<void()>&)>;  // runs one undoable change
-    // `chain` has the sheets whose forms are open under this one, when it adds a row to link to.
-    FormWindow(QWidget* parent, cells::Workbook* wb, int sheet, Change change, std::vector<int> chain = {});
+    // `back` is on the button that closes it. `chain` has the sheets whose forms wait for this one, when it adds a row to link to.
+    FormView(QWidget* parent, cells::Workbook* wb, int sheet, Change change, const QString& back, std::vector<int> chain = {});
     void sync();   // after the workbook changed
     void flush();  // saves the design and draws what waits
+    void relook();  // new colors
+    void begin();   // puts the cursor in the first question
+    bool leave();   // saves the design. Asks first if answers would be lost; false: the person stays
+    bool shut();    // leaves and says so with closed()
     int sheet() const { return sheet_; }
 
     int current() const { return at_; }
@@ -66,8 +69,6 @@ public:
     bool submit();
     void startOver();
     void prefill(const cells::Answers& a);  // for the questions that are on the form
-    void printTo(QPrinter* p) const;
-    QString printable() const;  // the questions and answers, as HTML
 
     void design(bool on);
     bool designing() const { return designing_; }
@@ -83,9 +84,7 @@ public:
 
 signals:
     void submitted(int row);
-
-public slots:
-    void reject() override;
+    void closed();
 
 protected:
     bool eventFilter(QObject* o, QEvent* e) override;
@@ -99,7 +98,7 @@ private:
     void load();
     void remember();
     void save();
-    void touched(bool draw = true);
+    void touched();
     void build();
     void buildQuestions(QVBoxLayout* v);
     void buildThanks(QVBoxLayout* v);
@@ -118,13 +117,11 @@ private:
     void setError(int item, const QString& t);
     bool typedAnything() const;
     void editColumn(int col, bool add);
-    void print();
     void menu();
     void showWhen();
     struct Drop { int before = 0; bool beside = false; QRect line; };
     Drop dropAt(const QPoint& global) const;
     bool drag(QEvent* e, int item, int col);
-    void fitSize();
 
     cells::Workbook* wb_;
     int sheet_;
@@ -134,8 +131,9 @@ private:
     int at_ = 0, sel_ = -1;
     bool designing_ = false, dirty_ = false, busy_ = false, stay_ = false;
     Page page_ = Filling;
-    int row_ = -1;             // the one that was added last
-    uint64_t step_ = 0;        // the undo step that the design is saved in
+    uint64_t step_ = 0;        // the undo step that the design was saved in last
+    QString key_, savedKey_;   // the text box that is being typed in. What is typed in one box is one undo step
+    QPointer<FormView> inner_;  // adds a row to another sheet, in the place of this form
     std::map<int, cells::ColumnType> types_;  // when the page was made
     std::map<int, std::string> titles_, abouts_;
     cells::Answers answers_, start_;
@@ -144,14 +142,14 @@ private:
 
     QComboBox* which_;
     QLabel* name_;
-    QToolButton *edit_, *print_, *more_;
-    QWidget *left_, *side_ = nullptr, *sheetPage_ = nullptr;
+    QToolButton *back_, *edit_, *more_;
+    QWidget *body_, *left_, *side_ = nullptr, *sheetPage_ = nullptr;
     QListWidget* columns_;
     QLabel* columnsNote_;
     QScrollArea *scroll_, *sideScroll_;
     QFrame* drop_ = nullptr;
     QPointer<QLabel> whenText_;
     ViewPanel* rules_;
-    QTimer *saveTimer_, *drawTimer_, *renew_;
+    QTimer *saveTimer_, *drawTimer_;
     struct { QPoint from; bool down = false, on = false; } drag_;
 };

@@ -1,10 +1,9 @@
-#include "formwindow.h"
+#include "formview.h"
 
 #include <QApplication>
 #include <QBuffer>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QDesktopServices>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QImageReader>
@@ -16,17 +15,13 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
-#include <QPrintDialog>
-#include <QPrinter>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextDocument>
 #include <QTimer>
 #include <QToolButton>
-#include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -83,35 +78,48 @@ void PickBox::keyPressEvent(QKeyEvent* e) {
     QAbstractButton::keyPressEvent(e);
 }
 
-// ---- the window ----
+// ---- the form ----
 
-FormWindow::FormWindow(QWidget* parent, Workbook* wb, int sheet, Change change, std::vector<int> chain) : QDialog(parent), wb_(wb), sheet_(sheet), change_(std::move(change)), chain_(std::move(chain)) {
-    setObjectName("formWindow");
-    setAttribute(Qt::WA_DeleteOnClose);
-    setWindowModality(Qt::WindowModal);
-    auto* all = new QVBoxLayout(this);
+FormView::FormView(QWidget* parent, Workbook* wb, int sheet, Change change, const QString& back, std::vector<int> chain) : QWidget(parent), wb_(wb), sheet_(sheet), change_(std::move(change)), chain_(std::move(chain)) {
+    setObjectName("formView");
+    auto* outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    body_ = new QWidget;
+    outer->addWidget(body_);
+    auto* all = new QVBoxLayout(body_);
     all->setContentsMargins(0, 0, 0, 0);
     all->setSpacing(0);
     auto* bar = new QWidget;
     bar->setObjectName("formBar");
     bar->setAttribute(Qt::WA_StyledBackground);
     auto* row = new QHBoxLayout(bar);
-    row->setContentsMargins(14, 8, 10, 8);
+    row->setContentsMargins(8, 8, 10, 8);
     row->setSpacing(6);
+    back_ = new QToolButton;
+    back_->setObjectName("formBack");
+    back_->setIcon(icon("prev"));
+    back_->setText(back);
+    back_->setAccessibleName(back);
+    back_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    connect(back_, &QToolButton::clicked, this, &FormView::shut);
+    row->addWidget(back_);
+    row->addSpacing(8);
     name_ = new QLabel;
     name_->setObjectName("formName");
     name_->setTextFormat(Qt::PlainText);
     which_ = new QComboBox;
     which_->setObjectName("formChoice");
     which_->setAccessibleName(tr("Form"));
-    connect(which_, &QComboBox::activated, this, &FormWindow::showForm);
+    which_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);  // a long name doesn't widen the window
+    which_->setMinimumContentsLength(18);
+    connect(which_, &QComboBox::activated, this, &FormView::showForm);
     row->addWidget(name_);
     row->addWidget(which_);
     row->addStretch();
     auto tool = [&](const char* name, const char* ic, const QString& text, std::function<void()> fn) {
         auto* b = new QToolButton;
         b->setObjectName(name);
-        if (*ic) b->setIcon(icon(ic));
+        b->setIcon(icon(ic));
         b->setText(text);
         b->setAccessibleName(text);
         b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -119,7 +127,6 @@ FormWindow::FormWindow(QWidget* parent, Workbook* wb, int sheet, Change change, 
         row->addWidget(b);
         return b;
     };
-    print_ = tool("formPrint", "", tr("Print..."), [this] { print(); });
     edit_ = tool("formEdit", "pencil", tr("Edit form"), [this] { design(!designing_); });
     more_ = tool("formMore", "gear", tr("Form options"), [this] { menu(); });
     more_->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -181,16 +188,15 @@ FormWindow::FormWindow(QWidget* parent, Workbook* wb, int sheet, Change change, 
         showWhen();
         touched();
     });
+    connect(rules_, &ViewPanel::closed, this, [this] { key_.clear(); });
     auto timer = [this](int ms, std::function<void()> fn) { auto* t = new QTimer(this); t->setSingleShot(true); t->setInterval(ms); connect(t, &QTimer::timeout, this, [fn] { fn(); }); return t; };
     saveTimer_ = timer(500, [this] { save(); });
     drawTimer_ = timer(120, [this] { build(); });
-    renew_ = timer(5000, [this] { if (page_ == Thanks) startOver(); });
     load();
     startOver();
     design(false);
-    fitSize();
 }
-void FormWindow::load() {
+void FormView::load() {
     const Sheet* s = wb_->sheet(sheet_);
     forms_ = s->forms;
     if (forms_.empty()) forms_.push_back(defaultForm(*wb_, sheet_));
@@ -198,11 +204,11 @@ void FormWindow::load() {
     if (sel_ >= int(f().items.size())) sel_ = -1;
     remember();
 }
-void FormWindow::remember() { const Sheet* s = wb_->sheet(sheet_); types_ = s->colType; titles_ = s->colTitle; abouts_ = s->colAbout; }
-void FormWindow::sync() {
+void FormView::remember() { const Sheet* s = wb_->sheet(sheet_); types_ = s->colType; titles_ = s->colTitle; abouts_ = s->colAbout; }
+void FormView::sync() {
     if (busy_) return;
     const Sheet* s = wb_->sheet(sheet_);
-    if (!s) { stay_ = false; dirty_ = false; answers_ = start_; reject(); return; }
+    if (!s) { dirty_ = false; if (inner_) inner_->deleteLater(); emit closed(); return; }
     const bool stored = !s->forms.empty();
     if (types_ == s->colType && titles_ == s->colTitle && abouts_ == s->colAbout && (stored ? s->forms == forms_ : !dirty_ && defaultForm(*wb_, sheet_) == forms_[0])) return;
     if (dirty_ && types_ == s->colType && titles_ == s->colTitle && abouts_ == s->colAbout && !(stored && !(s->forms == forms_) && step_ != wb_->lastChange() && step_)) return;
@@ -230,47 +236,54 @@ void FormWindow::sync() {
     build();
     if (designing_) { fillColumns(); buildSide(); }
 }
-void FormWindow::save() {
+void FormView::save() {
     saveTimer_->stop();
     if (!dirty_ || !wb_->sheet(sheet_)) return;
     dirty_ = false;
     busy_ = true;
     const uint64_t was = wb_->lastChange();
     change_([&] { wb_->setForms(sheet_, forms_); });
-    if (const uint64_t now = wb_->lastChange(); now != was) {  // one visit to the designer is one undo step
-        if (step_ && step_ == was) wb_->joinLast();
+    if (const uint64_t now = wb_->lastChange(); now != was) {
+        if (step_ && step_ == was && !key_.isEmpty() && key_ == savedKey_) wb_->joinLast();
         step_ = wb_->lastChange();
+        savedKey_ = key_;
     }
     busy_ = false;
 }
-void FormWindow::touched(bool draw) {
+void FormView::touched() {
+    const QWidget* w = QApplication::focusWidget();
+    const bool types = (qobject_cast<const QLineEdit*>(w) || qobject_cast<const QTextEdit*>(w)) && isAncestorOf(w);
+    key_ = types ? QString("%1 %2 %3").arg(w->objectName()).arg(at_).arg(sel_) : QString();
     dirty_ = true;
     saveTimer_->start();
-    if (draw) drawTimer_->start();
+    drawTimer_->start();
 }
-void FormWindow::flush() {
+void FormView::flush() {
     rules_->flush();
     save();
     if (drawTimer_->isActive()) { drawTimer_->stop(); build(); }
 }
-void FormWindow::fitSize() {
-    const QSize room = (screen() ? screen()->availableGeometry().size() : QSize(1200, 800)) - QSize(40, 60);
-    resize(QSize(designing_ ? 1180 : 760, 780).boundedTo(room));
+void FormView::relook() {
+    back_->setIcon(icon("prev"));
+    more_->setIcon(icon("gear"));
+    showBar();
+    build();
+    if (designing_) { fillColumns(); buildSide(); }
+    if (inner_) inner_->relook();
 }
-void FormWindow::showBar() {
-    name_->setText(qs(f().name));
-    name_->setVisible(forms_.size() < 2);
+void FormView::showBar() {
+    const QString sheet = qs(wb_->sheetName(sheet_)), all = forms_.size() > 1 ? sheet : tr("%1: %2").arg(sheet, qs(f().name));
+    name_->setText(name_->fontMetrics().elidedText(all, Qt::ElideRight, 320));
+    name_->setToolTip(all.toHtmlEscaped());
     which_->setVisible(forms_.size() > 1);
     which_->clear();
     for (auto& x : forms_) which_->addItem(qs(x.name));
     which_->setCurrentIndex(at_);
-    setWindowTitle(tr("%1: %2").arg(qs(wb_->sheetName(sheet_)), qs(f().name)));
     edit_->setText(designing_ ? tr("Done editing") : tr("Edit form"));
     edit_->setIcon(icon(designing_ ? "check" : "pencil"));
     edit_->setAccessibleName(edit_->text());
-    print_->setVisible(!designing_ && page_ == Filling && f().printing && f().open);
 }
-void FormWindow::showForm(int i) {
+void FormView::showForm(int i) {
     if (i < 0 || i >= int(forms_.size())) return;
     flush();
     if (!designing_ && i != at_ && typedAnything() && QMessageBox::question(this, tr("Forms"), tr("Leave this form? What you filled in will be lost.")) != QMessageBox::Yes) { which_->setCurrentIndex(at_); return; }
@@ -279,26 +292,32 @@ void FormWindow::showForm(int i) {
     startOver();
     if (designing_) { fillColumns(); buildSide(); }
 }
-void FormWindow::reject() {
-    if (stay_) return;
-    if (wb_->sheet(sheet_)) flush();
+bool FormView::leave() {
+    if (stay_ || (inner_ && !inner_->leave())) return false;
+    if (!wb_->sheet(sheet_)) return true;
+    flush();
     if (!designing_ && page_ == Filling && typedAnything()) {
         stay_ = true;
         const bool leave = QMessageBox::question(this, tr("Close the form"), tr("Close this form? What you filled in will be lost.")) == QMessageBox::Yes;
         stay_ = false;
-        if (!leave) return;
+        if (!leave) return false;
     }
-    QDialog::reject();
+    return true;
 }
-void FormWindow::keyPressEvent(QKeyEvent* e) {
+bool FormView::shut() {
+    if (!leave()) return false;
+    emit closed();
+    return true;
+}
+void FormView::keyPressEvent(QKeyEvent* e) {
     if (!designing_ && page_ == Filling && (e->modifiers() & Qt::ControlModifier) && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter)) { submit(); return; }
-    QDialog::keyPressEvent(e);
+    if (e->key() == Qt::Key_Escape) { if (designing_ && sel_ >= 0) select(-1); else shut(); return; }
+    QWidget::keyPressEvent(e);
 }
 
 // ---- filling it in ----
 
-void FormWindow::startOver() {
-    renew_->stop();
+void FormView::startOver() {
     if (!designing_ && page_ == Thanks) load();
     page_ = Filling;
     answers_.clear();
@@ -312,25 +331,28 @@ void FormWindow::startOver() {
     start_ = answers_;
     showBar();
     build();
+    begin();
+}
+void FormView::begin() {
     if (!designing_) for (auto& x : fields_) if (x.focus && x.focus->isEnabled() && shown_[x.item]) { x.focus->setFocus(); break; }
 }
-void FormWindow::prefill(const Answers& a) {
+void FormView::prefill(const Answers& a) {
     for (auto& q : f().items) if (const auto i = a.find(q.col); !q.section && !q.locked && i != a.end()) start_[q.col] = answers_[q.col] = i->second;
     build();
 }
-bool FormWindow::typedAnything() const {
+bool FormView::typedAnything() const {
     auto filled = [](const Answers& a) { Answers o; for (auto& [c, x] : a) if (!x.text.empty()) o[c] = x; return o; };
     return !(filled(answers_) == filled(start_));
 }
-void FormWindow::answer(int col, Answer a) {
+void FormView::answer(int col, Answer a) {
     answers_[col] = std::move(a);
     for (auto& x : fields_) if (!f().items[x.item].section && f().items[x.item].col == col) setError(x.item, {});
     showShown();
 }
-void FormWindow::setError(int i, const QString& t) {
+void FormView::setError(int i, const QString& t) {
     for (auto& x : fields_) if (x.item == i && x.error) { x.error->setText(t); x.error->setVisible(!t.isEmpty()); }
 }
-void FormWindow::showShown() {
+void FormView::showShown() {
     shown_ = designing_ ? std::vector<char>(f().items.size(), 1) : shownItems(*wb_, sheet_, f(), answers_);
     std::map<QWidget*, bool> lines;
     for (auto& x : fields_) {
@@ -339,7 +361,7 @@ void FormWindow::showShown() {
     }
     for (auto& [w, on] : lines) w->setVisible(on);
 }
-ColumnType FormWindow::choices(const FormItem& q) const {
+ColumnType FormView::choices(const FormItem& q) const {
     ColumnType t = formType(*wb_, sheet_, q.col);
     if (t.picks()) {
         if (std::any_of(q.only.begin(), q.only.end(), [&](auto& o) { return t.option(o) >= 0; }))
@@ -354,7 +376,7 @@ ColumnType FormWindow::choices(const FormItem& q) const {
     for (auto& [n, row] : wb_->names(t.target)->list) if (!a.on || a.lineOf(row) >= 0) o.options.push_back({n, kLinkColor});
     return o;
 }
-void FormWindow::openList(PickBox* box, int i) {
+void FormView::openList(PickBox* box, int i) {
     const FormItem& q = f().items[i];
     const ColumnType t = formType(*wb_, sheet_, q.col);
     box->type = choices(q);
@@ -367,20 +389,32 @@ void FormWindow::openList(PickBox* box, int i) {
     connect(p, &CellPopup::moveOn, this, [this, p](int, int right) { p->finish(); if (right < 0) focusPreviousChild(); else focusNextChild(); });
     p->openAt(p->where());
 }
-void FormWindow::addLinked(int i, const std::function<void(const std::string&)>& took) {
+void FormView::addLinked(int i, const std::function<void(const std::string&)>& took) {
     const int target = formType(*wb_, sheet_, f().items[i].col).target;
     if (!wb_->sheet(target)) return;
     auto chain = chain_;
     chain.push_back(sheet_);
-    auto* w = new FormWindow(this, wb_, target, change_, chain);
-    connect(w, &FormWindow::submitted, this, [this, target, took](int row) {
+    auto* w = new FormView(this, wb_, target, change_, tr("Back to %1").arg(fontMetrics().elidedText(qs(wb_->sheetName(sheet_)), Qt::ElideRight, 200)), chain);
+    inner_ = w;
+    QPointer<QWidget> from = QApplication::focusWidget();
+    connect(w, &FormView::closed, this, [this, w, from] {
+        w->hide();
+        w->deleteLater();
+        inner_ = nullptr;
+        body_->show();
+        if (from) from->setFocus();
+    });
+    connect(w, &FormView::submitted, this, [this, target, took](int row) {
         const Sheet* s = wb_->sheet(target);
         const std::string name = s ? trim(wb_->display(target, row, s->primary)) : std::string();
         if (!name.empty()) took(name);
     });
-    w->open();
+    body_->hide();
+    layout()->addWidget(w);
+    w->show();
+    w->begin();
 }
-QWidget* FormWindow::input(int i, Field& field) {
+QWidget* FormView::input(int i, Field& field) {
     const FormItem q = f().items[i];
     const ColumnType t = formType(*wb_, sheet_, q.col);
     const int col = q.col;
@@ -503,7 +537,7 @@ QWidget* FormWindow::input(int i, Field& field) {
     row->addWidget(b);
     return all;
 }
-QWidget* FormWindow::card(int i, bool side) {
+QWidget* FormView::card(int i, bool side) {
     const FormItem& q = f().items[i];
     auto* c = new QFrame;
     c->setObjectName("formCard");
@@ -562,7 +596,7 @@ QWidget* FormWindow::card(int i, bool side) {
     fields_.push_back(field);
     return c;
 }
-void FormWindow::buildQuestions(QVBoxLayout* v) {
+void FormView::buildQuestions(QVBoxLayout* v) {
     QVBoxLayout* to = v;
     QWidget* line = nullptr;
     int beside = 0;
@@ -603,16 +637,12 @@ void FormWindow::buildQuestions(QVBoxLayout* v) {
         fields_.back().line = line;
     }
 }
-void FormWindow::buildThanks(QVBoxLayout* v) {
+void FormView::buildThanks(QVBoxLayout* v) {
     v->addSpacing(40);
     auto* t = words(f().thanks.empty() ? tr("Your answers were added to %1.").arg(qs(wb_->sheetName(sheet_))) : qs(f().thanks), "formTitle");
     t->setAlignment(Qt::AlignCenter);
     v->addWidget(t);
-    auto* r = words(tr("Row %1").arg(row_ + 1), "muted");
-    r->setAlignment(Qt::AlignCenter);
-    v->addWidget(r);
-    if (f().renew) { auto* n = words(tr("A new form opens in 5 seconds."), "muted"); n->setAlignment(Qt::AlignCenter); v->addWidget(n); }
-    v->addSpacing(10);
+    v->addSpacing(14);
     auto* row = new QHBoxLayout;
     row->addStretch();
     auto put = [&](const QString& s, const char* name, bool first, std::function<void()> fn) {
@@ -621,14 +651,15 @@ void FormWindow::buildThanks(QVBoxLayout* v) {
         b->setProperty("primary", first);
         connect(b, &QPushButton::clicked, this, [fn] { fn(); });
         row->addWidget(b);
-        if (first) { b->setDefault(true); QTimer::singleShot(0, b, [b] { b->setFocus(); }); }
+        b->setAutoDefault(true);  // Enter presses it
+        if (first) QTimer::singleShot(0, b, [b] { b->setFocus(); });
     };
-    if (f().again) put(tr("Fill in another"), "formAgain", true, [this] { startOver(); });
-    put(tr("Close"), "formClose", !f().again, [this] { reject(); });
+    put(tr("Add a new record"), "formAgain", true, [this] { QTimer::singleShot(0, this, [this] { startOver(); }); });
+    put(tr("Close form"), "formClose", false, [this] { shut(); });
     row->addStretch();
     v->addLayout(row);
 }
-void FormWindow::build() {
+void FormView::build() {
     drawTimer_->stop();
     const int y = scroll_->verticalScrollBar()->value();
     fields_.clear();
@@ -669,32 +700,28 @@ void FormWindow::build() {
     else {
         if (!x.title.empty()) v->addWidget(words(qs(x.title), "formTitle"));
         if (!x.about.empty()) { auto* l = formatted(x.about, font()); l->setObjectName("formAbout"); if (designing_) l->setAttribute(Qt::WA_TransparentForMouseEvents); v->addWidget(l); }
-        if (!x.open) v->addWidget(words(x.closed.empty() ? tr("This form is not accepting responses.") : qs(x.closed), designing_ ? "formBadge" : "formShut"));
-        if (x.open || designing_) {
-            buildQuestions(v);
-            if (x.items.empty()) v->addWidget(words(designing_ ? tr("No questions yet. Click a column on the left, or drag it here.") : tr("This form has no questions yet. Choose Edit form to add some."), "muted"));
-            auto* row = new QHBoxLayout;
-            row->setContentsMargins(0, 8, 0, 0);
-            auto* go = new QPushButton(qs(x.button.empty() ? ss(tr("Submit")) : x.button).replace('&', "&&"));
-            go->setObjectName("formSubmit");
-            go->setProperty("primary", true);
-            go->setAutoDefault(false);
-            go->setToolTip(tr("Ctrl+Enter"));
-            connect(go, &QPushButton::clicked, this, [this] { submit(); });
-            auto* clear = new QPushButton(tr("Clear form"));
-            clear->setObjectName("formClear");
-            clear->setAutoDefault(false);
-            connect(clear, &QPushButton::clicked, this, [this] {
-                if (typedAnything() && QMessageBox::question(this, tr("Clear form"), tr("Clear everything you filled in?")) == QMessageBox::Yes) QTimer::singleShot(0, this, [this] { startOver(); });
-            });
-            go->setEnabled(!x.items.empty());
-            row->addWidget(go);
-            row->addWidget(clear);
-            row->addStretch();
-            if (designing_) { go->setEnabled(true); inert(go); inert(clear); }
-            v->addLayout(row);
-            if (const std::string to = linkOf(Kind::Url, x.url); !to.empty()) v->addWidget(words(tr("Then opens %1").arg(QUrl(qs(to)).host()), "muted"));
-        }
+        buildQuestions(v);
+        if (x.items.empty()) v->addWidget(words(designing_ ? tr("No questions yet. Click a column on the left, or drag it here.") : tr("This form has no questions yet. Choose Edit form to add some."), "muted"));
+        auto* row = new QHBoxLayout;
+        row->setContentsMargins(0, 8, 0, 0);
+        auto* go = new QPushButton(qs(x.button.empty() ? ss(tr("Submit")) : x.button).replace('&', "&&"));
+        go->setObjectName("formSubmit");
+        go->setProperty("primary", true);
+        go->setAutoDefault(false);
+        go->setToolTip(tr("Ctrl+Enter"));
+        connect(go, &QPushButton::clicked, this, [this] { submit(); });
+        auto* clear = new QPushButton(tr("Clear form"));
+        clear->setObjectName("formClear");
+        clear->setAutoDefault(false);
+        connect(clear, &QPushButton::clicked, this, [this] {
+            if (typedAnything() && QMessageBox::question(this, tr("Clear form"), tr("Clear everything you filled in?")) == QMessageBox::Yes) QTimer::singleShot(0, this, [this] { startOver(); });
+        });
+        go->setEnabled(!x.items.empty());
+        row->addWidget(go);
+        row->addWidget(clear);
+        row->addStretch();
+        if (designing_) { go->setEnabled(true); inert(go); inert(clear); }
+        v->addLayout(row);
     }
     v->addStretch();
     showShown();
@@ -703,8 +730,8 @@ void FormWindow::build() {
     sheetPage_->layout()->activate();
     scroll_->verticalScrollBar()->setValue(page_ == Thanks ? 0 : y);
 }
-bool FormWindow::submit() {
-    if (designing_ || page_ != Filling || !f().open || f().items.empty()) return false;
+bool FormView::submit() {
+    if (designing_ || page_ != Filling || f().items.empty()) return false;
     const auto shown = shownItems(*wb_, sheet_, f(), answers_);
     QWidget *first = nullptr, *at = nullptr;
     bool any = false, bad = false;
@@ -732,70 +759,33 @@ bool FormWindow::submit() {
     change_([&] { row = submitForm(*wb_, sheet_, f(), answers_); });
     busy_ = false;
     if (row < 0) { QMessageBox::warning(this, tr("Forms"), tr("The row couldn't be added. The sheet is full.")); return false; }
-    row_ = row;
     page_ = Thanks;
     answers_ = start_;
     emit submitted(row);
-    if (!chain_.empty()) { QTimer::singleShot(0, this, [this] { QDialog::accept(); }); return true; }  // back to the form that asked for the row
-    if (const std::string to = linkOf(Kind::Url, f().url); !to.empty()) openAddress(qs(to));
+    if (!chain_.empty()) { QTimer::singleShot(0, this, [this] { emit closed(); }); return true; }  // back to the form that asked for the row
     showBar();
     QTimer::singleShot(0, this, [this] { if (page_ == Thanks) build(); });
-    if (f().renew) renew_->start();
     return true;
-}
-QString FormWindow::printable() const {
-    const Form& x = form();
-    auto h = [](const std::string& s) { return qs(richEscape(s)); };
-    QString o;
-    if (!x.title.empty()) o += "<h1>" + h(x.title) + "</h1>";
-    if (!x.about.empty()) { QTextDocument d; fromRich(&d, x.about); o += d.toHtml(); }
-    const auto on = shownItems(*wb_, sheet_, x, answers_);
-    for (size_t i = 0; i < x.items.size(); ++i) {
-        const FormItem& q = x.items[i];
-        if (!on[i]) continue;
-        if (q.section) { if (!q.title.empty()) o += "<h2>" + h(q.title) + "</h2>"; if (!q.help.empty()) o += "<p>" + h(q.help) + "</p>"; continue; }
-        const auto a = answers_.find(q.col);
-        std::string t = a == answers_.end() ? "" : a->second.text;
-        if (formType(*wb_, sheet_, q.col).kind == Kind::Checkbox) t = t.empty() ? "No" : "Yes";
-        o += "<p><b>" + h(questionTitle(*wb_, sheet_, q)) + "</b><br>" + (t.empty() ? "<br>________________________________" : h(t)) + "</p>";
-    }
-    return o;
-}
-void FormWindow::print() {
-    QPrinter p(QPrinter::HighResolution);
-    p.setDocName(qs(f().title.empty() ? f().name : f().title));
-    QPrintDialog d(&p, this);
-    if (d.exec() != QDialog::Accepted) return;
-    printTo(&p);
-}
-void FormWindow::printTo(QPrinter* p) const {
-    QTextDocument t;
-    QFont x = font();
-    x.setPointSize(11);
-    t.setDefaultFont(x);
-    t.setHtml(printable());
-    t.print(p);
 }
 
 // ---- designing it ----
 
-void FormWindow::design(bool on) {
+void FormView::design(bool on) {
     if (on != designing_) {
         if (on && page_ == Filling && typedAnything() && QMessageBox::question(this, tr("Edit form"), tr("Edit the form? What you filled in will be lost.")) != QMessageBox::Yes) return;
         flush();
         designing_ = on;
-        if (!on) { rules_->shut(); step_ = 0; }
+        if (!on) { rules_->shut(); step_ = 0; key_.clear(); savedKey_.clear(); }
         sel_ = -1;
-        if (page_ == Thanks) { page_ = Filling; renew_->stop(); load(); }
+        if (page_ == Thanks) { page_ = Filling; load(); }
         startOver();
-        fitSize();
     }
     left_->setVisible(on);
     sideScroll_->setVisible(on);
     showBar();
     if (on) { fillColumns(); buildSide(); }
 }
-void FormWindow::fillColumns() {
+void FormView::fillColumns() {
     columns_->clear();
     std::set<int> used;
     for (auto& q : f().items) if (!q.section) used.insert(q.col);
@@ -815,18 +805,18 @@ void FormWindow::fillColumns() {
     if (formulas) t += " " + (formulas == 1 ? tr("One column is worked out by a formula, so it can't be asked.") : tr("%1 columns are worked out by formulas, so they can't be asked.").arg(formulas));
     columnsNote_->setText(t);
 }
-QWidget* FormWindow::cardOf(int i) const {
+QWidget* FormView::cardOf(int i) const {
     for (auto& x : fields_) if (x.item == i) return x.card;
     return nullptr;
 }
-void FormWindow::select(int i) {
+void FormView::select(int i) {
     if (!designing_ || i >= int(f().items.size())) return;
     if (i != sel_) rules_->shut();
     sel_ = i;
     for (auto& x : fields_) { x.card->setProperty("picked", x.item == i); x.card->style()->unpolish(x.card); x.card->style()->polish(x.card); }
     buildSide();
 }
-void FormWindow::addQuestion(int col, int before, bool beside) {
+void FormView::addQuestion(int col, int before, bool beside) {
     if (int(f().items.size()) >= kMaxFormItems || std::any_of(f().items.begin(), f().items.end(), [&](auto& q) { return !q.section && q.col == col; })) return;
     rules_->shut();
     FormItem q;
@@ -841,7 +831,7 @@ void FormWindow::addQuestion(int col, int before, bool beside) {
     sheetPage_->layout()->activate();
     if (auto* c = cardOf(sel_)) scroll_->ensureWidgetVisible(c);
 }
-void FormWindow::addSection() {
+void FormView::addSection() {
     if (int(f().items.size()) >= kMaxFormItems) return;
     rules_->shut();
     FormItem q;
@@ -854,7 +844,7 @@ void FormWindow::addSection() {
     build();
     buildSide();
 }
-void FormWindow::removeItem(int i) {
+void FormView::removeItem(int i) {
     if (i < 0 || i >= int(f().items.size())) return;
     rules_->shut();
     f().take(i);
@@ -864,7 +854,7 @@ void FormWindow::removeItem(int i) {
     fillColumns();
     buildSide();
 }
-void FormWindow::moveItem(int i, int before, bool beside) {
+void FormView::moveItem(int i, int before, bool beside) {
     if (i < 0 || i >= int(f().items.size())) return;
     rules_->shut();
     sel_ = f().move(i, before, beside);
@@ -872,7 +862,7 @@ void FormWindow::moveItem(int i, int before, bool beside) {
     build();
     buildSide();
 }
-void FormWindow::newForm(bool copy) {
+void FormView::newForm(bool copy) {
     if (forms_.size() >= size_t(kMaxForms)) return;
     if (!designing_) design(true);
     if (!designing_) return;
@@ -891,7 +881,7 @@ void FormWindow::newForm(bool copy) {
     fillColumns();
     buildSide();
 }
-void FormWindow::menu() {
+void FormView::menu() {
     QMenu m;
     m.addAction(tr("New form"), this, [this] { newForm(); });
     m.addAction(tr("Copy this form"), this, [this] { newForm(true); });
@@ -918,14 +908,14 @@ void FormWindow::menu() {
     del->setEnabled(!wb_->sheet(sheet_)->forms.empty());
     m.exec(more_->mapToGlobal(QPoint(0, more_->height())));
 }
-bool FormWindow::setPicture(bool cover, const QString& file) {
+bool FormView::setPicture(bool cover, const QString& file) {
     Picture p;
     if (!file.isEmpty() && !(p = loadPicture(file, cover))) return false;
     (cover ? f().cover : f().logo) = p;
     touched();
     return true;
 }
-void FormWindow::editColumn(int c, bool add) {
+void FormView::editColumn(int c, bool add) {
     if (findChild<ColumnDialog*>() || c >= kMaxCols) return;
     flush();
     auto* d = new ColumnDialog(this, *wb_, sheet_, c);
@@ -953,7 +943,7 @@ void FormWindow::editColumn(int c, bool add) {
 
 // ---- dragging questions ----
 
-FormWindow::Drop FormWindow::dropAt(const QPoint& g) const {
+FormView::Drop FormView::dropAt(const QPoint& g) const {
     const QPoint p = sheetPage_->mapFromGlobal(g);
     Drop last;
     for (auto& x : fields_) {
@@ -965,7 +955,7 @@ FormWindow::Drop FormWindow::dropAt(const QPoint& g) const {
     }
     return last;
 }
-bool FormWindow::drag(QEvent* e, int i, int col) {
+bool FormView::drag(QEvent* e, int i, int col) {
     auto* m = static_cast<QMouseEvent*>(e);
     const QPoint g = m->globalPosition().toPoint();
     if (e->type() == QEvent::MouseButtonPress) {
@@ -1003,7 +993,7 @@ bool FormWindow::drag(QEvent* e, int i, int col) {
     });
     return true;
 }
-bool FormWindow::eventFilter(QObject* o, QEvent* e) {
+bool FormView::eventFilter(QObject* o, QEvent* e) {
     const auto t = e->type();
     const bool mouse = t == QEvent::MouseButtonPress || t == QEvent::MouseMove || t == QEvent::MouseButtonRelease;
     if (designing_ && o == columns_->viewport() && mouse) {
@@ -1021,12 +1011,12 @@ bool FormWindow::eventFilter(QObject* o, QEvent* e) {
             default: break;
         }
     }
-    return QDialog::eventFilter(o, e);
+    return QWidget::eventFilter(o, e);
 }
 
 // ---- the settings of what is selected ----
 
-void FormWindow::buildSide() {
+void FormView::buildSide() {
     if (auto* old = sideScroll_->takeWidget()) { old->hide(); old->deleteLater(); }
     side_ = new QWidget;
     side_->setObjectName("formSettings");
@@ -1041,7 +1031,7 @@ void FormWindow::buildSide() {
     // Wide enough for the longest line, whatever the font is
     sideScroll_->setFixedWidth(std::clamp(side_->minimumSizeHint().width() + sideScroll_->verticalScrollBar()->sizeHint().width() + 2, sideScroll_->minimumWidth(), 520));
 }
-void FormWindow::sideForForm(QVBoxLayout* v) {
+void FormView::sideForForm(QVBoxLayout* v) {
     Maker m{v, [this] { touched(); }};
     const Form x = f();
     v->addWidget(words(tr("Form"), "formHead"));
@@ -1085,24 +1075,11 @@ void FormWindow::sideForForm(QVBoxLayout* v) {
     pictures(true);
     pictures(false);
     m.text(tr("Words on the button"), "setButton", x.button, [this](const std::string& s) { f().button = s; }, tr("Submit"));
+    m.text(tr("Name of this form in lists"), "setName", x.name, [this](const std::string& s) { f().name = trim(s).empty() ? "Form" : s; const int i = at_; which_->setItemText(i, qs(f().name)); showBar(); });
     m.head(tr("After submitting"));
     m.text(tr("Message"), "setThanks", x.thanks, [this](const std::string& s) { f().thanks = s; }, tr("Your answers were added to %1.").arg(qs(wb_->sheetName(sheet_))));
-    auto* bad = words(tr("This isn't a web address."), "formError");
-    auto* url = m.text(tr("Open a web page"), "setUrl", x.url, [this, bad](const std::string& s) { f().url = s; bad->setVisible(!trim(s).empty() && linkOf(Kind::Url, s).empty()); }, "https://");
-    (void)url;
-    v->addWidget(bad);
-    bad->setVisible(!trim(x.url).empty() && linkOf(Kind::Url, x.url).empty());
-    m.tick(tr("Offer to fill in another"), "setAgain", x.again, [this](bool y) { f().again = y; });
-    m.tick(tr("Show a new form after 5 seconds"), "setRenew", x.renew, [this](bool y) { f().renew = y; });
-    m.head(tr("Use"));
-    auto* open = m.tick(tr("Accept answers"), "setOpen", x.open, [this](bool y) { f().open = y; });
-    auto* closed = m.text(tr("Message when it doesn't"), "setClosed", x.closed, [this](const std::string& s) { f().closed = s; }, tr("This form is not accepting responses."));
-    closed->setEnabled(!x.open);
-    connect(open, &QCheckBox::toggled, closed, [closed](bool y) { closed->setEnabled(!y); });
-    m.tick(tr("Allow printing"), "setPrinting", x.printing, [this](bool y) { f().printing = y; });
-    m.text(tr("Name of this form in lists"), "setName", x.name, [this](const std::string& s) { f().name = trim(s).empty() ? "Form" : s; const int i = at_; which_->setItemText(i, qs(f().name)); name_->setText(qs(f().name)); });
 }
-void FormWindow::sideForItem(QVBoxLayout* v) {
+void FormView::sideForItem(QVBoxLayout* v) {
     Maker m{v, [this] { touched(); }};
     const FormItem q = item();
     const int n = int(f().items.size());
@@ -1204,8 +1181,8 @@ void FormWindow::sideForItem(QVBoxLayout* v) {
                 i->setCheckState(!some || std::any_of(q.only.begin(), q.only.end(), [&](auto& x) { return cells::lower(x) == cells::lower(o.name); }) ? Qt::Checked : Qt::Unchecked);
             }
             list->setFixedHeight(std::clamp(int(t.options.size()) * 31 + 6, 40, 190));
-            list->setVisible(some);
             v->addWidget(list);
+            list->setVisible(some);  // after it has a place, or it flashes as a window
             auto take = [this, list, only, check] {
                 item().only.clear();
                 if (only->isChecked()) for (int k = 0; k < list->count(); ++k) if (list->item(k)->checkState() == Qt::Checked) item().only.push_back(ss(list->item(k)->text()));
@@ -1238,7 +1215,7 @@ void FormWindow::sideForItem(QVBoxLayout* v) {
     });
     showWhen();
 }
-void FormWindow::showWhen() {
+void FormView::showWhen() {
     if (!whenText_ || sel_ < 0) return;
     const auto before = columnsBefore(f(), sel_);
     const auto cols = item().when.filterCols();

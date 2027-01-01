@@ -30,14 +30,13 @@
 #include <QCheckBox>
 #include <QDesktopServices>
 #include <QMimeData>
-#include <QPrinter>
 #include <QScrollArea>
 #include <QTimeEdit>
 
 #include "aipanel.h"
 #include "celleditors.h"
 #include "fakeai.h"
-#include "formwindow.h"
+#include "formview.h"
 #include "functionspanel.h"
 #include "interfaceview.h"
 #include "gridview.h"
@@ -58,6 +57,10 @@ public slots:
     void open(const QUrl& u) { all << u.toString(); }
 };
 
+struct Spy : QObject {  // parts of a page never flash by as a window of their own
+    QStringList seen;
+    bool eventFilter(QObject* o, QEvent* e) override { if (e->type() == QEvent::Show && o->isWidgetType() && static_cast<QWidget*>(o)->isWindow()) seen << o->metaObject()->className() + (" " + o->objectName()); return false; }
+};
 class UiTests : public QObject {
     Q_OBJECT
     QPointer<MainWindow> w;
@@ -146,11 +149,11 @@ class UiTests : public QObject {
     void pressOn(const char* name) { auto* b = onPage<QAbstractButton>(name); QVERIFY2(b, name); QTest::mouseClick(b, Qt::LeftButton); settle(); }
     void pickOn(const char* name, const QString& text) { auto* b = onPage<QComboBox>(name); QVERIFY2(b, name); const int i = b->findText(text); QVERIFY2(i >= 0, qPrintable(text)); b->setCurrentIndex(i); emit b->activated(i); settle(); }
     void writeOn(const char* name, const QString& t) { auto* e = onPage<QLineEdit>(name); QVERIFY2(e, name); e->setFocus(); e->selectAll(); QTest::keyClicks(e, t); faces()->flush(); settle(); }
-    FormWindow* formNow() { return w->findChild<FormWindow*>(); }
+    FormView* formNow() { return w->form(); }
     void settle() { for (int i = 0; i < 3; ++i) { QTest::qWait(5); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); } }
     template <class T> T* inForm(const QString& name) { settle(); for (auto* x : formNow()->findChildren<T*>(name)) if (x->isVisible()) return x; return nullptr; }
     void answerBox(QMessageBox::StandardButton b) { QTimer::singleShot(100, this, [b] { if (auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) m->button(b)->click(); else qWarning("no question came"); }); }
-    void formShot(const QString& n) { if (const auto d = qEnvironmentVariable("CELLS_SHOTS"); !d.isEmpty()) { settle(); QTest::qWait(60); formNow()->grab().save(d + "/" + n + ".png"); } }
+    void formShot(const QString& n) { if (const auto d = qEnvironmentVariable("CELLS_SHOTS"); !d.isEmpty()) { settle(); QTest::qWait(60); w->grab().save(d + "/" + n + ".png"); } }
     void clickGroup(int n) {  // the nth heading
         const auto& a = g()->arrangement();
         for (int k = 0; k < a.lineCount(); ++k) if (a.groupAt(k) && !n--) { QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(300, g()->lineY(k) + 15)); return; }
@@ -2059,7 +2062,7 @@ private slots:
         shot("rules-in-sheet");
         // The form goes by the same rules
         auto* f = w->openForm();
-        QVERIFY(QTest::qWaitForWindowActive(f));
+        QVERIFY(QTest::qWaitForWindowActive(w));
         QTest::keyClicks(inForm<QLineEdit>("answer0"), "Drill");
         QTest::keyClicks(inForm<QLineEdit>("answer2"), "cy@other.org");
         QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
@@ -2072,7 +2075,7 @@ private slots:
         inForm<QLineEdit>("answer2")->setText("cy@example.com");
         QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
         QCOMPARE(b.display(s, 3, 1), std::string("12"));
-        f->reject();
+        f->shut();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         w->activateWindow(); QTest::qWait(20); g()->setFocus();
     }
@@ -2141,7 +2144,7 @@ private slots:
         b.setColumnAbout(s, 2, "Each"); formNow()->sync();
         QVERIFY(says("Each") && !says(words));
         b.undo(); formNow()->sync();
-        formNow()->reject();
+        formNow()->shut();
         settle();
         // Interfaces
         w->showInterfaces(true);
@@ -2500,6 +2503,12 @@ private slots:
     }
     void formsMenu() {
         orders();
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        QTest::keyClick(w, Qt::Key_M, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(formNow());
+        QTest::keyClick(formNow(), Qt::Key_Escape);
+        QTRY_VERIFY(!formNow());
         QStringList bar;
         for (auto* a : w->menuBar()->actions()) bar << a->text().remove('&');
         QCOMPARE(bar, QStringList({"File", "Edit", "View", "Insert", "Format", "Data", "Forms", "Interfaces", "Tools", "Help"}));
@@ -2524,12 +2533,8 @@ private slots:
         QVERIFY(m->menuAction()->isEnabled() && m->actions()[0]->isEnabled());
         m->actions()[1]->trigger();
         QVERIFY(formNow());
-        formNow()->close();
+        inForm<QToolButton>("formBack")->click();
         QTRY_VERIFY(!formNow());
-        w->activateWindow();
-        QVERIFY(QTest::qWaitForWindowActive(w));
-        QTest::keyClick(w, Qt::Key_M, Qt::ControlModifier | Qt::ShiftModifier);
-        QVERIFY(formNow());
     }
     void formFills() {
         const int people = orders();
@@ -2541,7 +2546,9 @@ private slots:
         shot("form-plus");
         QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->formButton().center());
         QVERIFY(formNow());
-        QVERIFY(QTest::qWaitForWindowActive(formNow()));
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        QVERIFY(formNow()->window() == w && formNow()->isVisible() && !g()->isVisible() && !QApplication::activeModalWidget());  // in the place of the sheet
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(inForm<QLineEdit>("answer0")));
         QCOMPARE(formNow()->form().items.size(), size_t(8));  // all but the total
         // Nothing filled in, then something wrong
         QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
@@ -2580,30 +2587,45 @@ private slots:
         notes->setFocus();
         notes->toggle(RichEdit::Bold);
         QTest::keyClicks(notes, "Call first");
-        formNow()->resize(760, 780);
         inForm<QLineEdit>("answer0")->setText("Ladder");
         formShot("form-fill");
         inForm<QLineEdit>("answer0")->setText("=Ladder");
-        { QPrinter p; p.setOutputFormat(QPrinter::PdfFormat); p.setOutputFileName(dir.filePath("form.pdf")); formNow()->printTo(&p); QVERIFY(QFileInfo(dir.filePath("form.pdf")).size() > 1000); }
-        QVERIFY(formNow()->printable().contains("<b>Kind</b><br>Tool"));
         QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
         QCOMPARE(shown(3, 0), QString("=Ladder"));
         QCOMPARE(shown(3, 1) + shown(3, 2) + shown(3, 4) + shown(3, 5) + shown(3, 6) + shown(3, 7) + shown(3, 8), QString("Tool$49.90$99.802/3/2027Ann LeeTRUECall first"));
         QVERIFY(b.sheet(s)->at(3, 8).rich && b.sheet(s)->at(3, 4).formula);
         QCOMPARE(g()->row(), 3);
         QCOMPARE(g()->formRow(), 4);
+        // The message and two buttons, nothing else
+        QStringList says;
+        settle();
+        for (auto* l : formNow()->findChild<QScrollArea*>("formScroll")->findChildren<QLabel*>()) if (l->isVisible()) says << l->text();
+        QCOMPARE(says, QStringList({"Your answers were added to Orders."}));
+        QCOMPARE(inForm<QPushButton>("formAgain")->text() + "," + inForm<QPushButton>("formClose")->text(), QString("Add a new record,Close form"));
+        formShot("form-thanks");
         // Again, and leaving asks first
-        QTest::mouseClick(inForm<QPushButton>("formAgain"), Qt::LeftButton);
+        QTRY_VERIFY(inForm<QPushButton>("formAgain")->hasFocus());
+        QTest::keyClick(inForm<QPushButton>("formAgain"), Qt::Key_Return);
+        QTRY_VERIFY(inForm<QLineEdit>("answer0"));
         QVERIFY(inForm<QLineEdit>("answer0")->text().isEmpty());
         QTest::keyClicks(inForm<QLineEdit>("answer0"), "x");
         answerBox(QMessageBox::No);
         QTest::keyClick(formNow(), Qt::Key_Escape);
         settle();
         QVERIFY(formNow());
+        // So does closing the window, or going elsewhere. Undo leaves the sheet alone while nobody sees it
+        answerBox(QMessageBox::No);
+        QVERIFY(!w->close() && w->isVisible() && formNow());
+        answerBox(QMessageBox::No);
+        QVERIFY(!w->showInterfaces(true) && formNow() && !w->inInterfaces());
+        inForm<QCheckBox>("answer6")->setFocus();
+        QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shown(3, 0), QString("=Ladder"));
         answerBox(QMessageBox::Yes);
         QTest::keyClick(formNow(), Qt::Key_Escape);
         settle();
-        QVERIFY(!formNow());
+        QVERIFY(!formNow() && g()->isVisible() && w->focusWidget() == g());
+        QVERIFY(w->findChild<QMenu*>("formsMenu")->menuAction()->isEnabled());
         b.undo();
         g()->refresh();
         QCOMPARE(g()->formRow(), 3);
@@ -2618,9 +2640,9 @@ private slots:
         settle();
         QCOMPARE(shown(3, 0), QString("Nail"));
         QVERIFY(g()->arrangement().lineOf(3) >= 0);
-        formNow()->reject();
+        QTest::mouseClick(inForm<QPushButton>("formClose"), Qt::LeftButton);
         settle();
-        w->findChild<QTabBar*>();
+        QVERIFY(!formNow() && g()->isVisible());
         g()->setSheet(people); g()->refresh();
         QCOMPARE(g()->formRow(), 2);
         // Nothing in a sheet: nothing to ask
@@ -2635,8 +2657,7 @@ private slots:
         const uint64_t before = b.lastChange();
         auto* f = w->openForm(true);
         QVERIFY(f && f->designing());
-        QVERIFY(QTest::qWaitForWindowActive(f));
-        f->resize(1180, 780);
+        QVERIFY(QTest::qWaitForWindowActive(w));
         auto order = [&] { QString o; for (auto& q : f->form().items) o += (o.isEmpty() ? "" : q.beside ? "+" : " ") + (q.section ? QString("#") : QString::number(q.col)); return o; };
         QCOMPARE(order(), QString("0 1 2 3 5 6 7 8"));
         // The form itself
@@ -2644,9 +2665,7 @@ private slots:
         inForm<RichEdit>("setAbout")->setPlainText("Tell us what you need & when.");
         inForm<QLineEdit>("setButton")->setText("Send order");
         inForm<QLineEdit>("setThanks")->setText("Thank you!");
-        inForm<QLineEdit>("setUrl")->setText("javascript:1");
-        QCOMPARE(inForm<QLabel>("formError")->text(), QString("This isn't a web address."));
-        inForm<QLineEdit>("setUrl")->setText("example.com/done");
+        for (auto* gone : {"setUrl", "setOpen", "setClosed", "setPrinting", "setAgain", "setRenew", "formPrint"}) QVERIFY2(!f->findChild<QWidget*>(gone), gone);
         QImage im(900, 300, QImage::Format_RGB32);
         { QPainter p(&im); QLinearGradient c(0, 0, 900, 300); c.setColorAt(0, "#0b6a80"); c.setColorAt(1, "#7cb518"); p.fillRect(im.rect(), c); }
         im.save(dir.filePath("cover.png"));
@@ -2724,9 +2743,39 @@ private slots:
         f->select(2); settle();
         formShot("form-design");
         QVERIFY(b.sheet(s)->forms.size() == 1 && b.sheet(s)->forms[0] == f->form());
-        for (int k = 0; k < 3; ++k) b.undo();  // the form, the rules of the column in between, and the form again
+        // Undo goes back through the design, one thing at a time, and leaves the sheet alone
+        {
+            const Form all = f->form();
+            w->activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(w));
+            f->setFocus();
+            f->removeItem(8); f->flush();
+            f->moveItem(1, 0, false); f->flush();
+            QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier); settle();
+            QCOMPARE(f->form().items.size(), all.items.size() - 1);
+            QCOMPARE(f->form().items[0].col, all.items[0].col);
+            QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier); settle();
+            QVERIFY(formNow() == f && f->designing() && f->form() == all);
+            // What is typed in one box is one step
+            f->select(-1); settle();
+            auto* name = inForm<QLineEdit>("setButton");
+            name->setFocus();
+            QTest::keyClicks(name, "!"); f->flush(); const uint64_t one = b.lastChange();
+            QTest::keyClicks(name, "!"); f->flush();
+            f->setFocus();
+            QVERIFY(b.lastChange() != one || b.sheet(s)->forms[0].button == "Send order!!");
+            QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier); settle();
+            QVERIFY(f->form() == all);
+        }
+        int steps = 0;
+        while (b.canUndo() && b.lastChange() != before) { b.undo(); ++steps; }
         QCOMPARE(b.lastChange(), before);
-        for (int k = 0; k < 3; ++k) b.redo();
+        QVERIFY(b.sheet(s)->forms.empty());
+        f->sync(); f->setFocus();
+        QTest::keyClick(w, Qt::Key_Z, Qt::ControlModifier); settle();
+        QCOMPARE(b.lastChange(), before);  // not a change to a form
+        while (steps--) b.redo();
+        f->sync(); settle();
         // Filling it in: the section waits for the kind
         f->design(false); settle();
         QVERIFY(!f->designing() && inForm<QPushButton>("formSubmit")->text() == "Send order");
@@ -2739,12 +2788,14 @@ private slots:
         inForm<QLineEdit>("answer1")->setText("Primer");
         // A row for the other sheet, with its own form
         QTest::mouseClick(inForm<QToolButton>("addRow7"), Qt::LeftButton);
-        auto* inner = f->findChild<FormWindow*>();
-        QVERIFY(inner && inner->sheet() == people);
+        auto* inner = f->findChild<FormView*>();
+        QVERIFY(inner && inner->sheet() == people && inner->window() == w && inner->isVisible());
+        QVERIFY(!f->cardOf(0)->isVisible());
+        formShot("form-inner");
         inner->findChild<QLineEdit*>("answer0")->setText("Cy Park");
         QVERIFY(inner->submit());
         settle();
-        QVERIFY(!f->findChild<FormWindow*>());
+        QVERIFY(!f->findChild<FormView*>());
         QCOMPARE(b.display(people, 2, 0), std::string("Cy Park"));
         QCOMPARE(inForm<PickBox>("answer7")->value(), std::string("Cy Park"));
         QCOMPARE(inForm<QLineEdit>("answer1")->text(), QString("Primer"));
@@ -2754,24 +2805,16 @@ private slots:
         inForm<QLineEdit>("answer2")->setText("501");
         QVERIFY(!f->submit());
         inForm<QLineEdit>("answer2")->setText("20");
-        Links links;
-        QDesktopServices::setUrlHandler("https", &links, "open");
         QVERIFY(f->submit());
-        QDesktopServices::unsetUrlHandler("https");
-        QCOMPARE(links.all, QStringList("https://example.com/done"));
         QCOMPARE(shown(3, 0) + shown(3, 1) + shown(3, 2) + shown(3, 6), QString("PrimerPaint$20.00Cy Park"));
         settle();
         QCOMPARE(inForm<QLabel>("formTitle")->text(), QString("Thank you!"));
-        formShot("form-thanks");
-        // Several forms, and one that is off
+        formShot("form-thanked");
+        // Several forms
         f->newForm(); settle();
         QCOMPARE(b.sheet(s)->forms.size(), size_t(2));
         QCOMPARE(inForm<QComboBox>("formChoice")->count(), 2);
-        inForm<QCheckBox>("setOpen")->click();
-        inForm<QLineEdit>("setClosed")->setText("Back on Monday");
         f->design(false); settle();
-        QVERIFY(!inForm<QPushButton>("formSubmit") && !f->submit());
-        QCOMPARE(inForm<QLabel>("formShut")->text(), QString("Back on Monday"));
         f->showForm(0); settle();
         QCOMPARE(inForm<QLabel>("formTitle")->text(), QString("New order"));
         // The assistant could change the sheet meanwhile: answers stay with their questions
@@ -2782,7 +2825,7 @@ private slots:
         b.undo(); f->sync(); settle();
         QCOMPARE(f->answers().at(0).text, std::string("Rake"));
         b.removeSheet(s); f->sync(); settle();
-        QVERIFY(!formNow());
+        QVERIFY(!formNow() && g()->isVisible());
     }
     void formLooks() {  // dark, a big font, and starting values
         orders();
@@ -2790,11 +2833,14 @@ private slots:
         QFont big = was; big.setPointSize(big.pointSize() + 5);
         Theme::apply(2); QApplication::setFont(big);
         Form x = defaultForm(w->workbook(), sheet());
-        x.items[4].start = "today"; x.items[6].start = "yes"; x.items[0].start = "Rope"; x.items[0].locked = true; x.items[2].beside = x.items[3].beside = true; x.renew = true;
+        x.items[4].start = "today"; x.items[6].start = "yes"; x.items[0].start = "Rope"; x.items[0].locked = true; x.items[2].beside = x.items[3].beside = true;
         x.items[1].help = "Tools are lent, paint is sold. Everything else is ordered when somebody asks for it, so it can take a while.";
         w->workbook().setForms(sheet(), {x});
+        w->workbook().setColumnAbout(sheet(), 1, "What it is");
+        Spy spy;
+        qApp->installEventFilter(&spy);
         auto* f = w->openForm();
-        QVERIFY(QTest::qWaitForWindowActive(f));
+        QVERIFY(QTest::qWaitForWindowActive(w));
         QCOMPARE(f->answers().at(5).text, ss(QDate::currentDate().toString("M/d/yyyy")));
         QVERIFY(inForm<QCheckBox>("answer6")->isChecked() && !inForm<QLineEdit>("answer0")->isEnabled());
         formShot("form-dark");
@@ -2802,13 +2848,22 @@ private slots:
         fits();
         QVERIFY(f->submit());
         QCOMPARE(shown(3, 0) + shown(3, 7), QString("RopeTRUE"));
-        QTest::qWait(4000);
-        QTRY_VERIFY_WITH_TIMEOUT(inForm<QPushButton>("formSubmit"), 8000);  // 5 seconds, longer on a busy computer
         settle();
-        f->design(true); settle(); f->resize(1300, 780);
-        for (int i : {-1, 5, 0}) { f->select(i); settle(); fits(); auto* a = inForm<QScrollArea>("formSide"); QVERIFY(a->widget()->minimumSizeHint().width() <= a->viewport()->width()); }
+        f->design(true); settle();
+        for (int i : {-1, 5, 0, 1}) { f->select(i); settle(); fits(); auto* a = inForm<QScrollArea>("formSide"); QVERIFY(a->widget()->minimumSizeHint().width() <= a->viewport()->width()); }
         f->select(5); formShot("form-design-dark");
-        f->reject(); settle();
+        f->addSection(); settle(); f->design(false); settle();
+        // In a small window too
+        w->resize(960, 640); settle(); fits();
+        f->design(true); f->select(1); settle(); fits();
+        QCOMPARE(w->size(), QSize(960, 640));
+        formShot("form-small");
+        // New colors while it is open
+        MainWindow::applyTheme(1); settle();
+        QVERIFY(inForm<QListWidget>("setOptions") || inForm<QCheckBox>("setOnly"));
+        qApp->removeEventFilter(&spy);
+        QCOMPARE(spy.seen, QStringList());
+        f->shut(); settle();
         Theme::apply(1); QApplication::setFont(was);
     }
     void assistantSettings() {
@@ -3020,13 +3075,14 @@ private slots:
         settle();
         QTest::mouseMove(c, c->dayRect(mid.addDays(-3)).center());
         QTest::mouseClick(c, Qt::LeftButton, {}, c->addRect(mid.addDays(-3)).center());
-        QVERIFY(formNow());
+        QVERIFY(formNow() && !faces()->isVisible());
         QCOMPARE(inForm<QLineEdit>("answer4")->text(), qs(text(mid.addDays(-3))));
         inForm<QLineEdit>("answer0")->setText("Glue");
         QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton);
         settle();
-        formNow()->reject();
+        formNow()->shut();
         settle();
+        QVERIFY(w->inInterfaces() && faces()->isVisible() && !g()->isVisible());
         QCOMPARE(shown(3, 0, s), QString("Glue"));
         QVERIFY(c->dayRect(mid.addDays(-3)).contains(c->barRect(3)));
         // Other lengths of time
@@ -3128,10 +3184,7 @@ private slots:
     }
     void interfaceLooks() {  // dark, a big font, and a small window: nothing is cut off
         orders();
-        struct Spy : QObject {  // parts of a page never flash by as a window of their own
-            QStringList seen;
-            bool eventFilter(QObject* o, QEvent* e) override { if (e->type() == QEvent::Show && o->isWidgetType() && static_cast<QWidget*>(o)->isWindow()) seen << o->metaObject()->className() + (" " + o->objectName()); return false; }
-        } spy;
+        Spy spy;
         qApp->installEventFilter(&spy);
         const QFont was = QApplication::font();
         QFont big = was; big.setPointSize(big.pointSize() + 5);

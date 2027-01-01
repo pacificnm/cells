@@ -42,7 +42,7 @@
 #include "borders.h"
 #include "celleditors.h"
 #include "columndialog.h"
-#include "formwindow.h"
+#include "formview.h"
 #include "eval.h"
 #include "format.h"
 #include "functionspanel.h"
@@ -152,7 +152,7 @@ void MainWindow::askProfile() {
 void MainWindow::applyTheme(int mode) {
     theme_ = mode;
     Theme::apply(mode);
-    for (auto* w : windows) { w->setIcons(); w->panel_->refresh(); w->grid_->refresh(); w->faces_->relook(); }
+    for (auto* w : windows) { w->setIcons(); w->panel_->refresh(); w->grid_->refresh(); w->faces_->relook(); if (w->form_) w->form_->relook(); }
 }
 
 // The zoom and the panel that the person had last
@@ -305,6 +305,7 @@ MainWindow::MainWindow() {
     faces_ = new InterfaceView;
     faces_->hide();
     lv->addWidget(faces_, 1);
+    middle_ = lv;
     sheetParts_ = {grid_, tabRow, formulaRow};
     faces_->change = [this](const std::function<void()>& fn) { return change(fn, true); };
     connect(faces_, &InterfaceView::backWanted, this, [this] { showInterfaces(false); });
@@ -483,6 +484,7 @@ void MainWindow::attach(std::unique_ptr<Workbook> wb, const QString& path) {
     viewPanel_->shut();
     grid_->setWorkbook(wb.get());
     ai_->setWorkbook(wb.get());
+    if (form_) closeForm();
     showInterfaces(false);
     faces_->setWorkbook(wb.get());
     std::swap(wb_, wb);
@@ -568,6 +570,7 @@ void MainWindow::updateTitle() { setWindowTitle(QFileInfo(path_).completeBaseNam
 
 void MainWindow::closeEvent(QCloseEvent* e) {
     if (!wb_) return;
+    if (!leaveForm()) { quitting = false; e->ignore(); return; }
     if (viewTimer_->isActive()) saveView();
     viewPanel_->shut();
     faces_->leave();
@@ -861,18 +864,18 @@ void MainWindow::buildMenus() {
     edit->addAction(redo_ = act("redo", tr("&Redo"), QKeySequence("Ctrl+Y"), [=, this] { if (!text("redo")) undo(true); }));
     redo_->setShortcuts({QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")});
     edit->addSeparator();
-    edit->addAction(act("", tr("Cu&t"), QKeySequence::Cut, [=, this] { if (!text("cut") && !inInterfaces()) copy(true); }));
-    edit->addAction(act("", tr("&Copy"), QKeySequence::Copy, [=, this] { if (!text("copy") && !inInterfaces()) copy(false); }));
-    edit->addAction(act("", tr("&Paste"), QKeySequence::Paste, [=, this] { if (!text("paste") && !inInterfaces()) paste(false); }));
-    edit->addAction(act("", tr("Paste &values only"), QKeySequence("Ctrl+Shift+V"), [=, this] { if (!text("paste") && !inInterfaces()) paste(true); }));
+    edit->addAction(act("", tr("Cu&t"), QKeySequence::Cut, [=, this] { if (!text("cut") && inSheets()) copy(true); }));
+    edit->addAction(act("", tr("&Copy"), QKeySequence::Copy, [=, this] { if (!text("copy") && inSheets()) copy(false); }));
+    edit->addAction(act("", tr("&Paste"), QKeySequence::Paste, [=, this] { if (!text("paste") && inSheets()) paste(false); }));
+    edit->addAction(act("", tr("Paste &values only"), QKeySequence("Ctrl+Shift+V"), [=, this] { if (!text("paste") && inSheets()) paste(true); }));
     edit->addSeparator();
     edit->addAction(act("", tr("Fill &down"), QKeySequence("Ctrl+D"), [this] { fillAlong(true); }));
     edit->addAction(act("", tr("Fill r&ight"), QKeySequence("Ctrl+R"), [this] { fillAlong(false); }));
     edit->addAction(act("", tr("C&lear contents"), {}, [this] { change([this] { for (auto& p : grid_->pieces()) wb_->clear(grid_->sheet(), p); }); }));
     edit->addAction(act("", tr("Clear &formatting"), {}, [this] { style([](Style& s) { s = {}; }); }));
     edit->addSeparator();
-    edit->addAction(act("", tr("Select &all"), QKeySequence::SelectAll, [=, this] { if (!text("selectAll") && !inInterfaces()) grid_->selectRange({0, 0, kMaxRows - 1, kMaxCols - 1}, grid_->row(), grid_->col()); }));
-    edit->addAction(act("find", tr("Fi&nd and replace..."), QKeySequence::Find, [this] { if (inInterfaces()) faces_->findText(); else findDialog(); }));
+    edit->addAction(act("", tr("Select &all"), QKeySequence::SelectAll, [=, this] { if (!text("selectAll") && inSheets()) grid_->selectRange({0, 0, kMaxRows - 1, kMaxCols - 1}, grid_->row(), grid_->col()); }));
+    edit->addAction(act("find", tr("Fi&nd and replace..."), QKeySequence::Find, [this] { if (form_) return; if (inInterfaces()) faces_->findText(); else findDialog(); }));
 
     auto* view = menuBar()->addMenu(tr("&View"));
     panelAct_ = act("fx", tr("&Functions panel"), QKeySequence("Ctrl+Shift+F"), [this] { showPanel(panelAct_->isChecked()); saveView(); });
@@ -1166,24 +1169,38 @@ void MainWindow::numberStyle(const std::string& format, int decimals) {
     say(tr("Column %1 is a %2 column. Right-click its header and choose Column type to change how it looks").arg(qs(columnLabel(*wb_, id, c)), kindTitle(t.kind).toLower()));
 }
 void MainWindow::undo(bool redo) {
-    if (inInterfaces()) faces_->flush();
+    if (form_ && !form_->designing()) { say(tr("Close the form first to undo or redo a change to the sheet")); return; }
+    if (form_) form_->flush(); else if (inInterfaces()) faces_->flush();
     if (!commitEdit()) return;
     const Interfaces faces = wb_->interfaces();
+    auto allForms = [this] { std::map<int, std::vector<Form>> o; for (int s : wb_->order()) if (!wb_->sheet(s)->forms.empty()) o[s] = wb_->sheet(s)->forms; return o; };
+    auto columns = [this] { const Sheet* s = wb_->sheet(grid_->sheet()); return s ? std::tuple(s->colTitle, s->colType, s->used().c1, s->id) : std::tuple(std::map<int, std::string>(), std::map<int, ColumnType>(), -1, 0); };
+    const auto forms = allForms();
+    const auto had = columns();
+    const uint64_t last = wb_->lastChange();
     const bool ok = wb_->scriptsAllowed();
     const auto scripts = wb_->scripts();
     const int id = redo ? wb_->redo() : wb_->undo();
+    if (form_ && forms == allForms()) {  // nobody would see what changed
+        if (wb_->lastChange() != last) redo ? wb_->undo() : wb_->redo();
+        form_->sync();
+        say(tr("Close the form first to undo or redo a change to the sheet"));
+        return;
+    }
     if (ok && scripts != wb_->scripts()) approve();
     clip_.reset();
     grid_->setMarch(0, {});
     grid_->release();
     refresh();
-    if (inInterfaces()) return;
-    if (id && wb_->sheet(id)) goToSheet(id); else if (faces != wb_->interfaces()) say(tr("That was a change to an interface"));
+    if (!inSheets()) return;
+    if (id && wb_->sheet(id)) goToSheet(id);
+    if (forms != allForms() && had == columns()) say(tr("That was a change to a form"));  // it can't be seen in the sheet
+    else if (!(id && wb_->sheet(id)) && faces != wb_->interfaces()) say(tr("That was a change to an interface"));
 }
 void MainWindow::showNames() {
     const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
     if (s && s->nameRows) namesText_->setText(tr("Row %1 looks like the names of the columns. Use them as the column titles? The row then goes away, and the rows below move up.").arg(s->nameRows));
-    namesNotice_->setVisible(s && s->nameRows && !inInterfaces());
+    namesNotice_->setVisible(s && s->nameRows && inSheets());
 }
 void MainWindow::useAsTitles(int row) {
     if (!commitEdit()) return;
@@ -1206,7 +1223,7 @@ void MainWindow::refresh() {
     if (panel_->isVisible()) panel_->refresh();
     ai_->refresh();
     viewPanel_->sync();
-    for (auto* f : findChildren<FormWindow*>()) f->sync();
+    for (auto* f : findChildren<FormView*>()) f->sync();
     faces_->refresh();
     showView();
     showSelection();
@@ -1228,6 +1245,7 @@ void MainWindow::refreshTabs() {
 }
 void MainWindow::goToSheet(int id) {
     if (!wb_ || !wb_->sheet(id)) return;
+    if (!leaveForm()) return;
     if (inInterfaces()) showInterfaces(false);
     if (grid_->editing() && id != grid_->sheet()) {
         // A formula can pick cells on another sheet. Anything else is finished first.
@@ -1262,14 +1280,14 @@ void MainWindow::showViewPanel(int mode, int col) {
     }
     showView();
 }
-FormWindow* MainWindow::openForm(bool design, int which) { return openFormOf(grid_->sheet(), {}, design, which); }
-FormWindow* MainWindow::openFormOf(int id, const Answers& start, bool design, int which) {
+FormView* MainWindow::openForm(bool design, int which) { return openFormOf(grid_->sheet(), {}, design, which); }
+FormView* MainWindow::openFormOf(int id, const Answers& start, bool design, int which) {
     if (!commitEdit()) return nullptr;
-    if (auto* f = findChild<FormWindow*>()) return f;
+    if (form_) return form_;
     if (!anyColumns(*wb_, id)) { say(tr("Give this sheet a column first: double-click a column header to name it")); return nullptr; }
-    viewPanel_->shut();
-    auto* f = new FormWindow(this, wb_.get(), id, [this](const std::function<void()>& fn) { return change(fn); });
-    connect(f, &FormWindow::submitted, this, [this, id](int row) {
+    auto* f = new FormView(nullptr, wb_.get(), id, [this](const std::function<void()>& fn) { return change(fn); }, inInterfaces() ? tr("Back to the interface") : tr("Back to the sheet"));
+    connect(f, &FormView::closed, this, &MainWindow::closeForm);
+    connect(f, &FormView::submitted, this, [this, id](int row) {
         if (inInterfaces()) { say(tr("The form added row %1 to %2").arg(row + 1).arg(qs(wb_->sheetName(id)))); return; }
         if (grid_->sheet() != id) return;
         grid_->keep(row, row);  // it shows even if the filter would hide it
@@ -1279,26 +1297,52 @@ FormWindow* MainWindow::openFormOf(int id, const Answers& start, bool design, in
     if (which) f->showForm(which);
     if (!start.empty()) f->prefill(start);
     if (design) f->design(true);
-    f->open();
+    form_ = f;
+    middle_->addWidget(f, 1);
+    showPlace();
+    f->show();
+    if (design) f->setFocus(); else f->begin();
     return f;
+}
+bool MainWindow::leaveForm() {
+    if (!form_) return true;
+    if (!form_->leave()) return false;
+    closeForm();
+    return true;
+}
+void MainWindow::closeForm() {
+    if (!form_) return;
+    form_->hide();
+    form_->deleteLater();
+    form_ = nullptr;
+    showPlace();
+    if (inInterfaces()) { faces_->refresh(); faces_->setFocus(); return; }
+    if (wb_) refresh();
+    grid_->setFocus();
+}
+void MainWindow::showPlace() {
+    const bool sheet = inSheets();
+    if (!sheet) { viewPanel_->shut(); setPencil(0); painter_.reset(); paint_->setChecked(false); if (find_) find_->hide(); stats_->setText({}); }
+    for (auto* w : sheetParts_) w->setVisible(sheet);
+    for (auto* t : findChildren<QToolBar*>()) t->setVisible(sheet);
+    faces_->setVisible(facesOn_ && !form_);
+    for (auto* a : sheetActs_) a->setEnabled(sheet);
+    showNames();
+    showView();
 }
 
 // ---- interfaces ----
 
-bool MainWindow::inInterfaces() const { return faces_ && !faces_->isHidden(); }
-void MainWindow::showInterfaces(bool on, int page) {
-    if (on == inInterfaces()) { if (on) faces_->openPage(page); return; }
-    if (on && !commitEdit()) return;
-    if (on) { viewPanel_->shut(); setPencil(0); painter_.reset(); paint_->setChecked(false); if (find_) find_->hide(); faces_->setProperty("sheet", grid_->sheet()); }
-    else faces_->leave();
-    for (auto* w : sheetParts_) w->setVisible(!on);
-    for (auto* t : findChildren<QToolBar*>()) t->setVisible(!on);
-    faces_->setVisible(on);
-    for (auto* a : sheetActs_) a->setEnabled(!on);
-    if (on) { stats_->setText({}); faces_->openPage(page ? page : faces_->page()); faces_->setFocus(); }
+bool MainWindow::showInterfaces(bool on, int page) {
+    if (!leaveForm()) return false;
+    if (on == inInterfaces()) { if (on) faces_->openPage(page); return true; }
+    if (on && !commitEdit()) return false;
+    if (on) faces_->setProperty("sheet", grid_->sheet()); else faces_->leave();
+    facesOn_ = on;
+    showPlace();
+    if (on) { faces_->openPage(page ? page : faces_->page()); faces_->setFocus(); }
     else { faces_->edit(false); if (wb_) refresh(); grid_->setFocus(); }
-    showNames();
-    showView();
+    return true;
 }
 void MainWindow::interfacesMenu(QMenu* m) {
     m->clear();  // and the menus in it, which belong to it
@@ -1316,11 +1360,11 @@ void MainWindow::interfacesMenu(QMenu* m) {
         m->addMenu(one);
     }
     if (!all.empty()) m->addSeparator();
-    m->addAction(tr("&New interface..."), this, [this] { showInterfaces(true, faces_->page()); faces_->newPage(-1); })->setObjectName("newInterface");
+    m->addAction(tr("&New interface..."), this, [this] { if (showInterfaces(true, faces_->page())) faces_->newPage(-1); })->setObjectName("newInterface");
     int place = all.empty() ? -1 : 0;
     findPage(all, faces_->page(), &place);
-    m->addAction(tr("New &page..."), this, [this, place] { showInterfaces(true, faces_->page()); faces_->newPage(place); })->setEnabled(!all.empty());
-    auto* e = m->addAction(faces_->editing() ? tr("&Done editing") : tr("&Edit interfaces"), this, [this] { const bool on = !faces_->editing(); showInterfaces(true, faces_->page()); faces_->edit(on); });
+    m->addAction(tr("New &page..."), this, [this, place] { if (showInterfaces(true, faces_->page())) faces_->newPage(place); })->setEnabled(!all.empty());
+    auto* e = m->addAction(faces_->editing() ? tr("&Done editing") : tr("&Edit interfaces"), this, [this] { const bool on = !faces_->editing(); if (showInterfaces(true, faces_->page())) faces_->edit(on); });
     e->setEnabled(!all.empty());
     m->addSeparator();
     m->addAction(tr("&Back to the sheets"), this, [this] { showInterfaces(false); })->setEnabled(inInterfaces());
@@ -1348,7 +1392,7 @@ void MainWindow::showView() {
     groupButton_->setChecked(!g.empty() || (viewPanel_->isVisible() && viewPanel_->mode() == ViewPanel::Group));
     const auto& a = grid_->arrangement();
     const QLocale l(QLocale::English);
-    shown_->setText(f.empty() || !a.on || inInterfaces() ? QString() : tr("%1 of %2 rows match").arg(l.toString(a.matching), l.toString(a.total)));
+    shown_->setText(f.empty() || !a.on || !inSheets() ? QString() : tr("%1 of %2 rows match").arg(l.toString(a.matching), l.toString(a.total)));
     showNames();
 }
 bool MainWindow::together(const std::vector<int>& rows) {
@@ -1972,7 +2016,7 @@ void MainWindow::showSelection() {
     statTimer_->start();
 }
 void MainWindow::showStats() {
-    if (!wb_) return;
+    if (!wb_ || !inSheets()) return;
     const Range g = grid_->trimmed();
     if (g.r0 == g.r1 && g.c0 == g.c1) { stats_->setText({}); return; }
     double sum = 0;
@@ -2308,7 +2352,8 @@ void MainWindow::functionList() {
     connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     l->setCurrentRow(0);
-    if (!d.exec() || !l->currentItem()) return;
+    use->setVisible(inSheets());  // there is no cell in sight otherwise
+    if (!d.exec() || !l->currentItem() || !inSheets()) return;
     const QString n = l->currentItem()->data(Qt::UserRole).toString() + "(";
     if (!grid_->editing()) beginEdit("=" + n, false, true);
     else { if (active_->text().isEmpty()) active_->insertPlainText("="); active_->insertPlainText(n); }

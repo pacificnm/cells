@@ -159,9 +159,7 @@ std::string pageJson(const Page& p) {
 }
 std::string formJson(const Form& f) {
     auto s = [](const char* k, const std::string& v) { return "\"" + std::string(k) + "\":" + jsonString(v) + ","; };
-    auto b = [](const char* k, bool v) { return "\"" + std::string(k) + "\":" + (v ? "true" : "false") + ","; };
-    std::string o = "{" + s("name", f.name) + s("title", f.title) + s("about", f.about) + s("button", f.button) + s("thanks", f.thanks) + s("url", f.url) + s("closed", f.closed) +
-                    b("open", f.open) + b("again", f.again) + b("renew", f.renew) + b("printing", f.printing);
+    std::string o = "{" + s("name", f.name) + s("title", f.title) + s("about", f.about) + s("button", f.button) + s("thanks", f.thanks);
     o.back() = '}';
     return o;
 }
@@ -308,8 +306,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             auto m = parseFlatJson(s.text(2));
             Form f;
             if (!m["name"].empty()) f.name = m["name"].substr(0, 200);
-            f.title = m["title"]; f.about = m["about"]; f.button = m["button"]; f.thanks = m["thanks"]; f.url = m["url"]; f.closed = m["closed"];
-            flag(m, "open", f.open); flag(m, "again", f.again); flag(m, "renew", f.renew); flag(m, "printing", f.printing);
+            f.title = m["title"]; f.about = m["about"]; f.button = m["button"]; f.thanks = m["thanks"];  // files from before 0.23 can hold more settings, which are gone
             auto picture = [&](int c) -> Picture {
                 const int n = sqlite3_column_bytes(s.s, c);
                 const void* p = sqlite3_column_blob(s.s, c);
