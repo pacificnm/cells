@@ -54,7 +54,7 @@ void Theme::apply(int mode) {
     qApp->setPalette(p);
     QString css = R"(
 QMenuBar { background: @chrome; padding: 2px 6px; }
-QMenuBar::item { padding: 5px 7px; border-radius: 5px; background: transparent; }
+QMenuBar::item { padding: 5px 5px; border-radius: 5px; background: transparent; }
 QMenuBar::item:selected { background: @hover; }
 QMenu { background: @bar; border: 1px solid @line; padding: 5px; }
 QMenu::item { padding: 6px 26px 6px 26px; border-radius: 4px; }

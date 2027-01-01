@@ -34,7 +34,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.17.0_amd64.deb
+    sudo apt install ./cells_0.17.1_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -192,8 +192,8 @@ undone. Which groups are closed isn't saved. `SUBTOTAL` doesn't skip rows that a
 
 ## Forms
 
-The **+** under the last row, at the left edge, opens the sheet's form (Ctrl+Shift+M). Filling it in adds a row. A sheet
-starts with a form that asks about every column. Columns that a formula works out aren't asked: the formula of the row
+The **+** under the last row, at the left edge, opens the sheet's form, and so does the **Forms** menu
+(Ctrl+Shift+M). Filling it in adds a row. A sheet starts with a form that asks about every column. Columns that a formula works out aren't asked: the formula of the row
 above continues in the new row.
 
 **Edit form** opens the designer. Click or drag columns onto the form, drag questions to reorder them, and drop one on the

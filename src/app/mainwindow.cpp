@@ -886,10 +886,12 @@ void MainWindow::buildMenus() {
     });
     connect(data, &QMenu::aboutToHide, this, [=] { for (auto* a : {open, close, sums, noFilter, noGroups}) a->setEnabled(true); });
     data->addSeparator();
-    data->addAction(act("", tr("Fill in a for&m..."), QKeySequence("Ctrl+Shift+M"), [this] { openForm(); }));
-    data->addAction(act("", tr("&Edit form..."), {}, [this] { openForm(true); }));
-    data->addSeparator();
     data->addAction(act("", tr("&Recalculate everything"), QKeySequence("F9"), [this] { if (commitEdit()) { wb_->engine().newRound(); wb_->recalcAll(); refresh(); } }));
+
+    auto* forms = menuBar()->addMenu(tr("For&ms"));
+    forms->setObjectName("formsMenu");
+    forms->addAction(act("", tr("&Fill in a form..."), QKeySequence("Ctrl+Shift+M"), [this] { openForm(); }));
+    forms->addAction(act("", tr("&Edit form..."), {}, [this] { openForm(true); }));
 
     auto* faces = menuBar()->addMenu(tr("Inter&faces"));
     faces->setObjectName("interfacesMenu");
@@ -914,7 +916,7 @@ void MainWindow::buildMenus() {
         sheetActs_.push_back(m->menuAction());
         for (auto* a : m->actions()) if (a->menu()) take(a->menu()); else if (!a->isSeparator()) sheetActs_.push_back(a);
     };
-    for (auto* m : {ins, fmt, data}) take(m);
+    for (auto* m : {ins, fmt, data, forms}) take(m);
     const auto e = edit->actions();
     for (auto* a : e) if (const QString t = a->text(); t == tr("Fill &down") || t == tr("Fill r&ight") || t == tr("C&lear contents") || t == tr("Clear &formatting")) sheetActs_.push_back(a);
 }
@@ -1851,6 +1853,7 @@ void MainWindow::showSaveState() {
     const QString now = !why.isEmpty() ? tr("Not saved: %1").arg(why) : wb_->saving() ? tr("Saving...") : draft_ ? tr("Saved as a draft") : tr("Saved");
     if (state_->text() == now) return;
     state_->reserve({tr("Saving..."), draft_ ? tr("Saved as a draft") : tr("Saved")});  // so the rest doesn't move at every change
+    state_->setBrief(now == tr("Saved as a draft") ? tr("Draft") : QString());
     state_->setText(now);
     state_->setStyleSheet(why.isEmpty() ? QString() : QString("color: %1; font-weight: 600;").arg(Theme::current().neg.name()));
 }

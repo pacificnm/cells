@@ -1813,8 +1813,8 @@ private slots:
                     x = q.right();
                 }
                 QVERIFY(x < w->width());
-                if (width == 1360 || size < 13) QVERIFY(label("saveState")->width() >= label("saveState")->sizeHint().width());  // cut short with eight menus, a big font and a small window
-                else QVERIFY(label("saveState")->width() > 40);
+                if (width == 1360 || size < 13) QVERIFY(label("saveState")->width() >= label("saveState")->sizeHint().width());
+                else QVERIFY(label("saveState")->width() > label("saveState")->fontMetrics().horizontalAdvance("Draft"));  // no room for more with a big font and a small window
                 if (width == 1360) QVERIFY(label("message")->width() >= label("message")->sizeHint().width());
                 if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) w->grab().save(QString("%1/top-%2-%3.png").arg(s, QString(family).left(4)).arg(width));
             }
@@ -2111,6 +2111,39 @@ private slots:
         while (w->workbook().canUndo()) w->workbook().undo();
         QCOMPARE(w->workbook().order().size(), size_t(1));
         QCOMPARE(w->workbook().sheet(sheet())->used().r1, -1);
+    }
+    void formsMenu() {
+        orders();
+        QStringList bar;
+        for (auto* a : w->menuBar()->actions()) bar << a->text().remove('&');
+        QCOMPARE(bar, QStringList({"File", "Edit", "View", "Insert", "Format", "Data", "Forms", "Interfaces", "Tools", "Help"}));
+        for (auto* a : w->menuBar()->actions()[5]->menu()->actions()) QVERIFY(!a->text().contains("form..."));
+        auto* m = w->findChild<QMenu*>("formsMenu");
+        QVERIFY(m);
+        QCOMPARE(m->actions().size(), 2);
+        m->popup(w->mapToGlobal(w->menuBar()->mapTo(w, w->menuBar()->actionGeometry(m->menuAction()).bottomLeft())));
+        if (const auto d = qEnvironmentVariable("CELLS_SHOTS"); !d.isEmpty()) {
+            settle();
+            QPixmap all = w->grab();
+            QPainter p(&all);
+            p.drawPixmap(w->menuBar()->mapTo(w, w->menuBar()->actionGeometry(m->menuAction()).bottomLeft()), m->grab());
+            p.end();
+            all.save(d + "/forms-menu.png");
+        }
+        m->close();
+        // Forms belong to the sheets, so the menu rests while an interface is open
+        w->showInterfaces(true);
+        QVERIFY(!m->menuAction()->isEnabled() && !m->actions()[0]->isEnabled());
+        w->showInterfaces(false);
+        QVERIFY(m->menuAction()->isEnabled() && m->actions()[0]->isEnabled());
+        m->actions()[1]->trigger();
+        QVERIFY(formNow());
+        formNow()->close();
+        QTRY_VERIFY(!formNow());
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        QTest::keyClick(w, Qt::Key_M, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(formNow());
     }
     void formFills() {
         const int people = orders();

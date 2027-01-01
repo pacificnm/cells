@@ -24,6 +24,8 @@ public:
         setVisible(!t.isEmpty());
     }
     void reserve(const QStringList& texts) { reserved_ = texts; updateGeometry(); }  // room for the longest of these
+    void setBrief(const QString& t) { brief_ = t; updateGeometry(); }  // shown instead when the text doesn't fit
+    int briefWidth() const { return brief_.isEmpty() ? 0 : fontMetrics().horizontalAdvance(brief_) + 1; }
     bool isCut() const { return fontMetrics().horizontalAdvance(text()) > width(); }
 
     QSize sizeHint() const override {
@@ -36,8 +38,9 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
+        const QString& t = isCut() && briefWidth() && briefWidth() <= width() ? brief_ : text();
         style()->drawItemText(&p, rect(), alignment() | Qt::TextSingleLine, palette(), isEnabled(),
-                              fontMetrics().elidedText(text(), Qt::ElideRight, width()), foregroundRole());
+                              fontMetrics().elidedText(t, Qt::ElideRight, width()), foregroundRole());
     }
     bool event(QEvent* e) override {
         if (e->type() == QEvent::ToolTip) {
@@ -50,6 +53,7 @@ protected:
 
 private:
     QStringList reserved_;
+    QString brief_;
 };
 
 // Labels in a row against the right edge. When there isn't room for all of them, the most important get theirs first
@@ -75,7 +79,7 @@ private:
         for (auto* l : important_) {
             if (l->isHidden()) continue;
             const int full = l->sizeHint().width(), w = std::min(full, room - kGap);
-            if (w < std::min(full, 8 * fontMetrics().averageCharWidth())) continue;  // too little to read
+            if (w < std::min(full, l->briefWidth() ? l->briefWidth() : 8 * fontMetrics().averageCharWidth())) continue;  // too little to read
             widths[l] = w;
             room -= w + kGap;
         }
