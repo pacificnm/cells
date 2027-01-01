@@ -60,14 +60,14 @@ void View::setColor(int col, const std::string& label, int color) {
 // ---- matching ----
 
 // What a cell counts as in filters and groups. An empty check box is one that isn't checked.
-static const Value& held(const Sheet& s, int r, int c) {
+const Value& heldAt(const Sheet& s, int r, int c) {
     static const Value no = Value::boolean(false);
     const Value& v = s.at(r, c).value;
     if (!v.isBlank()) return v;
     const ColumnType* t = s.typeAt(r, c);
     return t && t->kind == Kind::Checkbox ? no : v;
 }
-static std::string plain(std::string s) { for (char& c : s) if (c == '\n' || c == '\r' || c == '\t') c = ' '; return trim(s); }
+std::string oneLine(std::string s) { for (char& c : s) if (c == '\n' || c == '\r' || c == '\t') c = ' '; return trim(s); }
 
 static double addMonths(double day, int n) {
     const Ymd d = dateFromSerial(day);
@@ -127,7 +127,7 @@ struct Test {
     std::vector<std::string> any;
     const std::map<int, Value>* form;  // values to test instead of a row's
 
-    Test(const Workbook& w, const Sheet& sh, const Condition& c, double today, const std::map<int, Value>* f = nullptr) : wb(w), s(sh), col(c.col), op(c.op), low(lower(plain(c.value))), form(f) {
+    Test(const Workbook& w, const Sheet& sh, const Condition& c, double today, const std::map<int, Value>* f = nullptr) : wb(w), s(sh), col(c.col), op(c.op), low(lower(oneLine(c.value))), form(f) {
         if (op == Match::AnyOf || op == Match::NoneOf) {
             for (size_t p = 0; p <= c.value.size();) {
                 const size_t e = std::min(c.value.find('\n', p), c.value.size());
@@ -145,12 +145,12 @@ struct Test {
         }
     }
     const Value& cell(int r) const {
-        if (!form) return held(s, r, col);
+        if (!form) return heldAt(s, r, col);
         const auto i = form->find(col);
-        return i != form->end() && !i->second.isBlank() ? i->second : held(s, r, col);  // r is an empty row then
+        return i != form->end() && !i->second.isBlank() ? i->second : heldAt(s, r, col);  // r is an empty row then
     }
     std::string text(int r) const { return form ? formatValue(cell(r), wb.formatAt(s, r, col)) : wb.display(s.id, r, col); }
-    std::string shown(int r) const { const Value& v = cell(r); return v.isBool() ? lower(valueToText(v)) : lower(plain(text(r))); }
+    std::string shown(int r) const { const Value& v = cell(r); return v.isBool() ? lower(valueToText(v)) : lower(oneLine(text(r))); }
     bool same(int r, const Value& v) const {
         if (v.isNumber() && num) {
             if (date) return std::floor(v.num()) == *num;
@@ -171,9 +171,9 @@ struct Test {
             case Match::AnyOf: case Match::NoneOf: {
                 bool in = !blank && std::find(any.begin(), any.end(), shown(r)) != any.end();
                 if (const ColumnType* t = s.typeAt(r, col); !blank && !in && t && t->kind == Kind::Link)
-                    for (auto& p : wb.linkParts(*t, text(r))) in = in || std::find(any.begin(), any.end(), lower(plain(p.name))) != any.end();
+                    for (auto& p : wb.linkParts(*t, text(r))) in = in || std::find(any.begin(), any.end(), lower(oneLine(p.name))) != any.end();
                 if (const ColumnType* t = s.typeAt(r, col); !blank && !in && t && t->kind == Kind::MultiSelect)
-                    for (auto& p : t->parts(text(r))) in = in || std::find(any.begin(), any.end(), lower(plain(p))) != any.end();
+                    for (auto& p : t->parts(text(r))) in = in || std::find(any.begin(), any.end(), lower(oneLine(p))) != any.end();
                 return in == (op == Match::AnyOf);
             }
             case Match::Within: return v.isNumber() && span && std::floor(v.num()) >= from && std::floor(v.num()) <= to;
@@ -291,8 +291,8 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
         const int c = v.groupBy[k].col;
         std::unordered_map<std::string, int> ids;
         for (size_t i = 0; i < rows.size(); ++i) {
-            const Value& val = held(*s, rows[i], c);
-            std::string label = val.isBool() ? valueToText(val) : plain(wb.display(id, rows[i], c));
+            const Value& val = heldAt(*s, rows[i], c);
+            std::string label = val.isBool() ? valueToText(val) : oneLine(wb.display(id, rows[i], c));
             const auto [it, fresh] = ids.try_emplace(lower(label), int(keys[k].size()));
             if (fresh) keys[k].push_back({label, label.empty() ? Value() : val});
             else if (Value& have = keys[k][it->second].value; have.isNumber() && val.isNumber() && val.num() < have.num()) have = val;
@@ -316,7 +316,7 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
         const int c = v.groupBy[k].col;
         std::unordered_map<std::string, int> auto_;
         auto give = [&](const std::string& low) { if (!low.empty()) auto_.try_emplace(low, kGroupColors[(auto_.size() + k * 5) % palette]); };
-        for (int i = 0; i < int(full.size()); ++i) if (full[i]) { const Value& v = held(*s, a.header + i, c); give(lower(v.isBool() ? valueToText(v) : plain(wb.display(id, a.header + i, c)))); }
+        for (int i = 0; i < int(full.size()); ++i) if (full[i]) { const Value& v = heldAt(*s, a.header + i, c); give(lower(v.isBool() ? valueToText(v) : oneLine(wb.display(id, a.header + i, c)))); }
         for (auto& key : keys[k]) {
             const std::string low = lower(key.label);
             const auto it = auto_.find(low);
@@ -382,21 +382,21 @@ const std::vector<Calc>& calcsFor(ColumnKind k) {
     static const std::vector<Calc> text = {Calc::Filled, Calc::Blank, Calc::Unique, Calc::PercentFilled, Calc::PercentBlank};
     return k == ColumnKind::Number ? number : k == ColumnKind::Date ? date : k == ColumnKind::Bool ? yes : text;
 }
-SummaryText summarize(const Workbook& wb, int id, const int* rows, int count, int col, Calc calc) {
-    SummaryText out;
+CalcResult calculate(const Workbook& wb, int id, const int* rows, int count, int col, Calc calc) {
+    CalcResult out;
     const Sheet* s = wb.sheet(id);
     if (!s || calc == Calc::None || count <= 0) return out;
-    auto whole = [&](int n) { out.text = formatValue(Value::number(n), "#,##0"); return out; };
-    auto percent = [&](int n) { out.text = formatValue(Value::number(std::round(1000.0 * n / count) / 1000), n % count && (n * 100) % count ? "0.0%" : "0%"); return out; };
+    auto whole = [&](int n) { out.value = n; out.format = "#,##0"; return out; };
+    auto percent = [&](int n) { out.value = std::round(1000.0 * n / count) / 1000; out.format = n % count && (n * 100LL) % count ? "0.0%" : "0%"; return out; };
     if (calc >= Calc::Filled) {
         int full = 0, on = 0;
         std::set<std::string> seen;
         for (int i = 0; i < count; ++i) {
-            const Value& v = held(*s, rows[i], col);
+            const Value& v = heldAt(*s, rows[i], col);
             on += v.isBool() && v.boolean();
             if (v.isBlank() || (v.isText() && trim(v.str()).empty())) continue;
             ++full;
-            if (calc == Calc::Unique) seen.insert(lower(plain(wb.display(id, rows[i], col))));
+            if (calc == Calc::Unique) seen.insert(lower(oneLine(wb.display(id, rows[i], col))));
         }
         switch (calc) {
             case Calc::Filled: return whole(full);
@@ -414,7 +414,7 @@ SummaryText summarize(const Workbook& wb, int id, const int* rows, int count, in
     int first = -1;
     for (int i = 0; i < count; ++i) {
         const Value& v = s->at(rows[i], col).value;
-        if (v.isError()) { out.text = wb.display(id, rows[i], col); out.error = true; return out; }
+        if (v.isError()) { out.error = wb.display(id, rows[i], col); return out; }
         if (!v.isNumber()) continue;
         if (first < 0) first = rows[i];
         x.push_back(v.num());
@@ -437,7 +437,7 @@ SummaryText summarize(const Workbook& wb, int id, const int* rows, int count, in
         case Calc::Spread: r = *std::max_element(x.begin(), x.end()) - *std::min_element(x.begin(), x.end()); break;
         default: { double d = 0; for (double v : x) d += (v - mean) * (v - mean); r = std::sqrt(d / double(x.size() - 1)); }
     }
-    if (!std::isfinite(r)) { out.text = "#NUM!"; out.error = true; return out; }
+    if (!std::isfinite(r)) { out.error = "#NUM!"; return out; }
     // It looks like the numbers it comes from, with decimals where whole numbers give a fraction
     std::string f = wb.formatAt(*s, first, col);
     const ColumnType* t = s->typeAt(first, col);
@@ -449,7 +449,15 @@ SummaryText summarize(const Workbook& wb, int id, const int* rows, int count, in
         if (general) { if (std::abs(r) >= 0.01) r = std::round(r * 100) / 100; }
         else if (const double shown = f.find('%') == f.npos ? r : r * 100; !isDateFormat(f) && f.find('.') == f.npos && std::abs(shown - std::round(shown)) > 1e-9 * std::max(1.0, std::abs(shown))) f = changeDecimals(changeDecimals(f, 1), 1);
     }
-    out.text = formatValue(Value::number(r), f, &out.red);
+    out.value = r;
+    out.format = f;
+    return out;
+}
+SummaryText summarize(const Workbook& wb, int id, const int* rows, int count, int col, Calc calc) {
+    SummaryText out;
+    const CalcResult r = calculate(wb, id, rows, count, col, calc);
+    if (!r.error.empty()) { out.text = r.error; out.error = true; }
+    else if (r.value) out.text = formatValue(Value::number(*r.value), r.format, &out.red);
     return out;
 }
 
@@ -482,7 +490,7 @@ std::vector<std::string> columnChoices(const Workbook& wb, int id, int col, size
     if (t) for (auto& o : t->options) if (seen.try_emplace(lower(o.name), 0).second) named.push_back(o.name);
     if (s) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
         if (x.value.isBlank() || seen.size() >= limit) return;
-        const std::string all = plain(wb.display(id, r, col));
+        const std::string all = oneLine(wb.display(id, r, col));
         std::vector<std::string> parts;
         if (link) for (auto& p : wb.linkParts(*link, all)) parts.push_back(p.name);
         for (std::string& p : t ? t->parts(all) : link ? parts : std::vector<std::string>{all}) if (!p.empty() && seen.try_emplace(lower(p), 0).second) v.emplace_back(x.value, std::move(p));
@@ -496,7 +504,7 @@ std::string columnTitle(const Workbook& wb, int id, int col) {
     const Sheet* s = wb.sheet(id);
     if (!s) return {};
     if (const auto t = s->colTitle.find(col); t != s->colTitle.end()) return t->second;
-    return s->nameRows > 0 ? plain(wb.display(id, s->nameRows - 1, col)) : std::string();
+    return s->nameRows > 0 ? oneLine(wb.display(id, s->nameRows - 1, col)) : std::string();
 }
 int columnsInUse(const Workbook& wb, int id) {
     const Sheet* s = wb.sheet(id);
@@ -525,7 +533,7 @@ NamesGuess guessNames(const Workbook& wb, int id, bool marked) {
         s->each({r + 1, c, std::min(u.r1, r + 1000), c}, [&](int, int, const Cell& y) { if (!y.value.isBlank()) { ++below; words += y.value.isText(); } });
         data += below > 0;
         if (x.value.isBlank() && !x.formula) { unnamed += below > 0; continue; }
-        const std::string name = trim(plain(wb.display(id, r, c)));
+        const std::string name = trim(oneLine(wb.display(id, r, c)));
         if (x.formula || x.spilled || x.value.isError() || name.empty() || toU32(name).size() > 200) return {};
         if (!marked && !x.value.isText()) return {};  // years, for example, are names only where the file says so
         if (!names.insert(lower(name)).second) return {};

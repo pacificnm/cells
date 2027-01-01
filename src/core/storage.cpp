@@ -114,8 +114,31 @@ CREATE TABLE IF NOT EXISTS interface_rule (
   page_id INTEGER NOT NULL REFERENCES interface_page(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
   kind TEXT NOT NULL, parent INTEGER, col INTEGER, op TEXT, value TEXT,
   PRIMARY KEY (page_id, seq)) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS interface_item_rule (
+  page_id INTEGER NOT NULL REFERENCES interface_page(id) ON DELETE CASCADE, item INTEGER NOT NULL, seq INTEGER NOT NULL,
+  kind TEXT NOT NULL, parent INTEGER, col INTEGER, op TEXT, value TEXT,
+  PRIMARY KEY (page_id, item, seq)) STRICT, WITHOUT ROWID;
 )";
-const char* const kItemNames[kItemTypes] = {"field", "section", "group", "text", "page", "link"};
+// Files from before 0.17 have no charts, and so no filters for them.
+bool hasChartRules(sqlite3* db) { Stmt r(db, "SELECT op FROM interface_item_rule LIMIT 0"); return r.s; }
+const char* const kItemNames[kItemTypes] = {"field", "section", "group", "text", "page", "link", "chart"};
+std::string itemJson(const PageItem& x) {
+    std::string o = "{\"title\":" + jsonString(x.title) + ",\"text\":" + jsonString(x.text);
+    auto n = [&](const char* k, int v) { o += ",\"" + std::string(k) + "\":" + std::to_string(v); };
+    auto b = [&](const char* k, bool v) { o += ",\"" + std::string(k) + "\":" + (v ? "true" : "false"); };
+    if (x.type != PageItem::Plot) { o += ",\"url\":" + jsonString(x.url); b("side", x.side); return o + "}"; }
+    const Chart& c = x.chart;
+    o += ",\"chart\":" + jsonString(chartKindName(c.kind)) + ",\"show\":" + jsonString(measuresText(c.measures)) + ",\"target\":" + jsonString(c.target);
+    n("by", c.by); n("step", int(c.step)); n("split", c.split); n("stack", int(c.stack)); n("order", int(c.order)); n("most", c.most); b("tint", c.tint); b("numbers", c.numbers); n("color", c.color); n("wide", c.wide); n("tall", c.tall);
+    return o + "}";
+}
+void readChart(std::map<std::string, std::string>& m, Chart& c) {
+    auto num = [&](const char* k, int v, int lo, int hi) { const auto x = m.find(k); return x == m.end() ? v : std::clamp(std::atoi(x->second.c_str()), lo, hi); };
+    chartKindFromName(m["chart"], c.kind);
+    c.measures = measuresFrom(m["show"]); c.target = m["target"].substr(0, 100);
+    c.by = num("by", -1, -1, kMaxCols); c.step = DateStep(num("step", 0, 0, kDateSteps - 1)); c.split = num("split", -1, -1, kMaxCols); c.stack = Stack(num("stack", 1, 0, kStacks - 1)); c.order = ChartOrder(num("order", 0, 0, kChartOrders - 1));
+    c.most = num("most", c.most, 0, kMaxCategories); c.tint = m["tint"] == "true"; c.numbers = m["numbers"] != "false"; c.color = num("color", 0, 0, kSeriesColors - 1); c.wide = num("wide", c.wide, 3, 12); c.tall = num("tall", c.tall, 0, 2);
+}
 std::string pageJson(const Page& p) {
     std::string o = "{\"name\":" + jsonString(p.name) + ",\"about\":" + jsonString(p.about);
     auto n = [&](const char* k, int v) { o += ",\"" + std::string(k) + "\":" + std::to_string(v); };
@@ -359,7 +382,8 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             to.push_back(std::move(p));
         }
         auto pageAt = [&](int64_t id) -> Page* { const auto i = at.find(id); return i == at.end() ? nullptr : &wb.faces_[i->second.first].pages[i->second.second]; };
-        Stmt x(db_, "SELECT page_id, kind, col, link, json FROM interface_item ORDER BY page_id, seq");
+        std::map<std::pair<int64_t, int64_t>, size_t> plots;  // by page and seq
+        Stmt x(db_, "SELECT page_id, kind, col, link, json, seq FROM interface_item ORDER BY page_id, seq");
         while (x.step()) {
             Page* p = pageAt(x.num(0));
             const auto kind = std::find(kItemNames, kItemNames + kItemTypes, x.text(1));
@@ -367,23 +391,27 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             PageItem i;
             i.type = PageItem::Type(kind - kItemNames);
             i.col = int(std::clamp<int64_t>(x.num(2), -1, kMaxCols));
-            i.page = int(std::clamp<int64_t>(x.num(3), 0, 1000000000));
+            i.page = i.type == PageItem::PageLink ? int(std::clamp<int64_t>(x.num(3), 0, 1000000000)) : 0;
             auto m = parseFlatJson(x.text(4));
+            if (i.type == PageItem::Plot) { i.chart.sheet = int(std::clamp<int64_t>(x.num(3), 0, 1000001)); readChart(m, i.chart); plots[{x.num(0), x.num(5)}] = p->items.size(); }
             i.title = m["title"]; i.text = m["text"]; i.url = m["url"]; i.side = m["side"] == "true";
             p->items.push_back(std::move(i));
         }
-        std::map<std::pair<int64_t, int64_t>, size_t> sets;
-        Stmt r(db_, "SELECT page_id, seq, kind, parent, col, op, value FROM interface_rule ORDER BY page_id, seq");
-        while (r.step()) {
-            Page* p = pageAt(r.num(0));
-            if (!p) continue;
-            const std::string kind = r.text(2), op = r.text(5);
-            if (kind == "any") { p->filter.all = false; continue; }
-            if (kind == "set") { sets[{r.num(0), r.num(1)}] = p->filter.sets.size(); p->filter.sets.push_back({op != "any", {}}); continue; }
-            Condition c{int(r.num(4)), Match::Is, r.text(6)};
-            if (kind != "condition" || r.num(4) < 0 || r.num(4) >= kMaxCols || !matchFromName(op, c.op)) continue;
-            if (r.null(3)) p->filter.conditions.push_back(c);
-            else if (const auto g = sets.find({r.num(0), r.num(3)}); g != sets.end()) p->filter.sets[g->second].conditions.push_back(c);
+        std::map<std::pair<View*, int64_t>, size_t> sets;
+        auto rule = [&](View& v, Stmt& r) {  // page, item, seq, kind, parent, col, op, value
+            const std::string kind = r.text(3), op = r.text(6);
+            if (kind == "any") { v.all = false; return; }
+            if (kind == "set") { sets[{&v, r.num(2)}] = v.sets.size(); v.sets.push_back({op != "any", {}}); return; }
+            Condition c{int(r.num(5)), Match::Is, r.text(7)};
+            if (kind != "condition" || r.num(5) < 0 || r.num(5) >= kMaxCols || !matchFromName(op, c.op)) return;
+            if (r.null(4)) v.conditions.push_back(c);
+            else if (const auto g = sets.find({&v, r.num(4)}); g != sets.end()) v.sets[g->second].conditions.push_back(c);
+        };
+        Stmt r(db_, "SELECT page_id, 0, seq, kind, parent, col, op, value FROM interface_rule ORDER BY page_id, seq");
+        while (r.step()) if (Page* p = pageAt(r.num(0))) rule(p->filter, r);
+        if (hasChartRules(db_)) {
+            Stmt q2(db_, "SELECT page_id, item, seq, kind, parent, col, op, value FROM interface_item_rule ORDER BY page_id, item, seq");
+            while (q2.step()) if (const auto i = plots.find({q2.num(0), q2.num(1)}); i != plots.end()) rule(pageAt(q2.num(0))->items[i->second].chart.filter, q2);
         }
         tidyInterfaces(wb.faces_);
     }
@@ -729,7 +757,7 @@ bool Storage::write(const Job& j, std::string& error) {
         }
     }
     if (j.faces) {
-        if (!hasFaces(db_) && !sql(db_, kFaces)) return fail();
+        if ((!hasFaces(db_) || !hasChartRules(db_)) && !sql(db_, kFaces)) return fail();
         if (!sql(db_, "DELETE FROM interface")) return fail();
         Stmt f(db_, "INSERT INTO interface (id, seq, name) VALUES (?, ?, ?)");
         Stmt place(db_, "UPDATE interface_page SET interface_id=?, seq=? WHERE id=?");
@@ -737,6 +765,7 @@ bool Storage::write(const Job& j, std::string& error) {
         Stmt s(db_, "INSERT INTO interface_page (id, interface_id, seq, kind, sheet_id, json, cover, logo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         Stmt q(db_, "INSERT INTO interface_item (page_id, seq, kind, col, link, json) VALUES (?, ?, ?, ?, ?, ?)");
         Stmt r(db_, "INSERT INTO interface_rule (page_id, seq, kind, parent, col, op, value) VALUES (?, ?, ?, ?, ?, ?, ?)");
+        Stmt h(db_, "INSERT INTO interface_item_rule (page_id, seq, kind, parent, col, op, value, item) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         std::vector<int> old;
         { Stmt l(db_, "SELECT id FROM interface_page"); while (l.step()) old.push_back(int(l.num(0))); }
         for (int id : old) if (!findPage(*j.faces, id)) { gone.bind(1, id); if (!gone.exec()) return fail(); }
@@ -760,24 +789,31 @@ bool Storage::write(const Job& j, std::string& error) {
                     q.bind(1, p.id); q.bind(2, m); q.bind(3, std::string(kItemNames[x.type]));
                     if (x.type == PageItem::Field) q.bind(4, x.col);
                     if (x.type == PageItem::PageLink) q.bind(5, x.page);
-                    q.bind(6, "{\"title\":" + jsonString(x.title) + ",\"text\":" + jsonString(x.text) + ",\"url\":" + jsonString(x.url) + ",\"side\":" + (x.side ? "true}" : "false}"));
+                    if (x.type == PageItem::Plot) q.bind(5, x.chart.sheet);
+                    q.bind(6, itemJson(x));
                     if (!q.exec()) return fail();
                 }
-                int seq = 0;
-                auto put = [&](const char* kind, int parent, int col, const std::string& op, const std::string& value) {
-                    r.bind(1, p.id); r.bind(2, seq++); r.bind(3, std::string(kind));
-                    if (parent >= 0) r.bind(4, parent);
-                    if (col >= 0) r.bind(5, col);
-                    r.bind(6, op); r.bind(7, value);
-                    return r.exec();
+                auto rules = [&](const View& v, Stmt& to, int item) {
+                    int seq = 0;
+                    auto put = [&](const char* kind, int parent, int col, const std::string& op, const std::string& value) {
+                        to.bind(1, p.id); to.bind(2, seq++); to.bind(3, std::string(kind));
+                        if (parent >= 0) to.bind(4, parent);
+                        if (col >= 0) to.bind(5, col);
+                        to.bind(6, op); to.bind(7, value);
+                        if (item >= 0) to.bind(8, item);
+                        return to.exec();
+                    };
+                    if (!v.all && !put("any", -1, -1, {}, {})) return false;
+                    for (auto& c : v.conditions) if (!put("condition", -1, c.col, matchName(c.op), c.value)) return false;
+                    for (auto& g : v.sets) {
+                        const int parent = seq;
+                        if (!put("set", -1, -1, g.all ? "all" : "any", {})) return false;
+                        for (auto& c : g.conditions) if (!put("condition", parent, c.col, matchName(c.op), c.value)) return false;
+                    }
+                    return true;
                 };
-                if (!p.filter.all && !put("any", -1, -1, {}, {})) return fail();
-                for (auto& c : p.filter.conditions) if (!put("condition", -1, c.col, matchName(c.op), c.value)) return fail();
-                for (auto& g : p.filter.sets) {
-                    const int parent = seq;
-                    if (!put("set", -1, -1, g.all ? "all" : "any", {})) return fail();
-                    for (auto& c : g.conditions) if (!put("condition", parent, c.col, matchName(c.op), c.value)) return fail();
-                }
+                if (!rules(p.filter, r, -1)) return fail();
+                for (int m = 0; m < int(p.items.size()); ++m) if (p.items[m].type == PageItem::Plot && !rules(p.items[m].chart.filter, h, m)) return fail();
             }
         }
     }

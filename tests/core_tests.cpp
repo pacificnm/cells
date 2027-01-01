@@ -1,9 +1,11 @@
 #include <sqlite3.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <set>
 
 #include "arrange.h"
 #include "eval.h"
@@ -921,8 +923,85 @@ static void interfaces() {
     w.removeSheet(a); OK(pageRows(w, cards).empty() && pageColumns(w, a).empty() && dayEntries(w, cal, {0}).empty()); OK(same()); w.undo(); EQ(std::to_string(pageRows(w, w.interfaces()[0].pages[1]).size()), "2");
 }
 
+static void charts() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
+    const std::string p = (dir / "charts.cells").string(); fs::remove(p);
+    std::string err;
+    Workbook w; OK(w.create(p, &err));
+    const int a = w.order()[0], b = w.addSheet("Other");
+    const char* names[] = {"Item", "Status", "Day", "Price", "Count", "Paid", "Tags"};
+    for (int c = 0; c < 7; ++c) w.setColumnTitle(a, c, names[c]);
+    const char* rows[][7] = {{"Saw", "Open", "1/30/2027", "10", "1", "TRUE", "red, blue"}, {"Oil", "Done", "3/2/2027", "20.5", "2", "", "red"}, {"Nail", "Open", "3/9/2027", "5", "", "TRUE", ""}, {"Glue", "", "", "-3", "4", "", "blue"}};
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 7; ++c) if (*rows[r][c]) w.setInput(a, r, c, rows[r][c]);
+    ColumnType t; t.kind = Kind::Select; t.add("Done"); t.add("Open"); t.add("Never"); w.setColumnType(a, 1, t);
+    t = {}; t.kind = Kind::Date; t.format = "m/d/yyyy"; w.setColumnType(a, 2, t);
+    t = {}; t.kind = Kind::Currency; t.setLook({}); w.setColumnType(a, 3, t);
+    t = {}; t.kind = Kind::Checkbox; w.setColumnType(a, 5, t);
+    t = {}; t.kind = Kind::MultiSelect; t.add("red"); t.add("blue"); w.setColumnType(a, 6, t);
+    auto text = [&](const Chart& c) {
+        const ChartData d = chartData(w, c);
+        if (!d.problem.empty()) return d.problem;
+        std::string o = d.value;
+        for (auto& l : d.labels) o += l + "|";
+        for (auto& x : d.series) { o += " " + x.name + ":"; for (double y : x.y) o += (std::isnan(y) ? "-" : numberToText(y)) + ","; for (auto& q : x.points) o += numberToText(q.x) + "/" + numberToText(q.y) + ","; }
+        return o;
+    };
+    Chart c; c.sheet = a;
+    EQ(text(c), "Choose a column to group by.");
+    c.by = 1; EQ(text(c), "Done|Open|Empty| Rows:1,2,1,");  // options in their own order
+    c.measures = {{Calc::Sum, 3}}; EQ(text(c), "Done|Open|Empty| Sum of Price:20.5,15,-3,");
+    c.order = ChartOrder::Value; EQ(text(c), "Empty|Open|Done| Sum of Price:-3,15,20.5,"); c.order = ChartOrder::LabelDown; EQ(text(c), "Empty|Open|Done| Sum of Price:-3,15,20.5,"); c.order = ChartOrder::Label;
+    c.measures = {{Calc::Sum, 3}, {Calc::Average, 4}}; EQ(text(c), "Done|Open|Empty| Sum of Price:20.5,15,-3, Average Count:2,1,4,"); EQ(chartTitle(w, c), "Sum of Price and Average Count by Status");
+    c.measures = {{}}; c.split = 5; EQ(text(c), "Done|Open|Empty| Not checked:1,0,1, Checked:0,2,0,");
+    c.split = -1; c.by = 6; EQ(text(c), "red|blue|Empty| Rows:2,2,1,");  // a row counts for each of its options
+    { const ChartData d = chartData(w, c); EQ(std::to_string(d.series[0].rows[1].size()) + std::to_string(d.series[0].rows[1][1]), "23"); }
+    // The smallest go together, and averages stay right
+    c.by = 0; c.most = 2; c.measures = {{Calc::Average, 3}}; EQ(text(c), "Oil|Saw|Other| Average Price:20.5,10,1,"); c.most = 12;
+    // Time, with the months between
+    c.by = 2; c.step = DateStep::Month; c.measures = {{Calc::Sum, 3}}; EQ(text(c), "January 2027|February 2027|March 2027| Sum of Price:10,0,25.5,"); EQ(chartTitle(w, c), "Sum of Price by month");
+    { const ChartData d = chartData(w, c); OK(d.dates); EQ(d.notes.size() ? d.notes[0] : "", "1 row has no date in Day."); EQ(d.ticks[0], "Jan"); }
+    c.measures = {{Calc::Average, 3}}; EQ(text(c), "January 2027|February 2027|March 2027| Average Price:10,-,12.75,");
+    c.step = DateStep::Quarter; EQ(text(c), "Q1 2027| Average Price:11.8333333333333,"); c.step = DateStep::Auto; EQ(std::to_string(chartData(w, c).labels.size()), "39"); c.step = DateStep::Week; EQ(chartData(w, c).labels[0], "Week of Jan 25, 2027");
+    w.setInput(a, 3, 2, "1/1/1905"); c.step = DateStep::Day; { const ChartData d = chartData(w, c); OK(d.labels.size() <= size_t(kMaxSteps)); EQ(std::to_string(d.notes.size()), "1"); } w.undo();
+    // Pies leave out what isn't above zero
+    c = {}; c.sheet = a; c.kind = ChartKind::Pie; c.by = 1; c.measures = {{Calc::Sum, 3}}; EQ(text(c), "Done|Open| Sum of Price:20.5,15,"); EQ(std::to_string(chartData(w, c).colors.size()) + std::to_string(chartData(w, c).notes.size()), "21");
+    // Scatter
+    c.kind = ChartKind::Scatter; c.by = 3; c.measures = {{Calc::Sum, 4}}; EQ(text(c), " Count:10/1,20.5/2,-3/4,"); c.split = 1; EQ(text(c), " Done:20.5/2, Open:10/1, Empty:-3/4,");
+    // One number, filters, mistakes
+    c = {}; c.sheet = a; c.kind = ChartKind::Number; EQ(text(c).substr(0, 1), "4"); c.measures = {{Calc::Sum, 3}}; EQ(chartData(w, c).value, "$32.50"); c.target = "$100"; OK(chartData(w, c).target == 100.0);
+    c.filter.conditions = {{1, Match::Is, "Open"}}; EQ(chartData(w, c).value, "$15.00"); c.kind = ChartKind::Column; c.by = 1; c.filter.conditions[0].value = "Never"; EQ(text(c), "No rows match this filter."); c.filter = {};
+    w.setInput(a, 0, 3, "=1/0"); EQ(text(c), "Done|Open|Empty| Sum of Price:20.5,-,-3,"); c.kind = ChartKind::Number; EQ(chartData(w, c).value, "#DIV/0!"); w.undo();
+    // A filter doesn't change the color of what stays
+    c.kind = ChartKind::Column; c.by = 1; c.split = 0; { const int was = chartData(w, c).series[2].slot; const std::string n = chartData(w, c).series[2].name; c.filter.conditions = {{0, Match::Is, n}}; const ChartData d = chartData(w, c); EQ(d.series[0].name, n); EQ(std::to_string(d.series[0].slot), std::to_string(was)); }
+    for (int i = 0; i < 20; ++i) w.setInput(b, i, 0, "n" + std::to_string(i));
+    { Chart e; e.sheet = b; e.by = 0; e.split = 0; const ChartData d = chartData(w, e); EQ(std::to_string(d.series.size()) + d.series[7].name, "8Other"); std::set<int> slots; for (auto& x : d.series) slots.insert(x.slot); EQ(std::to_string(slots.size()), "8"); EQ(std::to_string(d.labels.size()), "13"); }
+    // Axes
+    auto ticks = [](double lo, double hi, int n, const std::string& f, bool whole = false) { std::string o; const auto l = axisTicks(lo, hi, n, whole); for (double v : l) o += axisText(v, f, l[1] - l[0], std::max(std::abs(l.front()), std::abs(l.back()))) + " "; return o; };
+    EQ(ticks(0, 97, 5, ""), "0 20 40 60 80 100 "); EQ(ticks(0, 43000, 5, "\"$\"#,##0.00"), "$0 $10K $20K $30K $40K $50K "); EQ(ticks(-3, 21, 5, ""), "-5 0 5 10 15 20 25 "); EQ(ticks(0, 0.9, 5, "0%"), "0% 20% 40% 60% 80% 100% "); EQ(ticks(0, 0, 4, ""), "0 0.5 1.0 "); EQ(ticks(0, 2, 5, "", true), "0 1 2 "); EQ(ticks(0, 1.2e7, 4, ""), "0 5M 10M 15M ");
+    // A new dashboard, kept in the workbook
+    Page d = newPage(w, PageKind::Dashboard, a); d.id = 1; d.name = "Board";
+    { std::string o; for (auto& i : d.items) o += std::string(chartKindName(i.chart.kind)) + std::to_string(i.chart.wide) + " "; EQ(o, "number3 number3 number3 number3 line8 donut4 column6 bar6 "); }
+    d.items[4].chart.filter.all = false; d.items[4].chart.filter.conditions = {{1, Match::Is, "Open"}}; d.items[4].chart.filter.sets = {{true, {{0, Match::Contains, "x"}}}}; d.items[5].chart.split = 1; d.items[5].chart.target = "5"; d.items[6].chart.measures = {{Calc::Sum, 3}, {}}; d.items[7].title = "My \"bars\"";
+    PageItem words; words.type = PageItem::Words; words.title = "Money"; d.items.insert(d.items.begin() + 4, words);
+    w.setInterfaces({{1, "Home", {d}}});
+    const Interfaces all = w.interfaces(); EQ(std::to_string(all[0].pages[0].items.size()), "9");
+    auto same = [&] { Workbook v; const std::string c = p + "2"; fs::remove(c); OK(w.saveCopy(c, &err)); OK(v.open(c, &err)); return v.interfaces() == w.interfaces(); };
+    OK(same());
+    auto chart = [&](int i) { return w.interfaces()[0].pages[0].items[i].chart; };
+    w.insertLines(a, false, 1, 1); EQ(std::to_string(chart(5).by) + std::to_string(chart(5).filter.conditions[0].col) + measuresText(chart(7).measures), "32sum:4 none:-1"); OK(same()); w.undo(); OK(w.interfaces() == all);
+    w.deleteLines(a, false, 3, 1); EQ(measuresText(chart(7).measures) + measuresText(chart(5).measures), "none:-1none:-1"); w.undo();
+    t = w.sheet(a)->colType.at(1); t.options[1].name = "To do"; w.setColumnType(a, 1, t, {{"Open", "To do"}}); EQ(chart(5).filter.conditions[0].value, "To do"); w.undo();
+    w.removeSheet(a); EQ(chartData(w, chart(5)).problem, "The sheet this showed was deleted. Undo brings it back."); OK(same()); w.undo();
+    EQ(std::to_string(starterCharts(w, b).size()), "1"); OK(w.flush(&err)); EQ(err, "");
+    // A file from 0.16 has no table for the filters of charts until the first one is saved
+    { const std::string c = p + "3"; fs::remove(c); OK(w.saveCopy(c, &err)); sqlite3* db = nullptr; sqlite3_open(c.c_str(), &db); sqlite3_exec(db, "DROP TABLE interface_item_rule", nullptr, nullptr, nullptr); sqlite3_close(db);
+      { Workbook v; OK(v.open(c, &err)); EQ(std::to_string(v.interfaces()[0].pages[0].items.size()), "9"); v.setInterfaces(w.interfaces()); OK(v.flush(&err)); EQ(err, ""); }
+      Workbook v; OK(v.open(c, &err)); OK(v.interfaces() == w.interfaces()); }
+}
+
 int main(int argc, char**) {
-    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
+    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) speed();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

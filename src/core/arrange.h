@@ -1,6 +1,7 @@
 // Works out which rows of a sheet show, and in which order, from its filter and groups.
 #pragma once
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -51,8 +52,13 @@ std::vector<int> matchingRows(const Workbook& wb, int sheet, const View& v);
 bool meets(const Workbook& wb, int sheet, const View& v, const std::map<int, Value>& row);
 
 // The summary of a column over some rows, as text. Empty when there is nothing to work it out from.
+struct CalcResult { std::optional<double> value; std::string format, error; };  // error: as the cell with the mistake shows it
+CalcResult calculate(const Workbook& wb, int sheet, const int* rows, int count, int col, Calc calc);
 struct SummaryText { std::string text; bool red = false, error = false; };
 SummaryText summarize(const Workbook& wb, int sheet, const int* rows, int count, int col, Calc calc);
+
+const Value& heldAt(const Sheet& s, int row, int col);  // an empty check box is FALSE
+std::string oneLine(std::string text);
 
 enum class ColumnKind { Text, Number, Date, Bool };
 const std::vector<Calc>& calcsFor(ColumnKind k);  // the ones that make sense, without None

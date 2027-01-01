@@ -788,7 +788,10 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
     if (t.kind == Kind::Date || t.numeric()) restyle(id, {0, col, kMaxRows - 1, col}, [&](Style& x) { x.format = t.format; });
     if (!names.empty()) for (auto& c : s->view.colors) if (c.col == col) if (const auto n = names.find(c.value); n != names.end()) c.value = lower(n->second);
     if (!names.empty()) for (auto& f : s->forms) f.rename(col, names);
-    if (!names.empty()) for (auto& f : faces_) for (auto& p : f.pages) if (p.sheet == id) renameOptions(p.filter, col, names);
+    if (!names.empty()) for (auto& f : faces_) for (auto& p : f.pages) {
+        if (p.sheet == id) renameOptions(p.filter, col, names);
+        for (auto& x : p.items) if (x.type == PageItem::Plot && x.chart.sheet == id) renameOptions(x.chart.filter, col, names);
+    }
     commit();
     return misfits(id, col, t) + ruleBreakers(id, col, t);
 }
@@ -815,7 +818,7 @@ void Workbook::setInterfaces(Interfaces all) {
     faces_ = std::move(all);
     commit();
 }
-void Workbook::remapPages(int id, const std::function<int(int)>& fn) { for (auto& f : faces_) for (auto& p : f.pages) if (p.sheet == id) p.remap(fn); }
+void Workbook::remapPages(int id, const std::function<int(int)>& fn) { for (auto& f : faces_) for (auto& p : f.pages) p.remap(id, fn); }
 void Workbook::setView(int id, View v) {
     auto fix = [](std::vector<Condition>& l) { std::erase_if(l, [](auto& c) { return c.col < 0 || c.col >= kMaxCols; }); };
     fix(v.conditions);

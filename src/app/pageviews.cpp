@@ -26,6 +26,7 @@ QString pageKindTitle(PageKind k) {
         case PageKind::Overview: return QObject::tr("Overview");
         case PageKind::Calendar: return QObject::tr("Calendar");
         case PageKind::Cards: return QObject::tr("Cards");
+        case PageKind::Dashboard: return QObject::tr("Dashboard");
         default: return QObject::tr("Details");
     }
 }

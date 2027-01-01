@@ -70,7 +70,8 @@ NewPageDialog::NewPageDialog(QWidget* parent, const Workbook& wb, int sheet, int
     v->addWidget(words(tr("Kind of page"), "formHead"));
     kinds_ = new QButtonGroup(this);
     const std::pair<PageKind, QString> all[] = {{PageKind::Overview, tr("A front page with words, a picture and links to other pages.")}, {PageKind::Calendar, tr("Rows on the days in their date column. Drag them to another day.")},
-        {PageKind::Cards, tr("Every row is a card with the columns you choose.")}, {PageKind::Details, tr("A list of rows, and everything about the one you pick.")}};
+        {PageKind::Cards, tr("Every row is a card with the columns you choose.")}, {PageKind::Details, tr("A list of rows, and everything about the one you pick.")},
+        {PageKind::Dashboard, tr("Charts and totals, from one sheet or several.")}};
     auto* grid = new QGridLayout;
     grid->setSpacing(10);
     for (int i = 0; i < kPageKinds; ++i) {
@@ -125,12 +126,13 @@ NewPageDialog::NewPageDialog(QWidget* parent, const Workbook& wb, int sheet, int
 void NewPageDialog::show_() {
     const bool over = kind() == PageKind::Overview;
     sheetLabel_->setVisible(!over);
+    sheetLabel_->setText(kind() == PageKind::Dashboard ? tr("Starts with charts of") : tr("Rows from"));
     sheet_->setVisible(!over);
     for (QWidget* w : {static_cast<QWidget*>(nameLabel_), static_cast<QWidget*>(title_)}) w->setVisible(place() < 0);
     bool has = false;
     if (place() >= 0) for (auto& p : wb_.interfaces()[place()].pages) has = has || p.kind == PageKind::Overview;
     link_->setVisible(has && !over);
-    if (!named_) name_->setText(over ? tr("Overview") : kind() == PageKind::Calendar ? tr("%1 calendar").arg(sheet_->currentText()) : sheet_->currentText());
+    if (!named_) name_->setText(over ? tr("Overview") : kind() == PageKind::Calendar ? tr("%1 calendar").arg(sheet_->currentText()) : kind() == PageKind::Dashboard ? tr("%1 dashboard").arg(sheet_->currentText()) : sheet_->currentText());
     QString why;
     if (!over && !columnsInUse(wb_, sheet())) why = tr("This sheet is empty so far.");
     else if (kind() == PageKind::Calendar && cells::newPage(wb_, PageKind::Calendar, sheet()).dateCol < 0) why = tr("This sheet has no date column yet. You can choose one later.");
@@ -199,8 +201,19 @@ InterfaceView::InterfaceView(QWidget* parent) : QWidget(parent) {
     all->addWidget(side_);
     rules_ = new ViewPanel(this);
     rules_->about = tr("Only rows that match are on this page");
-    rules_->source = [this] { const Page* p = now(); return p ? p->filter : View(); };
-    connect(rules_, &ViewPanel::viewChanged, this, [this](const View& v) { set([v](Page& p) { p.filter.all = v.all; p.filter.conditions = v.conditions; p.filter.sets = v.sets; }, "filter"); });
+    rules_->source = [this] {  // of the page, or of the chart that is picked
+        const Page* p = now();
+        if (!p) return View();
+        if (p->kind != PageKind::Dashboard) return p->filter;
+        return sel_ >= 0 && sel_ < int(p->items.size()) ? p->items[sel_].chart.filter : View();
+    };
+    connect(rules_, &ViewPanel::viewChanged, this, [this](const View& v) {
+        set([v, i = sel_](Page& p) {
+            if (p.kind == PageKind::Dashboard && (i < 0 || i >= int(p.items.size()))) return;
+            View& f = p.kind == PageKind::Dashboard ? p.items[i].chart.filter : p.filter;
+            f.all = v.all; f.conditions = v.conditions; f.sets = v.sets;
+        }, "filter");
+    });
     connect(rules_, &ViewPanel::closed, this, [this] { remakeSide(); });
     typing_ = new QTimer(this);
     typing_->setSingleShot(true);
@@ -478,6 +491,8 @@ void InterfaceView::buildPage() {
     if (head_) { head_->hide(); head_->deleteLater(); }  // one of its controls may be busy
     record_ = nullptr;
     for (QPointer<QWidget> w : {QPointer<QWidget>(cards_), QPointer<QWidget>(calendar_), QPointer<QWidget>(names_)}) if (w) w->disconnect(this);
+    for (auto& [c, i] : charts_) if (c) c->disconnect(this);
+    charts_.clear();
     cards_ = nullptr; calendar_ = nullptr; names_ = nullptr; search_ = nullptr; period_ = nullptr; empty_ = nullptr; undated_ = nullptr; recordBox_ = nullptr; position_ = nullptr;
     head_ = new QWidget;
     mid_->addWidget(head_);
@@ -488,7 +503,7 @@ void InterfaceView::buildPage() {
     if (!at) {
         drawn_ = {};
         auto* t = words(wb_->interfaces().empty() ? tr("No interfaces yet") : tr("No pages yet"), "formTitle");
-        auto* n = words(tr("An interface shows the rows of your sheets as a calendar, as cards, or one at a time, with a front page that leads to them."), "muted");
+        auto* n = words(tr("An interface shows the rows of your sheets as a calendar, as cards, one at a time, or as charts, with a front page that leads to them."), "muted");
         for (auto* l : {t, n}) l->setAlignment(Qt::AlignCenter);
         auto* b = new QPushButton(wb_->interfaces().empty() ? tr("New interface") : tr("New page"));
         b->setObjectName("firstPage");
@@ -507,8 +522,8 @@ void InterfaceView::buildPage() {
         return;
     }
     const Page p = drawn_ = *at;
-    if (p.kind == PageKind::Overview) {
-        buildOverview(v, p);
+    if (p.kind == PageKind::Overview || p.kind == PageKind::Dashboard) {
+        if (p.kind == PageKind::Overview) buildOverview(v, p); else buildBoard(v, p);
         if (auto* s = head_->findChild<QScrollArea*>("overviewScroll"); s && kept.y()) { s->widget()->adjustSize(); QTimer::singleShot(0, s, [s, y = kept.y()] { s->verticalScrollBar()->setValue(y); }); }
         return;
     }
@@ -680,7 +695,8 @@ bool InterfaceView::eventFilter(QObject* o, QEvent* e) {
 void InterfaceView::fillRows() {
     finding_->stop();
     const Page* at = now();
-    if (!at || at->kind == PageKind::Overview || !wb_->sheet(at->sheet)) { rows_.clear(); return; }
+    if (at) for (auto& [c, i] : charts_) if (c && i < int(at->items.size())) c->setChart(*wb_, at->items[i], chartData(*wb_, at->items[i].chart));
+    if (!at || at->kind == PageKind::Overview || at->kind == PageKind::Dashboard || !wb_->sheet(at->sheet)) { rows_.clear(); return; }
     const Page p = *at;
     rows_ = pageRows(*wb_, p, ss(find_));
     if (cards_) { cards_->setRows(wb_, p, rows_); cards_->setVisible(!rows_.empty()); }
@@ -857,7 +873,7 @@ void InterfaceView::buildSide() {
             const std::string rich = toRich(about->document()), plain = plainOf(about->document());
             later([t = !rich.empty() ? rich : plain.empty() ? std::string() : "<p>" + richEscape(plain) + "</p>"](Page& p) { p.about = t; }, "about");
         });
-        if (p.kind == PageKind::Overview) sideForOverview(v, p); else sideForRows(v, p);
+        if (p.kind == PageKind::Overview) sideForOverview(v, p); else if (p.kind == PageKind::Dashboard) sideForBoard(v, p); else sideForRows(v, p);
         m.head(tr("This page"));
         m.tick(tr("Hide it from the list"), "faceHidden", p.hidden, [this](bool y) { set([y](Page& p) { p.hidden = y; }); });
         m.press(tr("Duplicate page"), "faceCopy", [this] { QTimer::singleShot(0, this, [this] { duplicate(page_); }); });
@@ -915,7 +931,7 @@ void InterfaceView::sideForRows(QVBoxLayout* v, const Page& p) {
     const auto f = p.filter.filterCols();
     filter_->setText(f.empty() ? tr("Filter") : f.size() == 1 ? tr("Filtered by %1").arg(fontMetrics().elidedText(columnText(*wb_, p.sheet, f[0]), Qt::ElideRight, 140)) : tr("Filtered by %1 columns").arg(f.size()));
     filter_->setAccessibleName(filter_->text());
-    connect(filter_, &QToolButton::clicked, this, [this] { if (const Page* q = now()) { if (rules_->isVisible()) rules_->shut(); else rules_->open(wb_, q->sheet, ViewPanel::Filter, filter_, 0); } });
+    connect(filter_, &QToolButton::clicked, this, [this] { if (const Page* q = now()) { if (rules_->isVisible()) rules_->shut(); else { rules_->about = tr("Only rows that match are on this page"); rules_->open(wb_, q->sheet, ViewPanel::Filter, filter_, 0); } } });
     v->addSpacing(4);
     v->addWidget(filter_, 0, Qt::AlignLeft);
     if (p.kind != PageKind::Calendar) {
@@ -1008,9 +1024,11 @@ QListWidget* InterfaceView::itemList(QVBoxLayout* v, const char* name) {
         const int k = i ? i->data(Qt::UserRole).toInt() : -1;
         if (!p || k == sel_ || k >= int(p->items.size())) return;
         const bool had = sel_ >= 0 && sel_ < int(p->items.size()) && p->items[sel_].type != PageItem::Field, has = k >= 0 && p->items[k].type != PageItem::Field;
+        const bool redraws = p->kind == PageKind::Overview || p->kind == PageKind::Dashboard;
+        rules_->shut();
         if (pending_) flush();
         sel_ = k;
-        if (p->kind == PageKind::Overview) QTimer::singleShot(0, this, [this] { buildPage(); });
+        if (redraws) QTimer::singleShot(0, this, [this] { buildPage(); });
         if (had || has) remakeSide();
     });
     connect(l->model(), &QAbstractItemModel::rowsMoved, this, [this, l] {
@@ -1033,7 +1051,7 @@ void InterfaceView::moveItem(int by) {
     if (pending_) flush();
     set([a = sel_, b = sel_ + by](Page& p) { std::swap(p.items[a], p.items[b]); });
     sel_ += by;
-    if (now()->kind == PageKind::Overview) buildPage();
+    if (now()->kind == PageKind::Overview || now()->kind == PageKind::Dashboard) buildPage();
     remakeSide();
 }
 void InterfaceView::sideForOverview(QVBoxLayout* v, const Page& p) {
@@ -1079,14 +1097,7 @@ void InterfaceView::sideForOverview(QVBoxLayout* v, const Page& p) {
         }
         if (sel_ < 0) l->setCurrentItem(nullptr);
     }
-    auto insert = [this](PageItem n) {
-        const int at = sel_ >= 0 ? sel_ + 1 : int(now()->items.size());
-        flush();
-        set([=](Page& p) { p.items.insert(p.items.begin() + std::min<size_t>(at, p.items.size()), n); });
-        sel_ = at;
-        buildPage();
-        remakeSide();
-    };
+    auto insert = [this](PageItem n) { insertItem(n); };
     auto* grid = new QGridLayout;
     grid->setSpacing(6);
     auto press = [&](const QString& t, const char* name, int r, int c, std::function<void()> fn) { auto* b = new QPushButton(t); b->setObjectName(name); connect(b, &QPushButton::clicked, this, [this, fn] { QTimer::singleShot(0, this, fn); }); grid->addWidget(b, r, c); return b; };
@@ -1142,4 +1153,287 @@ void InterfaceView::sideForItem(QVBoxLayout* v, const Page& p) {
         });
     });
     if (x.title.empty() && x.type != PageItem::PageLink) QTimer::singleShot(0, t, [t] { t->setFocus(); });
+}
+
+// ---- dashboards ----
+
+void InterfaceView::insertItem(PageItem n) {
+    const int at = sel_ >= 0 ? sel_ + 1 : int(now()->items.size());
+    flush();
+    const size_t was = now()->items.size();
+    set([=](Page& p) { p.items.insert(p.items.begin() + std::min<size_t>(at, p.items.size()), n); });
+    if (now()->items.size() == was) { emit message(tr("This page is full")); return; }
+    sel_ = at;
+    buildPage();
+    remakeSide();
+}
+void InterfaceView::pickItem(int i) {
+    QTimer::singleShot(0, this, [this, i] {
+        rules_->shut();
+        flush();
+        if (const Page* p = now(); !p || i >= int(p->items.size()) || i == sel_) return;
+        sel_ = i;
+        buildPage();
+        remakeSide();
+    });
+}
+void InterfaceView::buildBoard(QVBoxLayout* v, const Page& p) {
+    auto* scroll = new QScrollArea;
+    scroll->setObjectName("overviewScroll");
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* all = new QWidget;
+    all->setObjectName("formPage");
+    all->setAttribute(Qt::WA_StyledBackground);
+    auto* in = new QVBoxLayout(all);
+    in->setContentsMargins(12, 14, 12, 18);
+    in->setSpacing(4);
+    auto* t = words(qs(p.name), "facePageTitle");
+    t->setContentsMargins(8, 0, 8, 0);
+    in->addWidget(t);
+    if (!p.about.empty()) { auto* a = formatted(p.about, font()); a->setObjectName("faceAbout"); a->setContentsMargins(8, 0, 8, 2); in->addWidget(a); }
+    auto* grid = new ChartGrid;
+    grid->setObjectName("chartGrid");
+    for (int i = 0; i < int(p.items.size()); ++i) {
+        const PageItem& x = p.items[i];
+        if (x.type != PageItem::Plot) {
+            auto* b = new QWidget;
+            b->setObjectName(QString("boardText%1").arg(i));
+            auto* bv = new QVBoxLayout(b);
+            bv->setContentsMargins(0, 6, 0, 0);
+            bv->setSpacing(3);
+            const bool blank = x.title.empty() && x.text.empty();
+            if (!x.title.empty() || (blank && editing_)) bv->addWidget(words(x.title.empty() ? tr("No title") : qs(x.title), x.title.empty() ? "muted" : "formSectionTitle"));
+            if (!x.text.empty()) bv->addWidget(words(qs(x.text)));
+            if (blank && !editing_) { delete b; b = nullptr; }
+            if (b) grid->add(b, 12, -1, i);
+            continue;
+        }
+        auto* c = new ChartView;
+        c->setObjectName(QString("chart%1").arg(i));
+        c->editing = editing_;
+        c->chosen = editing_ && i == sel_;
+        connect(c, &ChartView::clicked, this, [this, i] { pickItem(i); });
+        connect(c, &ChartView::dragged, grid, [grid, c](const QPoint& at, bool done) { grid->dragging(c, at, done); });
+        connect(c, &ChartView::rowsWanted, this, [this, sheet = x.chart.sheet](const QString& about, const std::vector<int>& rows, const QPoint& at) { showRows(about, sheet, rows, at); });
+        charts_.push_back({c, i});
+        grid->add(c, x.chart.wide, x.chart.tall, i);
+    }
+    connect(grid, &ChartGrid::moved, this, [this](int from, int to) {
+        QTimer::singleShot(0, this, [this, from, to] {
+            const Page* p = now();
+            if (!p || std::max(from, to) >= int(p->items.size())) return;
+            set([=](Page& p) { PageItem x = p.items[from]; p.items.erase(p.items.begin() + from); p.items.insert(p.items.begin() + to, x); });
+            sel_ = to;
+            buildPage();
+            remakeSide();
+        });
+    });
+    if (p.items.empty()) {
+        auto* n = words(editing_ ? tr("Nothing here yet. Add a chart or a number at the right.") : tr("Nothing here yet. Choose Edit to add charts."), "muted");
+        n->setObjectName("faceEmpty");
+        n->setAlignment(Qt::AlignCenter);
+        n->setContentsMargins(16, 60, 16, 30);
+        in->addWidget(n);
+        delete grid;
+    } else in->addWidget(grid);
+    in->addStretch(1);
+    scroll->setWidget(all);
+    v->addWidget(scroll);
+    fillRows();
+}
+void InterfaceView::showRows(const QString& about, int sheet, const std::vector<int>& rows, const QPoint& at) {
+    auto* m = new QMenu(this);
+    m->setObjectName("chartRows");
+    m->setAttribute(Qt::WA_DeleteOnClose);
+    auto cut = [this](const QString& t) { return fontMetrics().elidedText(QString(t).replace('\n', ' '), Qt::ElideRight, 340).replace('&', "&&"); };
+    m->addAction(cut(about))->setEnabled(false);
+    m->addAction(rows.size() == 1 ? tr("1 row. Choose it to see it in the sheet") : tr("%1 rows. Choose one to see it in the sheet").arg(QLocale(QLocale::English).toString(int(rows.size()))))->setEnabled(false);
+    m->addSeparator();
+    for (size_t i = 0; i < rows.size() && i < 20; ++i) {
+        const std::string n = rowName(*wb_, sheet, rows[i]);
+        connect(m->addAction(n.empty() ? tr("Row %1").arg(rows[i] + 1) : cut(qs(n))), &QAction::triggered, this, [this, sheet, r = rows[i]] { emit rowWanted(sheet, r); });
+    }
+    if (rows.size() > 20) m->addAction(tr("And %1 more").arg(QLocale(QLocale::English).toString(int(rows.size()) - 20)))->setEnabled(false);
+    m->popup(at);
+}
+void InterfaceView::sideForBoard(QVBoxLayout* v, const Page& p) {
+    Maker m{v, [] {}};
+    m.head(tr("On the page"));
+    auto* l = itemList(v, "faceItems");
+    {
+        const QSignalBlocker quiet(l);
+        for (int i = 0; i < int(p.items.size()); ++i) {
+            const PageItem& x = p.items[i];
+            const bool chart = x.type == PageItem::Plot;
+            auto* n = new QListWidgetItem(icon(chart ? chartKindIcon(x.chart.kind) : QString("klong")), !x.title.empty() ? qs(x.title) : chart ? qs(chartTitle(*wb_, x.chart)) : x.text.empty() ? tr("Text") : qs(x.text), l);
+            n->setData(Qt::UserRole, i);
+            n->setFlags(n->flags() & ~Qt::ItemIsDropEnabled);
+            if (i == sel_) l->setCurrentItem(n);
+        }
+        if (sel_ < 0) l->setCurrentItem(nullptr);
+    }
+    auto* row = new QHBoxLayout;
+    row->setSpacing(6);
+    auto press = [&](const QString& t, const char* name, std::function<void()> fn) { auto* b = new QPushButton(t); b->setObjectName(name); connect(b, &QPushButton::clicked, this, [this, fn] { QTimer::singleShot(0, this, fn); }); row->addWidget(b); };
+    auto chart = [this](ChartKind k) {  // of the same sheet as the one that is picked
+        const Page* p = now();
+        if (!p) return;
+        PageItem n;
+        n.type = PageItem::Plot;
+        int sheet = sel_ >= 0 && p->items[sel_].type == PageItem::Plot ? p->items[sel_].chart.sheet : p->sheet;
+        if (!wb_->sheet(sheet)) sheet = wb_->order().front();
+        n.chart = newChart(*wb_, sheet, k);
+        insertItem(n);
+    };
+    press(tr("Chart"), "addChart", [chart] { chart(ChartKind::Column); });
+    press(tr("Number"), "addNumber", [chart] { chart(ChartKind::Number); });
+    press(tr("Text"), "addWords", [this] { PageItem n; n.type = PageItem::Words; insertItem(n); });
+    v->addWidget(words(tr("Add"), "muted"));
+    v->addLayout(row);
+    if (sel_ < 0) v->addWidget(words(tr("Click a chart to change it, or drag it to another place."), "muted"));
+    else if (p.items[sel_].type == PageItem::Plot) sideForChart(v, p); else sideForItem(v, p);
+}
+void InterfaceView::sideForChart(QVBoxLayout* v, const Page& p) {
+    Maker m{v, [] {}};
+    const PageItem x = p.items[sel_];
+    const Chart c = x.chart;
+    const int i = sel_;
+    const bool number = c.kind == ChartKind::Number, dots = c.kind == ChartKind::Scatter;
+    auto put = [this, i](std::function<void(Chart&)> fn) { set([=](Page& p) { if (i < int(p.items.size())) fn(p.items[i].chart); }); remakeSide(); };
+    auto typed = [this, i](const char* key, std::function<void(PageItem&)> fn) { later([=](Page& p) { if (i < int(p.items.size())) fn(p.items[i]); }, key); };
+    m.head(number ? tr("This number") : tr("This chart"));
+    QStringList kinds;
+    for (int k = 0; k < kChartKinds; ++k) kinds << chartKindTitle(ChartKind(k));
+    auto* kind = m.pick(tr("Kind"), "chartKind", kinds, int(c.kind), [this, put](int k) {
+        put([this, k](Chart& c) {
+            const ChartKind to = ChartKind(k), was = c.kind;
+            if (to == was) return;
+            const Chart fresh = newChart(*wb_, c.sheet, to);
+            c.kind = to;
+            // Columns are kept where they mean the same
+            if (to == ChartKind::Scatter || was == ChartKind::Scatter) { c.by = fresh.by; c.measures = fresh.measures; }
+            if (c.by < 0) c.by = fresh.by;
+            if (to != ChartKind::Number && wb_->sheet(c.sheet)) for (auto& m : c.measures) if (m.calc != Calc::None) if (const auto l = chartCalcs(*wb_, c.sheet, m.col, to); std::find(l.begin(), l.end(), m.calc) == l.end()) m.calc = l.front();
+            if (to == ChartKind::Number && c.wide > 4) c.wide = 3;
+            if (was == ChartKind::Number && c.wide < 6) c.wide = 6;
+            if (to == ChartKind::Number) c.tall = 0; else if (was == ChartKind::Number) c.tall = 1;
+        });
+    });
+    for (int k = 0; k < kChartKinds; ++k) kind->setItemIcon(k, icon(chartKindIcon(ChartKind(k))));
+    m.text(tr("Title"), "itemTitle", x.title, [typed](const std::string& s) { typed("title", [s](PageItem& x) { x.title = s; }); }, qs(chartTitle(*wb_, c)));
+    m.text(number ? tr("Under the number") : tr("Under the title"), "itemText", x.text, [typed](const std::string& s) { typed("text", [s](PageItem& x) { x.text = s; }); });
+
+    m.head(tr("Numbers"));
+    const auto& order = wb_->order();
+    QStringList names;
+    for (int id : order) names << qs(wb_->sheetName(id));
+    const int here = int(std::find(order.begin(), order.end(), c.sheet) - order.begin());
+    m.pick(tr("From the sheet"), "chartSheet", names, here < int(order.size()) ? here : -1, [this, put](int k) {
+        put([this, id = wb_->order()[k]](Chart& c) {  // columns mean something else there, so it starts over
+            if (c.sheet == id) return;
+            Chart n = newChart(*wb_, id, c.kind);
+            n.wide = c.wide; n.tall = c.tall; n.color = c.color; n.most = c.most; n.stack = c.stack; n.order = c.order; n.numbers = c.numbers; n.step = c.step;
+            c = n;
+        });
+    });
+    if (wb_->sheet(c.sheet)) {
+        const int cols = columnsInUse(*wb_, c.sheet);
+        filter_ = tool("faceFilter", "filter", {}, true);
+        const auto f = c.filter.filterCols();
+        filter_->setText(f.empty() ? tr("Filter") : f.size() == 1 ? tr("Filtered by %1").arg(fontMetrics().elidedText(columnText(*wb_, c.sheet, f[0]), Qt::ElideRight, 140)) : tr("Filtered by %1 columns").arg(f.size()));
+        filter_->setAccessibleName(filter_->text());
+        connect(filter_, &QToolButton::clicked, this, [this, id = c.sheet] {
+            if (rules_->isVisible()) { rules_->shut(); return; }
+            rules_->about = tr("Only rows that match count in this chart");
+            rules_->open(wb_, id, ViewPanel::Filter, filter_, 0);
+        });
+        v->addSpacing(4);
+        v->addWidget(filter_, 0, Qt::AlignLeft);
+        auto column = [&](const QString& label, const char* name, int now, const QString& none, std::function<bool(int)> fits, std::function<void(Chart&, int)> fn) {
+            auto ids = std::make_shared<std::vector<int>>();
+            QStringList l;
+            if (!none.isEmpty()) { ids->push_back(-1); l << none; }
+            for (int k = 0; k < std::max(cols, now + 1); ++k) if (k == now || fits(k)) { ids->push_back(k); l << columnText(*wb_, c.sheet, k); }
+            const auto at = std::find(ids->begin(), ids->end(), now);
+            auto* b = m.pick(label, name, l, at == ids->end() ? -1 : int(at - ids->begin()), [ids, put, fn](int k) { put([id = (*ids)[k], fn](Chart& c) { fn(c, id); }); });
+            b->setPlaceholderText(l.isEmpty() ? tr("There is none in this sheet") : tr("Choose a column"));
+            b->setEnabled(!l.isEmpty());
+        };
+        const auto any = [](int) { return true; };
+        const auto numeric = [&](int k) { const ColumnKind w = columnKind(*wb_, c.sheet, k); return w == ColumnKind::Number || w == ColumnKind::Date; };
+        if (dots) {
+            column(tr("Across"), "chartBy", c.by, {}, numeric, [](Chart& c, int k) { c.by = k; });
+            column(tr("Up"), "chartUp", c.measures[0].col, {}, numeric, [](Chart& c, int k) { c.measures = {{Calc::None, k}}; });
+        } else for (int n = 0; n < int(c.measures.size()); ++n) {
+            if (n && (number || c.pie() || c.split >= 0)) break;
+            const Measure q = c.measures[n];
+            const QByteArray a = QString("chartValue%1").arg(n).toLatin1(), b = QString("chartCalc%1").arg(n).toLatin1();
+            column(n ? tr("And") : tr("Shows"), a, q.calc == Calc::None ? -1 : q.col, tr("How many rows"), any, [this, n](Chart& c, int k) {
+                if (k < 0) { c.measures[n] = {}; return; }
+                const auto l = chartCalcs(*wb_, c.sheet, k, c.kind);
+                const Calc had = c.measures[n].calc;
+                c.measures[n] = {std::find(l.begin(), l.end(), had) == l.end() ? l.front() : had, k};
+            });
+            if (q.calc != Calc::None) {
+                const auto l = chartCalcs(*wb_, c.sheet, q.col, c.kind);
+                QStringList t;
+                for (Calc k : l) t << calcTitle(k, columnKind(*wb_, c.sheet, q.col));
+                const auto at = std::find(l.begin(), l.end(), q.calc);
+                m.pick(tr("Worked out as"), b, t, at == l.end() ? -1 : int(at - l.begin()), [put, l, n](int k) { put([=](Chart& c) { c.measures[n].calc = l[k]; }); });
+            }
+            if (n) m.press(tr("Take this away"), QString("chartLess%1").arg(n).toLatin1(), [this, put, n] { QTimer::singleShot(0, this, [put, n] { put([n](Chart& c) { c.measures.erase(c.measures.begin() + n); }); }); });
+        }
+        if (!number && !dots) {
+            if (!c.pie() && c.split < 0 && c.measures.size() < size_t(kMaxMeasures)) m.press(tr("Compare with another number"), "chartMore", [this, put] { QTimer::singleShot(0, this, [put] { put([](Chart& c) { c.measures.push_back({}); }); }); });
+            const bool dated = c.by >= 0 && columnKind(*wb_, c.sheet, c.by) == ColumnKind::Date;
+            column(c.pie() ? tr("A slice for each") : c.lines() ? tr("Along the bottom") : tr("A bar for each"), "chartBy", c.by, {}, any, [](Chart& c, int k) { c.by = k; });
+            if (dated) m.pick(tr("Dates go together by"), "chartStep", {tr("Automatic"), tr("Day"), tr("Week"), tr("Month"), tr("Quarter"), tr("Year")}, int(c.step), [put](int k) { put([k](Chart& c) { c.step = DateStep(k); }); });
+            if (!dated || !c.lines()) m.pick(tr("Order"), "chartOrder", {dated ? tr("By date") : tr("As in the column: A first, or the order of its options"), dated ? tr("Latest first") : tr("The other way around"), tr("Smallest first"), tr("Largest first")}, int(c.order), [put](int k) { put([k](Chart& c) { c.order = ChartOrder(k); }); });
+            if (!dated) {
+                const int most[] = {3, 5, 8, 12, 20, 50, 0};
+                QStringList l;
+                int at = 3;
+                for (int k = 0; k < (c.pie() ? 3 : 7); ++k) { l << (most[k] ? tr("%1, the rest as Other").arg(most[k]) : tr("All of them")); if (most[k] == c.most) at = k; }
+                m.pick(tr("At most"), "chartMost", l, c.pie() ? std::min(at, 2) : at, [put, most = std::vector<int>(std::begin(most), std::end(most))](int k) { put([n = most[k]](Chart& c) { c.most = n; }); });
+            }
+        }
+        if (!number && !c.pie()) {
+            column(tr("A color for each"), "chartSplit", c.split, tr("Nothing"), [&](int k) { return k != c.by || dots; }, [](Chart& c, int k) { c.split = k; });
+            if (c.split >= 0 && (c.bars() || c.kind == ChartKind::Area)) m.pick(tr("The colors are"), "chartStack", {c.bars() ? tr("Beside each other") : tr("In front of each other"), tr("On top of each other"), tr("Shares of 100%")}, int(c.stack), [put](int k) { put([k](Chart& c) { c.stack = Stack(k); }); });
+        }
+        if (!c.pie() && !dots) {
+            auto* bad = words(tr("This isn't a number."), "formError");
+            auto wrong = [](const std::string& s) { return !trim(s).empty() && !textToNumber(trim(s)); };
+            m.text(tr("Target"), "chartTarget", c.target, [typed, bad, wrong](const std::string& s) { bad->setVisible(wrong(s)); typed("target", [s](PageItem& x) { x.chart.target = s; }); }, tr("A number to compare with"));
+            v->addWidget(bad);
+            bad->setVisible(wrong(c.target));
+        }
+    }
+    m.head(tr("Look"));
+    const int wides[] = {3, 4, 6, 8, 9, 12};
+    int wide = 2;
+    for (int k = 0; k < 6; ++k) if (wides[k] <= c.wide) wide = k;
+    m.pick(tr("Width"), "chartWide", {tr("A quarter of the page"), tr("A third"), tr("Half"), tr("Two thirds"), tr("Three quarters"), tr("All of it")}, wide, [put, w = std::vector<int>(std::begin(wides), std::end(wides))](int k) { put([n = w[k]](Chart& c) { c.wide = n; }); });
+    if (!number) m.pick(tr("Height"), "chartTall", {tr("Small"), tr("Medium"), tr("Large")}, c.tall, [put](int k) { put([k](Chart& c) { c.tall = k; }); });
+    const Sheet* s = wb_->sheet(c.sheet);
+    const auto t = s ? s->colType.find(c.by) : std::map<int, ColumnType>::const_iterator();
+    const bool options = s && c.bars() && c.split < 0 && c.measures.size() == 1 && t != s->colType.end() && t->second.picks();
+    if (options) m.tick(tr("Use the colors of the options"), "chartTint", c.tint, [put](bool y) { put([y](Chart& c) { c.tint = y; }); });
+    if (c.split < 0 && !c.pie() && !(options && c.tint) && !(number && c.target.empty())) {
+        auto* b = m.pick(tr("Color"), "chartColor", {tr("Blue"), tr("Orange"), tr("Aqua"), tr("Yellow"), tr("Pink"), tr("Green"), tr("Violet"), tr("Red")}, c.color, [put](int k) { put([k](Chart& c) { c.color = k; }); });
+        for (int k = 0; k < kSeriesColors; ++k) b->setItemIcon(k, dot(int(seriesColor(k).rgb() & 0xFFFFFF), devicePixelRatioF()));
+    }
+    if (!number && !dots && c.kind != ChartKind::Pie) m.tick(c.kind == ChartKind::Donut ? tr("Write the total") : tr("Write the numbers"), "chartNumbersOn", c.numbers, [put](bool y) { put([y](Chart& c) { c.numbers = y; }); });
+    m.press(tr("Make a copy"), "itemCopy", [this, x] { QTimer::singleShot(0, this, [this, x] { insertItem(x); }); });
+    m.press(tr("Remove"), "itemRemove", [this, i] {
+        QTimer::singleShot(0, this, [this, i] {
+            pending_ = nullptr;
+            typing_->stop();
+            sel_ = -1;
+            set([i](Page& p) { if (i < int(p.items.size())) p.items.erase(p.items.begin() + i); });
+            buildSide();
+        });
+    });
 }

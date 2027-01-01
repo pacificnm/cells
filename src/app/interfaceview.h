@@ -6,6 +6,7 @@
 #include <functional>
 #include <vector>
 
+#include "chartview.h"
 #include "pageviews.h"
 #include "recordview.h"
 
@@ -93,6 +94,7 @@ private:
     void duplicate(int id);
     void buildPage();
     void buildOverview(QVBoxLayout* v, const cells::Page& p);
+    void buildBoard(QVBoxLayout* v, const cells::Page& p);
     void fillRows();
     void showRecord();
     void showPlace();
@@ -100,6 +102,11 @@ private:
     void buildSide();
     void remakeSide();          // soon: one of its controls may be busy
     void sideForRows(QVBoxLayout* v, const cells::Page& p);
+    void sideForBoard(QVBoxLayout* v, const cells::Page& p);
+    void sideForChart(QVBoxLayout* v, const cells::Page& p);
+    void insertItem(cells::PageItem n);  // after the one that is picked
+    void pickItem(int i);
+    void showRows(const QString& about, int sheet, const std::vector<int>& rows, const QPoint& at);
     void sideForOverview(QVBoxLayout* v, const cells::Page& p);
     QListWidget* itemList(QVBoxLayout* v, const char* name);
     void sideForItem(QVBoxLayout* v, const cells::Page& p);
@@ -135,6 +142,7 @@ private:
     QPointer<CardsView> cards_;
     QPointer<CalendarView> calendar_;
     QPointer<NameList> names_;
+    std::vector<std::pair<QPointer<ChartView>, int>> charts_;  // and their places in the page's items
     QPointer<QListWidget> items_;
     QPointer<QWidget> recordBox_;
     RecordView* record_ = nullptr;

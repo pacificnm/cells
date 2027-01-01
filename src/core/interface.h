@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "chart.h"
 #include "form.h"
 #include "view.h"
 
@@ -12,8 +13,9 @@ namespace cells {
 constexpr int kMaxInterfaces = 50, kMaxPages = 50;  // pages in one interface
 constexpr int kMaxPageItems = 1000, kMaxPageColumns = 3;
 
-enum class PageKind : uint8_t { Overview, Calendar, Cards, Details };
-constexpr int kPageKinds = 4;
+enum class PageKind : uint8_t { Overview, Calendar, Cards, Details, Dashboard };
+constexpr int kPageKinds = 5;
+constexpr int kMaxCharts = 60;  // on one page
 const char* pageKindName(PageKind k);  // as saved in the file
 bool pageKindFromName(const std::string& s, PageKind& out);
 
@@ -22,8 +24,8 @@ constexpr int kSpans = 5;
 
 struct PageItem {
     // Field and Section are for pages with rows. Group, Words, PageLink and WebLink are for overviews; a group has the
-    // links after it.
-    enum Type : uint8_t { Field, Section, Group, Words, PageLink, WebLink };
+    // links after it. Dashboards have Words and Plot.
+    enum Type : uint8_t { Field, Section, Group, Words, PageLink, WebLink, Plot };
     Type type = Field;
     int col = 0;         // of a field
     int page = 0;        // of a link to a page
@@ -31,9 +33,10 @@ struct PageItem {
     std::string text;    // small text under it
     std::string url;
     bool side = false;   // groups: in the column at the right
+    Chart chart{};       // of a Plot
     bool operator==(const PageItem&) const = default;
 };
-constexpr int kItemTypes = 6;
+constexpr int kItemTypes = 7;
 
 struct Page {
     int id = 0;
@@ -41,7 +44,7 @@ struct Page {
     std::string name;
     std::string about;     // formatted text; see coltype.h
     bool hidden = false;   // only seen while editing
-    int sheet = 0;         // whose rows it shows; not for overviews
+    int sheet = 0;         // whose rows it shows; not for overviews. Dashboards: where new charts start
     View filter;           // only its conditions are used
     int sortCol = -1;
     bool descending = false;
@@ -57,7 +60,7 @@ struct Page {
     Picture cover, logo;   // overviews
     std::vector<PageItem> items;
     bool operator==(const Page& o) const;
-    void remap(const std::function<int(int)>& fn);  // new numbers for columns; -1: it is gone
+    void remap(int sheet, const std::function<int(int)>& fn);  // new numbers for columns of a sheet; -1: it is gone
 };
 struct Interface {
     int id = 0;

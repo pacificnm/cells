@@ -138,6 +138,7 @@ class UiTests : public QObject {
         return people;
     }
     InterfaceView* faces() { return w->interfaces(); }
+    ViewPanel* faceRules() { return faces()->findChild<ViewPanel*>(); }
     template <class T> T* onPage(const QString& name) { settle(); for (auto* x : faces()->findChildren<T*>(name)) if (x->isVisible()) return x; return nullptr; }
     const Page* pageNow() { return findPage(w->workbook().interfaces(), faces()->page()); }
     void pressOn(const char* name) { auto* b = onPage<QAbstractButton>(name); QVERIFY2(b, name); QTest::mouseClick(b, Qt::LeftButton); settle(); }
@@ -2721,20 +2722,21 @@ private slots:
         b.setInput(s, 0, 5, ss(QString("%1/%2/%3").arg(d.month()).arg(d.day()).arg(d.year())));
         MainWindow::applyTheme(2); QApplication::setFont(big);
         w->showInterfaces(true);
-        const PageKind kinds[] = {PageKind::Calendar, PageKind::Cards, PageKind::Details, PageKind::Overview};
-        const char* names[] = {"calendar", "cards", "details", "overview"};
-        int ids[4];
-        for (int i = 0; i < 4; ++i) ids[i] = faces()->addPage(i ? 0 : -1, "Workshop", kinds[i], s, i ? QString(names[i]) : "A calendar with a long name for a page in a small window", true);
+        const PageKind kinds[] = {PageKind::Calendar, PageKind::Cards, PageKind::Details, PageKind::Dashboard, PageKind::Overview};
+        const char* names[] = {"calendar", "cards", "details", "dashboard", "overview"};
+        int ids[5];
+        for (int i = 0; i < 5; ++i) ids[i] = faces()->addPage(i ? 0 : -1, "Workshop", kinds[i], s, i ? QString(names[i]) : "A calendar with a long name for a page in a small window", true);
         auto fits = [&] {
             for (auto* l : faces()->findChildren<QLabel*>()) if (l->isVisible() && l->wordWrap()) QVERIFY2(l->height() >= l->heightForWidth(l->width()), qPrintable(l->text()));
             for (auto* t : faces()->findChildren<QToolButton*>()) if (t->isVisible()) QVERIFY2(t->width() >= t->minimumSizeHint().width() && t->mapTo(faces(), QPoint(t->width(), 0)).x() <= faces()->width(), qPrintable(t->objectName()));
         };
-        for (const QSize z : {QSize(1360, 820), QSize(960, 640)}) for (bool edit : {false, true}) for (int i = 0; i < 4; ++i) {
+        for (const QSize z : {QSize(1360, 820), QSize(960, 640)}) for (bool edit : {false, true}) for (int i = 0; i < 5; ++i) {
             w->resize(z);
             faces()->openPage(ids[i]);
             faces()->edit(edit);
             settle();
             if (kinds[i] == PageKind::Cards) faces()->openRow(0);
+            if (kinds[i] == PageKind::Dashboard && edit) { onPage<QListWidget>("faceItems")->setCurrentRow(4); settle(); }
             if (kinds[i] == PageKind::Calendar) pickOn("calendarSpan", edit ? "3 days" : "Week");
             settle();
             shot(QString("big-%1-%2%3").arg(z.width()).arg(names[i], edit ? "-edit" : ""));
@@ -2815,6 +2817,198 @@ private slots:
         QVERIFY(b.saveCopy(ss(path) + "2", &err));
         QVERIFY(copy.open(ss(path) + "2", &err));
         QVERIFY(copy.interfaces() == all);
+    }
+    // ---- dashboards ----
+    int manyOrders() {  // 160 orders over a year and a half
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        b.begin();
+        b.renameSheet(s, "Orders", nullptr);
+        const char* titles[] = {"Order", "Status", "Product", "Region", "Ordered", "Amount", "Hours", "Paid"};
+        for (int c = 0; c < 8; ++c) b.setColumnTitle(s, c, titles[c]);
+        auto set = [&](int c, Kind k, std::vector<const char*> o = {}) { ColumnType t; t.kind = k; for (auto* x : o) t.add(x); if (k == Kind::Currency) t.setLook({}); if (k == Kind::Date) t.format = "m/d/yyyy"; b.setColumnType(s, c, t); };
+        set(1, Kind::Select, {"New", "In progress", "Shipped", "Returned"}); set(3, Kind::Select, {"North", "South", "West"}); set(4, Kind::Date); set(5, Kind::Currency); set(7, Kind::Checkbox);
+        const char* status[] = {"Shipped", "Shipped", "New", "In progress", "Shipped", "Returned", "In progress", "Shipped"};
+        const char* product[] = {"Oak table", "Bench", "Shelf", "Stool", "Oak table", "Picture frame", "Shelf", "Bird house", "Coat rack", "Bench", "Shelf"};
+        const char* region[] = {"North", "South", "North", "West", "South"};
+        const int price[] = {640, 210, 95, 60, 640, 35, 95, 28, 75, 210, 95};
+        unsigned x = 7;
+        for (int r = 0; r < 160; ++r) {
+            x = x * 1103515245u + 12345u;
+            const unsigned q = x >> 16;
+            const int day = 45900 + int(r * 3.2) + int(q % 5), n = 1 + int(q / 7 % 4);
+            b.setInput(s, r, 0, "#" + std::to_string(1001 + r)); b.setInput(s, r, 1, r > 145 ? "New" : status[q % 8]); b.setInput(s, r, 2, product[q / 3 % 11]); b.setInput(s, r, 3, region[q / 11 % 5]);
+            b.setCell(s, r, 4, [&] { Cell c; c.value = Value::number(day); return c; }()); b.setInput(s, r, 5, std::to_string(price[q / 3 % 11] * n)); b.setInput(s, r, 6, std::to_string(price[q / 3 % 11] * n / 40 + int(q % 6) + 1)); if (q % 10 < 7) b.setInput(s, r, 7, "TRUE");
+        }
+        b.commit();
+        g()->refresh();
+        return s;
+    }
+    void dashboard() {
+        const int s = manyOrders();
+        Workbook& b = w->workbook();
+        w->showInterfaces(true);
+        pressOn("firstPage");
+        auto* d = w->findChild<NewPageDialog*>();
+        d->findChild<QAbstractButton*>("kinddashboard")->click();
+        QCOMPARE(d->pageName(), QString("Orders dashboard"));
+        if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) { QTest::qWait(50); d->grab().save(dir + "/face-new.png"); }
+        d->accept();
+        settle();
+        QCOMPARE(int(pageNow()->kind), int(PageKind::Dashboard));
+        QCOMPARE(pageNow()->items.size(), size_t(8));
+        QCOMPARE(qs(onPage<ChartView>("chart0")->data().value), QString("160"));
+        faces()->edit(false);
+        settle();
+        shot("dash");
+        // Choosing a chart shows its settings; each change is one undo step
+        faces()->edit(true);
+        QTest::mouseClick(onPage<ChartView>("chart6"), Qt::LeftButton, {}, QPoint(60, 20));
+        settle();
+        QVERIFY(onPage<ChartView>("chart6")->chosen);
+        auto now = [&] { return pageNow()->items[6].chart; };
+        QCOMPARE(now().by, 1);
+        pickOn("chartSplit", "Region");
+        QCOMPARE(now().split, 3);
+        QCOMPARE(onPage<ChartView>("chart6")->data().series.size(), size_t(3));
+        shot("dash-edit");
+        b.undo(); faces()->refresh(); settle();
+        QCOMPARE(now().split, -1);
+        pickOn("chartKind", "Bars");
+        pickOn("chartBy", "Product");
+        pickOn("chartOrder", "Largest first");
+        pickOn("chartMost", "3, the rest as Other");
+        QCOMPARE(qs(onPage<ChartView>("chart6")->data().labels.back()), QString("Other"));
+        QCOMPARE(onPage<ChartView>("chart6")->data().labels.size(), size_t(4));
+        pickOn("chartValue0", "Hours");
+        pickOn("chartCalc0", "Average");
+        QCOMPARE(onPage<ChartView>("chart6")->title(), QString("Average Hours by Product"));
+        writeOn("itemTitle", "Time");
+        writeOn("chartTarget", "ten");
+        QVERIFY(onPage<QLabel>("formError"));
+        writeOn("chartTarget", "10");
+        QVERIFY(!onPage<QLabel>("formError"));
+        QCOMPARE(onPage<ChartView>("chart6")->title(), QString("Time"));
+        QVERIFY(onPage<ChartView>("chart6")->data().target == 10.0);
+        pressOn("chartMore");
+        QCOMPARE(now().measures.size(), size_t(2));
+        pressOn("chartLess1");
+        QCOMPARE(now().measures.size(), size_t(1));
+        // A filter of its own
+        pressOn("faceFilter");
+        QVERIFY(faceRules()->isVisible());
+        { View v; v.conditions = {{3, Match::Is, "West"}}; emit faceRules()->viewChanged(v); }
+        settle();
+        QCOMPARE(now().filter.conditions.size(), size_t(1));
+        QVERIFY(pageNow()->items[5].chart.filter.empty() && pageNow()->filter.empty());
+        faceRules()->shut();
+        settle();
+        // Every kind draws, with every color split, in both looks
+        for (int mode : {1, 2}) {
+            MainWindow::applyTheme(mode);
+            for (int k = 0; k < kChartKinds; ++k) { pickOn("chartKind", chartKindTitle(ChartKind(k))); QVERIFY2(onPage<ChartView>("chart6")->data().problem.empty(), chartKindName(ChartKind(k))); onPage<ChartView>("chart6")->grab(); }
+        }
+        MainWindow::applyTheme(1);
+        // Adding, dragging and removing
+        pressOn("addWords");
+        writeOn("itemTitle", "More");
+        QCOMPARE(pageNow()->items.size(), size_t(9));
+        QCOMPARE(qs(pageNow()->items[7].title), QString("More"));
+        pressOn("addNumber");
+        QCOMPARE(int(pageNow()->items[8].chart.kind), int(ChartKind::Number));
+        pressOn("itemRemove");
+        QCOMPARE(pageNow()->items.size(), size_t(9));
+        {
+            onPage<QScrollArea>("overviewScroll")->verticalScrollBar()->setValue(0);
+            auto *a = onPage<ChartView>("chart0"), *c = onPage<ChartView>("chart2");
+            const Chart was = pageNow()->items[0].chart;
+            const QPoint to = a->mapFromGlobal(c->mapToGlobal(QPoint(c->width() - 20, 30)));
+            QTest::mousePress(a, Qt::LeftButton, {}, {40, 30});
+            QTest::mouseMove(a, {80, 30}); QTest::mouseMove(a, to);
+            shot("dash-drag");
+            QTest::mouseRelease(a, Qt::LeftButton, {}, to);
+            settle();
+            QVERIFY(pageNow()->items[2].chart == was);
+        }
+        // In use: the numbers follow the sheet, and a bar leads to its rows
+        faces()->edit(false);
+        settle();
+        const int all = int(pageNow()->items.size());
+        int at = -1;
+        for (int i = 0; i < all; ++i) if (pageNow()->items[i].chart.kind == ChartKind::Donut) at = i;
+        auto* c = onPage<ChartView>(QString("chart%1").arg(at));
+        QVERIFY(c);
+        const auto rows = c->data().series[0].rows[0];
+        QTest::mouseMove(c, c->markAt(0, 0));
+        QTest::mouseClick(c, Qt::LeftButton, {}, c->markAt(0, 0));
+        settle();
+        auto* m = faces()->findChild<QMenu*>("chartRows");
+        QVERIFY(m);
+        QCOMPARE(m->actions()[3]->text(), qs(b.display(s, rows[0], 0)));
+        m->close();
+        settle();
+        b.setInput(s, 160, 0, "#1161");
+        faces()->refresh(); settle();
+        bool found = false;
+        for (auto* x : faces()->findChildren<ChartView*>()) found = found || x->data().value == "161";
+        QVERIFY(found);
+        // As a table and a picture
+        c->copyNumbers();
+        QVERIFY(QApplication::clipboard()->text().contains("\nNew\t"));
+        c->showNumbers();
+        settle();
+        auto* table = w->findChild<QDialog*>("chartNumbers");
+        QVERIFY(table && table->isVisible());
+        table->close();
+        QCOMPARE(c->picture(2).size(), c->size() * 2);
+        c->setFocus();
+        QTest::keyClick(c, Qt::Key_Right);
+        QTest::keyClick(c, Qt::Key_Return);
+        settle();
+        QVERIFY(faces()->findChild<QMenu*>("chartRows"));
+        faces()->findChild<QMenu*>("chartRows")->close();
+        // The sheet goes, and comes back
+        const int other = b.addSheet("Other");
+        QVERIFY(other);
+        b.removeSheet(s); faces()->refresh(); settle();
+        QVERIFY(!onPage<ChartView>("chart0")->data().problem.empty());
+        b.undo(); faces()->refresh(); settle();
+        QVERIFY(onPage<ChartView>("chart0")->data().problem.empty());
+    }
+    void chartLooks() {  // a page with every kind, to look at
+        const int s = manyOrders();
+        Workbook& b = w->workbook();
+        w->showInterfaces(true);
+        faces()->addPage(-1, "Workshop", PageKind::Dashboard, s, "Every kind", false);
+        Interfaces all = b.interfaces();
+        auto& items = all[0].pages[0].items;
+        items.clear();
+        auto add = [&](ChartKind k, int wide, std::function<void(Chart&)> fn) { PageItem i; i.type = PageItem::Plot; i.chart = newChart(b, s, k); i.chart.wide = wide; fn(i.chart); items.push_back(i); };
+        add(ChartKind::Number, 3, [](Chart& c) { c.measures = {{Calc::Sum, 5}}; c.target = "50000"; });
+        add(ChartKind::Number, 3, [](Chart& c) { c.measures = {{Calc::Max, 4}}; });
+        add(ChartKind::Column, 6, [](Chart& c) { c.by = 4; c.split = 3; c.step = DateStep::Month; });
+        add(ChartKind::Column, 6, [](Chart& c) { c.measures = {{}}; c.split = 1; c.by = 3; c.stack = Stack::Beside; });
+        add(ChartKind::Bar, 6, [](Chart& c) { c.by = 2; c.target = "9000"; });
+        add(ChartKind::Bar, 6, [](Chart& c) { c.by = 2; c.split = 1; c.stack = Stack::Share; });
+        add(ChartKind::Column, 3, [](Chart& c) { c.by = 2; });
+        add(ChartKind::Pie, 3, [](Chart& c) { c.by = 2; });
+        add(ChartKind::Line, 6, [](Chart& c) { c.split = 3; c.step = DateStep::Quarter; });
+        add(ChartKind::Area, 6, [](Chart& c) { c.by = 4; c.split = 3; });
+        add(ChartKind::Scatter, 6, [](Chart& c) { c.split = 3; });
+        add(ChartKind::Line, 6, [](Chart& c) { c.step = DateStep::Week; c.target = "1000"; });
+        b.setInterfaces(all);
+        faces()->edit(false); faces()->refresh(); settle();
+        const QFont was = QApplication::font();
+        QFont big = was; big.setPointSize(big.pointSize() + 4);
+        for (const char* n : {"light", "dark", "big"}) {
+            MainWindow::applyTheme(n[0] == 'd' ? 2 : 1);
+            QApplication::setFont(n[0] == 'b' ? big : was);
+            settle();
+            if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) { QTest::qWait(60); onPage<QScrollArea>("overviewScroll")->widget()->grab().save(dir + "/charts-" + n + ".png"); }
+        }
+        QApplication::setFont(was); MainWindow::applyTheme(1);
+        // Cards with hardly any room
+        for (auto* c : faces()->findChildren<ChartView*>()) { const QSize z = c->size(); c->resize(90, 60); c->grab(); c->resize(z); }
     }
 };
 

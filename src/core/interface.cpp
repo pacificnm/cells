@@ -11,7 +11,7 @@
 
 namespace cells {
 
-static const char* const kKindNames[kPageKinds] = {"overview", "calendar", "cards", "details"};
+static const char* const kKindNames[kPageKinds] = {"overview", "calendar", "cards", "details", "dashboard"};
 const char* pageKindName(PageKind k) { return kKindNames[int(k)]; }
 bool pageKindFromName(const std::string& s, PageKind& out) {
     for (int i = 0; i < kPageKinds; ++i) if (s == kKindNames[i]) { out = PageKind(i); return true; }
@@ -24,7 +24,9 @@ bool Page::operator==(const Page& o) const {
            dateCol == o.dateCol && endCol == o.endCol && span == o.span && colorCol == o.colorCol && size == o.size && columns == o.columns && underCol == o.underCol && opens == o.opens &&
            details == o.details && edits == o.edits && adds == o.adds && searches == o.searches && items == o.items && same(cover, o.cover) && same(logo, o.logo);
 }
-void Page::remap(const std::function<int(int)>& fn) {
+void Page::remap(int id, const std::function<int(int)>& fn) {
+    for (auto& x : items) if (x.type == PageItem::Plot && x.chart.sheet == id) x.chart.remap(fn);
+    if (sheet != id) return;
     filter.remap(fn);
     for (int* c : {&sortCol, &dateCol, &endCol, &colorCol, &underCol}) if (*c >= 0) *c = fn(*c);
     std::erase_if(items, [&](PageItem& x) { return x.type == PageItem::Field && (x.col = fn(x.col)) < 0; });
@@ -52,14 +54,17 @@ void tidyInterfaces(Interfaces& all) {
         p.columns = std::clamp(p.columns, 1, kMaxPageColumns);
         p.filter.groupBy.clear(); p.filter.colors.clear(); p.filter.summaries.clear();
         if (p.filter.empty()) p.filter.all = true;
-        const bool over = p.kind == PageKind::Overview;
+        const bool over = p.kind == PageKind::Overview, board = p.kind == PageKind::Dashboard;
+        int charts = 0;
         std::set<int> had;
         std::erase_if(p.items, [&](const PageItem& x) {
-            if (over != (x.type >= PageItem::Group)) return true;
+            if (board) return x.type == PageItem::Plot ? ++charts > kMaxCharts : x.type != PageItem::Words;
+            if (x.type == PageItem::Plot || over != (x.type >= PageItem::Group)) return true;
             if (x.type == PageItem::Field) return x.col < 0 || x.col >= kMaxCols || !had.insert(x.col).second;
             return x.type == PageItem::PageLink && !ids.count(x.page);
         });
         if (p.items.size() > size_t(kMaxPageItems)) p.items.resize(kMaxPageItems);
+        for (auto& x : p.items) if (x.type == PageItem::Plot) x.chart.tidy(); else x.chart = {};
         const Page* d = p.details ? findPage(all, p.details) : nullptr;
         if (!d || d->kind != PageKind::Details || d->sheet != p.sheet) p.details = 0;
     }
@@ -101,6 +106,10 @@ Page newPage(const Workbook& wb, PageKind kind, int id) {
     const Sheet* s = wb.sheet(id);
     if (kind == PageKind::Overview || !s) return p;
     p.sheet = id;
+    if (kind == PageKind::Dashboard) {
+        for (auto& c : starterCharts(wb, id)) { PageItem i; i.type = PageItem::Plot; i.chart = c; p.items.push_back(i); }
+        return p;
+    }
     const size_t most = kind == PageKind::Cards ? 5 : kind == PageKind::Calendar ? 0 : kMaxPageItems;
     for (int c : pageColumns(wb, id)) {
         const ColumnType t = formType(wb, id, c);
