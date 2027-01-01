@@ -11,8 +11,8 @@
 
 namespace cells {
 
-enum class Kind : uint8_t { Any, Text, Select, MultiSelect, LongText, Date, Checkbox, Phone, Email, Url, Currency, Percent, Whole, Decimal, Link, Created, CreatedBy, Modified, ModifiedBy };
-constexpr int kKindCount = 19;
+enum class Kind : uint8_t { Any, Text, Select, MultiSelect, LongText, Date, Checkbox, Phone, Email, Url, Currency, Percent, Whole, Decimal, Link, Created, CreatedBy, Modified, ModifiedBy, Lookup };
+constexpr int kKindCount = 20;
 const char* kindName(Kind k);  // as saved in the file
 bool kindFromName(const std::string& s, Kind& out);
 
@@ -53,13 +53,15 @@ struct ColumnType {
     Kind kind = Kind::Any;
     std::string format;           // for dates, phone numbers and numbers
     std::vector<Option> options;  // in the order they sort
-    int target = 0;               // for links: the sheet whose primary column has the names
+    int target = 0;               // for links: the sheet whose primary column has the names. Lookups: the sheet they show
     bool many = false;            // for links: several in one cell, with commas between them
+    int via = -1, show = -1;      // for lookups: the link column beside it, and the column of the target to show. -1: it is gone
     Rules rules;
     bool operator==(const ColumnType&) const = default;
 
     bool picks() const { return kind == Kind::Select || kind == Kind::MultiSelect; }
-    bool filled() const { return kind >= Kind::Created; }  // Cells fills it in by itself, from RowLog
+    bool filled() const { return kind >= Kind::Created; }  // Cells fills it in by itself
+    bool stamped() const { return filled() && kind != Kind::Lookup; }  // from RowLog
     bool dated() const { return kind == Kind::Date || kind == Kind::Created || kind == Kind::Modified; }
     bool textual() const { return kind != Kind::Any && !dated() && kind != Kind::Checkbox && !numeric(); }  // cells hold text
     bool numeric() const { return kind == Kind::Currency || kind == Kind::Percent || kind == Kind::Whole || kind == Kind::Decimal; }

@@ -300,7 +300,7 @@ void ViewPanel::addValue(QBoxLayout* to, int set, int i, ColumnKind kind) {
         return;
     }
     if (kind == ColumnKind::Bool) return combo({"TRUE", "FALSE"}, false);
-    if (const auto t = wb_->sheet(sheet_)->colType.find(c.col); t != wb_->sheet(sheet_)->colType.end() && t->second.kind == Kind::Select && (c.op == Match::Is || c.op == Match::IsNot)) {
+    if (const auto* t = wb_->lookType(sheet_, c.col); t && t->kind == Kind::Select && (c.op == Match::Is || c.op == Match::IsNot)) {
         QStringList l;
         for (auto& v : columnChoices(*wb_, sheet_, c.col)) l << qs(v);
         if (c.value.empty() || l.contains(qs(c.value), Qt::CaseInsensitive)) return combo(l, false);
@@ -424,7 +424,7 @@ void ViewPanel::rebuild() {
             const ColumnKind k = columnKind(*wb_, sheet_, g.col);
             if (k == ColumnKind::Number) o->addItems({tr("Smallest first"), tr("Largest first")});
             else if (k == ColumnKind::Date) o->addItems({tr("Oldest first"), tr("Newest first")});
-            else if (const auto t = wb_->sheet(sheet_)->colType.find(g.col); t != wb_->sheet(sheet_)->colType.end() && t->second.picks()) o->addItems({tr("First option first"), tr("Last option first")});
+            else if (const auto* t = wb_->lookType(sheet_, g.col); t && t->picks()) o->addItems({tr("First option first"), tr("Last option first")});
             else if (k == ColumnKind::Bool) o->addItems({tr("Unchecked first"), tr("Checked first")});
             else o->addItems({tr("A to Z"), tr("Z to A")});
             o->setCurrentIndex(g.descending);

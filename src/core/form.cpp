@@ -61,7 +61,7 @@ ColumnType formType(const Workbook& wb, int id, int col) {
     ColumnType t;
     const Sheet* s = wb.sheet(id);
     if (!s) return t;
-    if (const auto i = s->colType.find(col); i != s->colType.end()) { if (i->second.kind != Kind::Any) return i->second; t.rules = i->second.rules; }
+    if (const ColumnType* i = wb.lookType(id, col)) { if (i->kind != Kind::Any) return *i; t.rules = i->rules; }
     const ColumnKind k = columnKind(wb, id, col);
     if (k == ColumnKind::Date) { const Rules r = t.rules; t = wb.suggestType(id, col, Kind::Date); t.rules = r; }
     if (k == ColumnKind::Bool) t.kind = Kind::Checkbox;
@@ -90,6 +90,7 @@ static ExprPtr nextFormula(const Workbook& wb, const Sheet& s, int col, int row)
 bool worksItOut(const Workbook& wb, int id, int col) {
     const Sheet* s = wb.sheet(id);
     if (!s) return false;
+    if (s->filledCol(col)) return true;
     const int row = nextRow(*s);
     return nextFormula(wb, *s, col, row) || (row > s->nameRows && s->at(row - 1, col).spilled);
 }

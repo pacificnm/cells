@@ -7,6 +7,7 @@
 
 #include "arrange.h"
 #include "eval.h"
+#include "columndialog.h"
 #include "format.h"
 #include "theme.h"
 
@@ -76,13 +77,14 @@ const QJsonArray& AiTools::list() {
         tool("change_rows_or_columns", "Inserts or deletes entire rows or columns. References in formulas are adjusted.",
              {{"sheet", sheet}, {"action", oneOf({"insert", "delete"}, "What to do.")}, {"kind", oneOf({"rows", "columns"}, "What to insert or delete.")},
               {"at", ::text("The first row number or column letter. New ones go before it.")}, {"count", whole("How many. 1 if left out.")}}, {"action", "kind", "at"}),
-        tool("set_column", "Changes a column's title in the header, its description, its width or its type. The title is the column's name and shows instead of the letter. Formulas still use the letter. A type decides how cells show and are edited: select and multi_select show colored tags from a list of options (several options in one cell are written with commas between them), checkbox shows TRUE and FALSE as a box, currency, percent, whole_number and decimal show numbers the same way in the whole column, and link holds the name of a row in another sheet, as written in that sheet's primary column. Cells fills in created, created_by, last_modified and modified_by by itself: every sheet has them at the end, nothing can be written in them, and new columns go before them.",
+        tool("set_column", "Changes a column's title in the header, its description, its width or its type. The title is the column's name and shows instead of the letter. Formulas still use the letter. A type decides how cells show and are edited: select and multi_select show colored tags from a list of options (several options in one cell are written with commas between them), checkbox shows TRUE and FALSE as a box, currency, percent, whole_number and decimal show numbers the same way in the whole column, and link holds the name of a row in another sheet, as written in that sheet's primary column. Cells fills in created, created_by, last_modified and modified_by by itself: every sheet has them at the end, nothing can be written in them, and new columns go before them. lookup shows another column of the rows that a link column links to, such as the price of a linked product: it stays up to date, nothing can be written in it, and it needs a link column in the same sheet first.",
              {{"sheet", sheet}, {"column", ::text("Column letter.")}, {"title", ::text("The title. \"\" takes it away.")}, {"width", whole("In pixels.")},
               {"description", ::text("Words that say what the column is for, shown when a person points at the header. \"\" takes them away.")},
               {"type", oneOf(kinds(), "What the column holds. text is a single line, kept exactly as written. any takes the type away.")},
               {"currency_symbol", ::text("For currency, such as $ or \u20AC.")}, {"decimals", whole("Decimal places for currency, percent and decimal.")},
               {"negative", oneOf({"minus", "brackets", "red_minus", "red_brackets"}, "How negative amounts of currency look.")},
               {"link_to", ::text("For link: the sheet to link to.")}, {"several_links", flag("For link: whether a cell can link to several rows, with commas between them.")},
+              {"link_column", ::text("For lookup: the letter of the link column in this sheet to go through.")}, {"show_column", ::text("For lookup: the letter of the column to show, in the sheet that it links to.")},
               {"primary", flag("true makes this the sheet's primary column, which names its rows in links. It is the first column until another is chosen.")},
               {"required", flag("Whether cells in rows in use can't be empty. For a checkbox: it has to be checked.")},
               {"min", ::text("The smallest number, the earliest date, or the fewest characters, digits of a phone number, options or links. \"\" takes the limit away.")},
@@ -166,6 +168,7 @@ static QString holds(const Workbook& wb, int id, int c) {
     if (t == types.end() || t->second.kind == Kind::Any) return QString(kKinds[int(columnKind(wb, id, c))]) + rules;
     QStringList l;
     for (auto& o : t->second.options) if (l.size() < 30) l << oneLine(qs(o.name)).left(40);
+    if (t->second.kind == Kind::Lookup) { const std::string from = wb.lookupText(id, c); return from.empty() ? QString("type lookup, of something that is gone") : "type lookup, shows " + oneLine(qs(from)) + ", read only"; }
     if (t->second.kind == Kind::Link) return QString("type link to the rows of sheet %1").arg(qs(wb.sheetName(t->second.target))) + rules;
     return QString("type ") + kindName(t->second.kind) + (l.isEmpty() ? QString() : " with options " + l.join(" / ")) + rules;
 }
@@ -458,9 +461,9 @@ QString AiTools::lines(const QJsonObject& in) {
 QString AiTools::columnSettings(const QJsonObject& in) {
     const int id = sheetOf(in), asked = column(in["column"]);
     int c = asked;
-    const bool looks = in.contains("currency_symbol") || in.contains("decimals") || in.contains("negative"), links = in.contains("link_to") || in.contains("several_links");
+    const bool looks = in.contains("currency_symbol") || in.contains("decimals") || in.contains("negative"), links = in.contains("link_to") || in.contains("several_links"), looked = in.contains("link_column") || in.contains("show_column");
     const bool rules = in.contains("required") || in.contains("min") || in.contains("max") || in.contains("must_look_right") || in.contains("only_domains");
-    if (!in.contains("title") && !in.contains("description") && !in.contains("width") && !in.contains("type") && !in.contains("options") && !in.contains("primary") && !looks && !links && !rules) throw QString("Give a title, a description, a width or a type.");
+    if (!in.contains("title") && !in.contains("description") && !in.contains("width") && !in.contains("type") && !in.contains("options") && !in.contains("primary") && !looked && !looks && !links && !rules) throw QString("Give a title, a description, a width or a type.");
     const Sheet* s = wb->sheet(id);
     const auto now = s->colType.find(c);
     ColumnType t = now == s->colType.end() ? ColumnType() : now->second;
@@ -483,6 +486,16 @@ QString AiTools::columnSettings(const QJsonObject& in) {
         if (in.contains("link_to")) t.target = sheetOf(in, "link_to");
         if (in.contains("several_links")) t.many = in["several_links"].toBool();
     }
+    if (looked && t.kind != Kind::Lookup) throw QString("link_column and show_column are for the type lookup. Give the type too.");
+    if (t.kind == Kind::Lookup && (looked || in.contains("type"))) {
+        if (in.contains("link_column")) t.via = column(in["link_column"]);
+        const auto l = s->colType.find(t.via);
+        if (l == s->colType.end() || l->second.kind != Kind::Link || !wb->sheet(l->second.target)) throw QString("A lookup goes through a link column of the same sheet. Make one first, with the type link, and give its letter as link_column.");
+        t.target = l->second.target;
+        if (in.contains("show_column")) t.show = column(in["show_column"]);
+        if (t.show < 0) throw QString("Give show_column: the letter of the column to show, in %1.").arg(qs(wb->sheetName(t.target)));
+        if (t.target == id && t.show == c) throw QString("A lookup can't show itself.");
+    }
     if (in.contains("options")) {
         if (!t.picks()) throw QString("Only select and multi_select columns have options.");
         ColumnType n = t;
@@ -503,12 +516,12 @@ QString AiTools::columnSettings(const QJsonObject& in) {
     int left = 0;
     if (in.contains("width") && (in["width"].toInt() < 10 || in["width"].toInt() > 2000)) throw QString("The width has to be between 10 and 2000 pixels.");
     change([&] {
-        if (in.contains("title") || in.contains("description") || in.contains("type")) c = wb->openColumn(id, c);
+        if (in.contains("title") || in.contains("description") || in.contains("type")) { std::vector<int> none; c = makeColumn(*wb, id, c, t, none); }
         if (in.contains("title")) wb->setColumnTitle(id, c, ss(in["title"].toString()));
         if (in.contains("description")) wb->setColumnAbout(id, c, ss(in["description"].toString()));
         if (in.contains("width")) wb->setSize(id, false, c, c, in["width"].toInt());
         if (in["primary"].toBool()) wb->setPrimary(id, c);
-        if (in.contains("type") || in.contains("options") || looks || links || rules) left = wb->setColumnType(id, c, t);
+        if (in.contains("type") || in.contains("options") || looks || links || looked || rules) left = wb->setColumnType(id, c, t);
     });
     const QString moved = c == asked ? QString() : QString(" It is column %1, before the columns that Cells fills in.").arg(qs(colName(c)));
     return moved.isEmpty() && left ? QString("Done. %1 cells don't fit the type or break a rule. They were left as they were, and marked.").arg(left) : "Done." + moved;

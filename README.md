@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.19.
+kept in one SQLite file. Version 0.22.
 
 ## What works
 
@@ -12,6 +12,7 @@ kept in one SQLite file. Version 0.19.
 - Column types: single and multiple select with colors, long text with formatting, dates with a calendar,
   checkboxes, phone numbers, email addresses, web addresses, currency, percentages, whole and decimal
   numbers, and links to the rows of another sheet
+- Lookup columns, which show other columns of the linked rows and follow every change
 - Created, Created By, Last Modified and Modified By in every sheet, filled in by Cells
 - Column titles of your own in place of the letters (double-click a column header). Row 1 is a row like any other, and
   any row of names can become the titles (right-click its number)
@@ -24,6 +25,7 @@ kept in one SQLite file. Version 0.19.
 - Borders as in Excel: 13 line styles, colors, diagonals, and drawing them with the mouse
 - Fonts, colors, alignment, wrapping, number and date formats
 - Copy, cut, paste, paste values, fill, sort, find and replace, freeze, resize, hide
+- Columns moved to the left or right, by dragging or from the menu, with everything that refers to them
 - Rows inserted above or below the ones you select
 - Undo and redo for everything, across the whole workbook
 - Every change is saved as you make it
@@ -36,7 +38,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.20.0_amd64.deb
+    sudo apt install ./cells_0.22.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -187,6 +189,7 @@ a gray tag in a select. The column can go back to **Anything** at any time.
 - **Percent, Decimal number**: choose the decimal places. In a percent column, typing 45 gives 45%.
 - **Whole number**: a number with decimals keeps them and gets a red corner. Nothing is rounded.
 - **Link to another sheet**: choose rows of another sheet by the name in its primary column. A new name adds a row there. Ctrl+click a link to go to its row. When a name changes in that sheet, the links change with it.
+- **Lookup**: shows another column of the linked rows. See below.
 
 Every sheet has a **primary column**, marked with a key: the first one, until you right-click another column header and
 choose **Make this the primary column**. If two rows have the same name, links go to the first. A name worked out by a
@@ -195,6 +198,29 @@ formula can be linked to, but links don't follow it when the answer changes.
 - **Email, URL**: Ctrl+click, or the button in the cell, opens them. Only web and email addresses are ever opened.
 
 Formulas work in typed columns too.
+
+### Moving columns
+
+Click a column header, hold the mouse still for a moment until the pointer becomes a closed hand, and drag the column to
+its new place. A line shows where it will go, and Esc leaves it where it was. Dragging without holding first selects
+several columns, as before; hold any one of the selected headers to move them together. **Move left** and **Move right**
+in the header's right-click menu move the selected columns by one place.
+
+The title, type, rules, description, width and formatting go along. Formulas, filters, groups, summaries, links, lookups,
+forms and pages keep using the same columns. Some formulas depend on the order itself: `=SUM(B:C)` can't follow a
+column that leaves the two, and `VLOOKUP` counts columns. Cells says how many answers changed, and Undo takes the move back.
+
+### Lookup columns
+
+Once a column links to another sheet, lookup columns can show more about the linked rows, such as the price and the kind of
+the product in each order. Tick them under **Also show from that sheet** when you make the link, or right-click the link
+column's header later and choose **Add lookup columns**. They are also in the list of types, as **Lookup**.
+
+- They can only be read. To change a value, change it in the sheet it comes from, and every lookup follows.
+- They look, sort, filter and group like the column they show. Formulas can use them.
+- With several links in one cell, all the values show, with commas between them.
+- Forms don't ask for them, and pages show them but don't change them.
+- If the link column or the column they show is deleted, they say `#REF!` until you choose another one.
 
 ### Who added a row, and when
 

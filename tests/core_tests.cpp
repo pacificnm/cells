@@ -887,6 +887,7 @@ static void speed() {
         t = C::now(); w.setInput(a, 5, 0, "9"); std::printf("  one small edit: %.2f ms\n", ms(t));
         t = C::now(); w.insertLines(a, true, 1, 1); std::printf("  insert a row near the top: %.0f ms\n", ms(t)); EQ(w.inputText(a, 100000, 10), "=A100001*$M$1+B100001");
         t = C::now(); w.undo(); std::printf("  undo that: %.0f ms\n", ms(t));
+        t = C::now(); { int n = -1; OK(w.moveColumns(a, 1, 1, 9, &n)); EQ(std::to_string(n), "0"); } std::printf("  move a column: %.0f ms\n", ms(t)); EQ(w.inputText(a, 99999, 10), "=A100000*$M$1+J100000"); w.undo();
         t = C::now(); OK(w.flush(&err)); std::printf("  finish saving in the background: %.0f ms\n", ms(t));
         w.begin(); for (int r = 0; r < 100000; ++r) { Cell x; x.value = Value::text("Option " + std::to_string(r % 150)); w.setCell(a, r, 11, x); } w.commit();
         t = C::now(); const auto st = w.suggestType(a, 11, Kind::Select); EQ(std::to_string(w.setColumnType(a, 11, st)), "0"); std::printf("  100,000 cells made a select: %.0f ms\n", ms(t));
@@ -1144,9 +1145,125 @@ static void rowColumns(const std::string& data) {
     Workbook::clock = nullptr; Workbook::rowColumnsByDefault = false;
 }
 
+static void lookups() {
+    namespace fs = std::filesystem; const auto dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
+    T t; Workbook& w = t.wb; const int o = t.a, p = t.b;  // orders link to products
+    auto type = [&](int id, int c, Kind k) { ColumnType x = w.suggestType(id, c, k); w.setColumnType(id, c, x); };
+    int c = 0; for (auto* n : {"Product", "Price", "Kind", "Due", "Live", "Site"}) w.setColumnTitle(p, c++, n);
+    auto row = [&](int id, int r, std::vector<std::string> v) { for (size_t i = 0; i < v.size(); ++i) w.setInput(id, r, int(i), v[i]); };
+    row(p, 0, {"Pen", "1.5", "Office", "1/5/2027", "TRUE", "pen.example.com"}); row(p, 1, {"Cup, big", "4", "Home", "", "", ""}); row(p, 2, {"Lamp", "20", "Home", "2/1/2027", "TRUE", ""});
+    { ColumnType m; m.kind = Kind::Currency; m.setLook({}); w.setColumnType(p, 1, m); } type(p, 2, Kind::Select); type(p, 3, Kind::Date); type(p, 4, Kind::Checkbox); type(p, 5, Kind::Url);
+    w.setColumnTitle(o, 0, "Order"); w.setColumnTitle(o, 1, "Item"); w.setColumnTitle(o, 2, "Count");
+    row(o, 0, {"1", "Pen", "2"}); row(o, 1, {"2", "cup, big", "1"}); row(o, 2, {"3", "", "7"}); row(o, 3, {"4", "Nope", "1"});
+    ColumnType l; l.kind = Kind::Link; l.target = p; w.setColumnType(o, 1, l);
+    EQ(std::to_string(w.addLookups(o, 1, {1, 2, 3, 4, 5}).size()), "5");
+    auto line = [&](const Workbook& w, int r) { std::string s; for (int c = 0; c < 9; ++c) s += w.display(o, r, c) + "|"; return s; };
+    EQ(line(w, 0), "1|Pen|$1.50|Office|1/5/2027|TRUE|pen.example.com|2||"); EQ(line(w, 1), "2|Cup, big|$4.00|Home||FALSE||1||"); EQ(line(w, 2), "3|||||||7||"); EQ(line(w, 3), "4|Nope||||||1||");
+    EQ(w.sheet(o)->colTitle.at(2) + w.sheet(o)->colTitle.at(3) + w.sheet(o)->colTitle.at(7), "PriceKindCount"); EQ(w.lookupText(o, 2), "Price in Q1 Sales, through Item");
+    OK(w.valueAt(o, 0, 2).isNumber()); w.undo(); EQ(line(w, 0), "1|Pen|2|||||||"); w.redo(); EQ(line(w, 0), "1|Pen|$1.50|Office|1/5/2027|TRUE|pen.example.com|2||");
+    // They follow the other sheet, and formulas follow them
+    t.set("I1", "=C1*H1"); t.set("J1", "=SUM(C:C)"); EQ(t.raw("I1") + " " + t.raw("J1"), "3 5.5");
+    w.setInput(p, 0, 1, "2.25"); EQ(t.get("C1") + " " + t.raw("I1") + " " + t.raw("J1"), "$2.25 4.5 6.25"); w.undo(); EQ(t.get("C1") + " " + t.raw("I1"), "$1.50 3");
+    w.setInput(p, 0, 1, "=10/4"); EQ(t.raw("C1"), "2.5"); w.setInput(p, 6, 8, "8"); w.setInput(p, 0, 1, "=I7*2"); EQ(t.raw("I1"), "32"); w.setInput(p, 6, 8, "9"); EQ(t.raw("I1"), "36"); w.undo(); w.undo(); w.undo(); w.undo(); EQ(t.raw("I1"), "3");
+    w.setInput(p, 0, 1, "=1/0"); EQ(t.raw("C1"), "#DIV/0!"); w.undo();
+    t.set("B1", "Lamp"); EQ(t.get("C1") + t.get("D1") + " " + t.raw("I1"), "$20.00Home 40"); t.set("B1", ""); EQ(t.get("C1") + t.get("D1"), ""); w.undo(); w.undo();
+    w.setInput(p, 0, 0, "Biro"); EQ(t.get("B1") + t.get("C1"), "Biro$1.50"); w.undo();  // another name, the same row
+    w.setInput(p, 3, 0, "Nope"); w.setInput(p, 3, 1, "9"); EQ(t.get("C4"), "$9.00"); w.undo(); w.undo(); EQ(t.get("C4"), "");
+    { ColumnType m; m.kind = Kind::Currency; NumberLook e; e.decimals = 0; m.setLook(e); w.setInput(p, 1, 1, "4"); w.setColumnType(p, 1, m); EQ(t.get("C2"), "$4"); w.undo(); EQ(t.get("C2"), "$4.00"); }
+    // Nobody types in them
+    OK(w.setInput(o, 0, 2, "5").has_value()); OK(!w.setInput(o, 0, 2, "")); w.clear(o, {0, 2, 0, 2}); EQ(t.get("C1"), "$1.50"); { Cell x; x.value = Value::number(1); w.setCell(o, 0, 2, x); } EQ(t.get("C1"), "$1.50");
+    w.copyCells(o, {0, 8, 0, 8}, o, 0, 2); EQ(t.get("C1"), "$1.50"); OK(!w.sheet(o)->at(0, 2).formula); w.undo(); w.fill(o, {0, 2, 0, 2}, {0, 2, 3, 2}); EQ(t.get("C2") + t.get("C4"), "$4.00"); w.undo();
+    t.set("B20", "=SEQUENCE(1,3)"); EQ(t.raw("B20"), "#SPILL!"); w.undo(); EQ(line(w, 0), "1|Pen|$1.50|Office|1/5/2027|TRUE|pen.example.com|2|3|");
+    OK(!canEdit(w, o, 0, 2)); for (auto& q : defaultForm(w, o).items) OK(!w.sheet(o)->lookupCol(q.col));
+    // They look and sort like what they show
+    OK(w.lookType(o, 3)->kind == Kind::Select && columnKind(w, o, 2) == ColumnKind::Number && columnKind(w, o, 4) == ColumnKind::Date && columnKind(w, o, 5) == ColumnKind::Bool);
+    { View v; v.conditions = {{3, Match::Is, "home"}}; v.groupBy = {{3, false}}; w.setView(o, v); std::set<std::string> closed; const auto a = arrange(w, o, {}, closed); EQ(std::to_string(a.matching), "1"); OK(a.groups[0].color == w.sheet(p)->colType.at(2).options[1].color); w.setView(o, {}); EQ(columnChoices(w, o, 3)[0], "Office"); }
+    // Columns and rows that move, here and there
+    w.insertLines(p, false, 1, 1); EQ(t.get("C1"), "$1.50"); w.insertLines(o, false, 0, 1); EQ(t.get("D1"), "$1.50"); EQ(w.lookupText(o, 3), "Price in Q1 Sales, through Item"); w.undo(); w.undo();
+    w.deleteLines(p, true, 1, 1); EQ(t.get("C1") + t.get("C2"), "$1.50"); w.undo(); w.sortRange(p, {0, 0, 2, 5}, 1, false); EQ(t.get("C1") + t.get("C2"), "$1.50$4.00"); w.undo();
+    w.moveCells(p, {0, 1, kMaxRows - 1, 1}, p, 0, 9); EQ(t.get("C1"), "$1.50"); w.undo(); w.moveCells(o, {0, 1, kMaxRows - 1, 1}, o, 0, 12); EQ(t.get("C1"), "$1.50"); w.undo();
+    // What is gone says so, and comes back
+    w.deleteLines(p, false, 1, 1); EQ(t.raw("C1") + t.get("D1"), "#REF!Office"); EQ(w.lookupText(o, 2), ""); w.undo(); EQ(t.get("C1"), "$1.50");
+    w.deleteLines(o, false, 1, 1); EQ(t.raw("B1"), "#REF!"); w.undo(); w.removeSheet(p); EQ(t.raw("C1"), "#REF!"); w.undo(); EQ(t.get("C1"), "$1.50");
+    { ColumnType k; k.kind = Kind::Text; w.setColumnType(o, 1, k); EQ(t.raw("C1"), "#REF!"); w.undo(); EQ(t.get("C1"), "$1.50"); }
+    w.setColumnType(o, 2, {}); EQ(t.get("C1"), "$1.50"); OK(!w.setInput(o, 0, 2, "3")); w.undo(); w.undo();  // its answers stay
+    // Several links
+    l = w.sheet(o)->colType.at(1); l.many = true; w.setColumnType(o, 1, l); t.set("B1", "Pen, Cup, big, Lamp"); EQ(line(w, 0), "1|Pen, Cup, big, Lamp|$1.50, $4.00, $20.00|Office, Home, Home|1/5/2027, 2/1/2027|TRUE, FALSE, TRUE|pen.example.com|2|#VALUE!|");
+    OK(w.lookType(o, 3)->kind == Kind::MultiSelect); EQ(t.get("C2"), "$4.00"); OK(w.valueAt(o, 1, 2).isNumber());
+    // A lookup of a lookup, one in its own sheet, and one that goes in a circle
+    const int q = w.addSheet("Notes"); { ColumnType k; k.kind = Kind::Link; k.target = o; w.setColumnType(q, 1, k); } w.setInput(q, 0, 1, "2"); w.addLookups(q, 1, {2, 3}); EQ(w.display(q, 0, 2) + w.display(q, 0, 3), "$4.00Home"); w.setInput(p, 1, 1, "5"); EQ(w.display(q, 0, 2), "$5.00"); w.undo(); EQ(w.display(q, 0, 2), "$4.00");
+    { const int s = w.addSheet("Staff"); row(s, 0, {"Ann", "", "x1"}); row(s, 1, {"Bo", "Ann", "x2"}); row(s, 2, {"Cy", "Bo", "x3"}); ColumnType k; k.kind = Kind::Link; k.target = s; w.setColumnType(s, 1, k); const auto at = w.addLookups(s, 1, {2, 1}); EQ(std::to_string(at.size()), "2"); EQ(w.display(s, 2, 2) + w.display(s, 2, 3) + w.display(s, 1, 2), "x2Annx1");
+      const int d = w.duplicateSheet(s); w.setInput(d, 0, 4, "y1"); EQ(w.display(d, 1, 2) + w.display(s, 1, 2), "y1x1"); w.undo(); w.undo();
+      w.setInput(s, 1, 4, "=C3&\"!\""); OK(w.valueAt(s, 1, 4).isError() || w.valueAt(s, 2, 2).isError()); w.undo(); EQ(w.display(s, 2, 2), "x2"); }
+    // In the file
+    const std::string f = (dir / "lookups.cells").string(), g = (dir / "lookups2.cells").string(); fs::remove(f); fs::remove(g); std::string err; OK(w.create(f, &err)); OK(w.flush(&err)); OK(w.saveCopy(g, &err));
+    { Workbook v; OK(v.open(g, &err)); OK(v.sheet(o)->colType == w.sheet(o)->colType); for (int r = 0; r < 4; ++r) EQ(line(v, r), line(w, r)); v.setInput(p, 1, 1, "6"); EQ(v.display(o, 1, 2) + v.display(q, 0, 2), "$6.00$6.00"); OK(v.flush(&err)); }
+    { Workbook v; OK(v.open(g, &err)); EQ(v.display(o, 1, 2) + v.display(q, 0, 2), "$6.00$6.00"); }
+}
+
+// Columns that change places, with all that belongs to them and all that refers to them
+static void movedColumns() {
+    namespace fs = std::filesystem; const auto dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
+    T t; Workbook& w = t.wb; const int a = t.a, b = t.b;
+    auto all = [&](int r) { std::string s; for (int c = 0; c < 8; ++c) s += w.display(a, r, c) + "|"; return s; };
+    auto names = [&] { std::string s; for (auto& [c, n] : w.sheet(a)->colTitle) s += colName(c) + "=" + n + ";"; return s; };
+    int c = 0; for (auto* n : {"Item", "Price", "Count", "Total", "Kind"}) w.setColumnTitle(a, c++, n);
+    for (int r = 0; r < 3; ++r) { const std::string n = std::to_string(r + 1); w.setInput(a, r, 0, std::string(1, "PQR"[r])); w.setInput(a, r, 1, n); w.setInput(a, r, 2, "10"); w.setInput(a, r, 3, "=B" + n + "*$C" + n); w.setInput(a, r, 4, r ? "Home" : "Office"); }
+    w.setInput(b, 0, 0, "=SUM(Budget!B:B)"); w.setInput(b, 1, 0, "=Budget!$D$3"); w.setInput(b, 2, 0, "=SUM(Budget!A1:E3)");
+    const std::string sheetA = w.sheetName(a);
+    EQ(sheetA, "Budget");
+    // The numbers that columns get
+    { std::string s; for (int k = 0; k < 7; ++k) s += std::to_string(movedCol(k, 1, 2, 3)); EQ(s, "0341256"); s.clear(); for (int k = 0; k < 7; ++k) s += std::to_string(movedCol(k, 3, 2, 1)); EQ(s, "0341256"); }
+    // One to the right, and back
+    int n = -1; OK(w.moveColumns(a, 1, 1, 2, &n)); EQ(std::to_string(n), "0");
+    EQ(all(1), "Q|10|2|20|Home||||"); EQ(names(), "A=Item;B=Count;C=Price;D=Total;E=Kind;"); EQ(t.in("D2"), "=C2*$B2"); EQ(t.in("A1", b), "=SUM(Budget!C:C)"); EQ(t.raw("A1", b), "6");
+    OK(w.moveColumns(a, 2, 1, 1, &n)); EQ(all(1), "Q|2|10|20|Home||||"); EQ(t.in("D2"), "=B2*$C2"); w.undo(); w.undo(); EQ(names(), "A=Item;B=Price;C=Count;D=Total;E=Kind;"); EQ(t.in("D2"), "=B2*$C2");
+    // Several at once, a formula's own column, and past the last one
+    OK(w.moveColumns(a, 3, 2, 0, &n)); EQ(std::to_string(n), "0"); EQ(all(2), "30|Home|R|3|10||||"); EQ(t.in("A3"), "=D3*$E3"); EQ(t.in("A2", b), "=Budget!$A$3"); EQ(t.raw("A2", b), "30"); EQ(t.in("A3", b), "=SUM(Budget!A1:E3)"); w.undo();
+    OK(w.moveColumns(a, 0, 1, 7)); EQ(all(0), "1|10|10|Office||||P|"); EQ(names(), "A=Price;B=Count;C=Total;D=Kind;H=Item;"); EQ(std::to_string(w.sheet(a)->primary), "7"); w.undo(); EQ(std::to_string(w.sheet(a)->primary), "0"); EQ(all(0), "P|1|10|10|Office||||");
+    OK(w.moveColumns(a, 9, 1, 0)); EQ(all(0), "|P|1|10|10|Office|||"); EQ(std::to_string(w.sheet(a)->primary), "1"); w.undo();
+    OK(w.moveColumns(a, 0, 1, kMaxCols - 1)); EQ(w.display(a, 0, kMaxCols - 1), "P"); w.undo();
+    // Nowhere to go
+    OK(!w.moveColumns(a, 0, 1, -1)); OK(!w.moveColumns(a, 2, 1, 2)); OK(!w.moveColumns(a, 0, 2, kMaxCols - 1)); OK(!w.moveColumns(a, 0, 0, 1)); OK(!w.moveColumns(99, 0, 1, 1));
+    // Ranges: whole, inside, pulled apart, and grown
+    auto range = [&](const char* f, int from, int count, int to) { w.setInput(a, 9, 9, f); int n = 0; w.moveColumns(a, from, count, to, &n); const std::string s = t.in("J10") + " " + std::to_string(n); w.undo(); w.undo(); return s; };
+    EQ(range("=SUM(B1:D3)", 1, 1, 3), "=SUM(B1:D3) 0"); EQ(range("=SUM(B1:C3)", 1, 2, 2), "=SUM(C1:D3) 0"); EQ(range("=SUM(B1:C3)", 1, 1, 2), "=SUM(B1:C3) 0");
+    EQ(range("=SUM(B1:C3)", 2, 1, 3), "=SUM(B1:B3) 1"); EQ(range("=SUM(B1:D3)", 2, 1, 6), "=SUM(B1:C3) 2"); EQ(range("=SUM(B1:C3)", 3, 1, 2), "=SUM(B1:D3) 1"); EQ(range("=SUM(A1:B3)", 4, 1, 0), "=SUM(B1:C3) 0");
+    EQ(range("=SUM(1:3)", 1, 1, 2).substr(0, 9), "=SUM(1:3)"); EQ(range("=SUM(C:$D)", 2, 2, 0), "=SUM(A:$B) 0"); EQ(range("=VLOOKUP(\"Q\",A1:E3,2,FALSE)", 1, 1, 2), "=VLOOKUP(\"Q\", A1:E3, 2, FALSE) 1");
+    EQ(range("=RAND()+B1", 1, 1, 2), "=RAND()+C1 0");
+    { w.begin(); int k = -1; OK(w.moveColumns(a, 1, 1, 2, &k)); EQ(std::to_string(k), "0"); w.commit(); EQ(names(), "A=Item;B=Count;C=Price;D=Total;E=Kind;"); w.undo(); EQ(names(), "A=Item;B=Price;C=Count;D=Total;E=Kind;"); w.redo(); EQ(t.in("D2"), "=C2*$B2"); w.undo(); }
+    // Formulas that fill several cells
+    t.set("G1", "=A1:B3"); EQ(t.get("H3"), "3"); w.moveColumns(a, 6, 1, 5); EQ(t.in("F1"), "=A1:B3"); EQ(t.get("F3") + t.get("G3") + t.get("H3"), "R3"); w.undo(); EQ(t.get("G3") + t.get("H3"), "R3"); w.undo();
+    // What belongs to a column: type, rules, description, width, look, filter, groups, summaries, form, pages, freezing
+    { ColumnType k = w.suggestType(a, 4, Kind::Select); k.rules.required = true; w.setColumnType(a, 4, k); } w.setColumnAbout(a, 4, "Where it goes"); w.setSize(a, false, 4, 4, 150); w.restyle(a, {0, 4, kMaxRows - 1, 4}, [](Style& s) { s.bold = true; }); w.setFreeze(a, 0, 1);
+    { View v; v.conditions = {{4, Match::Is, "home"}}; v.groupBy = {{4, false}}; v.setSummary(1, Calc::Sum); v.setColor(4, "Home", 0x123456); w.setView(a, v); }
+    { Form f = defaultForm(w, a); w.setForms(a, {f}); }
+    const auto type = w.sheet(a)->colType.at(4); const auto items = w.sheet(a)->forms[0].items.size();
+    { Interfaces f(1); f[0].id = 1; f[0].name = "Pages"; Page p; p.id = 1; p.kind = PageKind::Dashboard; p.sheet = a; p.colorCol = 4; p.sortCol = 1; PageItem i; i.type = PageItem::Plot; i.chart.sheet = a; i.chart.by = 4; i.chart.measures = {{}}; i.chart.measures[0].col = 1; p.items = {i}; f[0].pages = {p}; w.setInterfaces(f); }
+    const Interfaces faces = w.interfaces(); const Sheet was = *w.sheet(a);
+    w.moveColumns(a, 4, 1, 1, &n); EQ(std::to_string(n), "0");
+    { const Sheet& s = *w.sheet(a); OK(s.colType.size() == 1 && s.colType.at(1) == type && s.colType.at(1).rules.required); EQ(s.colAbout.at(1), "Where it goes"); OK(s.colSize.at(1) == 150 && s.colSize.size() == 1); OK(w.styleAt(a, 500, 1).bold && !w.styleAt(a, 500, 4).bold && w.styleAt(a, 0, 1).bold);
+      OK(s.view.conditions[0].col == 1 && s.view.groupBy[0].col == 1 && s.view.summary(2) == Calc::Sum && s.view.colors[0].col == 1); OK(s.freezeCols == 1);
+      OK(s.forms[0].items.size() == items); EQ(std::to_string(s.forms[0].items[1].col) + std::to_string(s.forms[0].items.back().col), "21");
+      const Page& p = w.interfaces()[0].pages[0]; EQ(std::to_string(p.colorCol) + std::to_string(p.sortCol) + std::to_string(p.items[0].chart.by) + std::to_string(p.items[0].chart.measures[0].col), "1212"); }
+    w.undo(); OK(w.sheet(a)->sameLayout(was)); OK(w.interfaces() == faces); w.redo();
+    const std::string f = (dir / "moved.cells").string(), g = (dir / "moved2.cells").string(); fs::remove(f); fs::remove(g); std::string err; OK(w.create(f, &err)); OK(w.flush(&err)); w.moveColumns(a, 1, 2, 3); OK(w.flush(&err)); OK(w.saveCopy(g, &err));
+    { Workbook v; OK(v.open(g, &err)); OK(v.sheet(a)->sameLayout(*w.sheet(a))); OK(v.interfaces() == w.interfaces()); for (int r = 0; r < 3; ++r) for (int c = 0; c < 8; ++c) { EQ(v.display(a, r, c), w.display(a, r, c)); EQ(v.inputText(a, r, c), w.inputText(a, r, c)); } }
+    // Links and lookups, on both sides
+    { T u; Workbook& x = u.wb; const int o = u.a, p = u.b; x.setColumnTitle(p, 0, "Product"); x.setColumnTitle(p, 1, "Price"); x.setInput(p, 0, 0, "Pen"); x.setInput(p, 0, 1, "1.5"); x.setInput(p, 1, 0, "Cup"); x.setInput(p, 1, 1, "4");
+      x.setInput(o, 0, 0, "1"); x.setInput(o, 0, 1, "Cup"); ColumnType l; l.kind = Kind::Link; l.target = p; x.setColumnType(o, 1, l); x.addLookups(o, 1, {1}); EQ(u.get("C1"), "4");
+      x.moveColumns(p, 0, 1, 1); EQ(u.get("B1") + u.get("C1"), "Cup4"); EQ(std::to_string(x.sheet(p)->primary), "1"); x.setInput(p, 1, 1, "Mug"); EQ(u.get("B1") + u.get("C1"), "Mug4"); x.setInput(p, 1, 0, "5"); EQ(u.get("C1"), "5");
+      x.moveColumns(o, 2, 1, 0); EQ(u.get("A1") + u.get("B1") + u.get("C1"), "51Mug"); u.set("C1", "Pen"); EQ(u.get("A1"), "1.5"); }
+    // The history of the rows isn't touched, and its columns can move too
+    { Workbook::rowColumnsByDefault = true; static int64_t now; now = 1798800000; Workbook::clock = [] { return now; }; Workbook::person = "Ann"; Workbook h; h.begin(); const int s = h.addSheet("Jobs"); h.commit(); h.setInput(s, 0, 0, "x"); h.setInput(s, 0, 1, "y"); const RowLog l = h.sheet(s)->logAt(0);
+      now += 5000; Workbook::person = "Bo"; h.moveColumns(s, 0, 1, 1); OK(h.sheet(s)->logAt(0) == l); EQ(h.display(s, 0, 0) + h.display(s, 0, 1) + h.display(s, 0, 5), "yxAnn"); EQ(std::to_string(h.rowColumnsAt(s)), "4");
+      h.moveColumns(s, 5, 1, 0); OK(h.sheet(s)->logAt(0) == l); EQ(h.display(s, 0, 0) + h.display(s, 0, 1), "Anny"); EQ(std::to_string(h.rowColumnsAt(s)), "5"); h.setInput(s, 1, 1, "z"); EQ(h.display(s, 1, 0), "Bo"); h.setInput(s, 1, 5, "w"); EQ(h.display(s, 1, 5) + h.display(s, 1, 8), "wBo");
+      Workbook::rowColumnsByDefault = false; Workbook::clock = nullptr; Workbook::person.clear(); }
+}
+
 int main(int argc, char**) {
     Workbook::rowColumnsByDefault = false;  // the other tests count their own columns
-    rowColumns(CELLS_TEST_DATA);
+    rowColumns(CELLS_TEST_DATA); lookups(); movedColumns();
     operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); scripts(); borders(); files(); profiles(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) speed();
     std::cout << passed << " passed, " << failed << " failed\n";

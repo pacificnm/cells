@@ -3,11 +3,13 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -18,10 +20,13 @@
 #include <QToolButton>
 #include <QWidgetAction>
 #include <cmath>
+#include <set>
 
 #include "arrange.h"
 #include "celleditors.h"
 #include "format.h"
+#include "form.h"
+#include "interface.h"
 #include "theme.h"
 
 using namespace cells;
@@ -40,6 +45,76 @@ static QPixmap swatch(int color, qreal dpr, bool ticked = false) {
     return px;
 }
 
+// A column that somebody asked for after the ones that Cells fills in goes before them, and what it refers to moves along
+int makeColumn(Workbook& wb, int sheet, int col, ColumnType& t, std::vector<int>& lookups) {
+    const auto& types = wb.sheet(sheet)->colType;
+    const int last = types.empty() ? 0 : types.rbegin()->first, c = wb.openColumn(sheet, col);
+    if (c == col) return c;
+    const int more = wb.sheet(sheet)->colType.rbegin()->first - last;
+    if (t.target == sheet && t.kind == Kind::Lookup && t.show >= c) t.show += more;
+    if (t.target == sheet && t.kind == Kind::Link) for (int& x : lookups) if (x >= c) x += more;
+    return c;
+}
+// The columns of the sheet that are worth showing beside a link to it. Those that are there already stay ticked
+static void fillPicks(QListWidget* l, const Workbook& wb, int sheet, int link, int target) {
+    l->clear();
+    std::set<int> had;
+    const auto now = wb.sheet(sheet)->colType.find(link);
+    if (now != wb.sheet(sheet)->colType.end() && now->second.kind == Kind::Link && now->second.target == target) for (int c : wb.lookupsOf(sheet, link)) had.insert(wb.sheet(sheet)->colType.at(c).show);
+    if (wb.sheet(target)) for (int c : pageColumns(wb, target)) {
+        if (target == sheet && (c == link || (wb.sheet(sheet)->lookupCol(c) && wb.sheet(sheet)->colType.at(c).via == link))) continue;
+        auto* i = new QListWidgetItem(icon(kindIcon(formType(wb, target, c).kind)), qs(columnLabel(wb, target, c)), l);
+        i->setData(Qt::UserRole, c);
+        i->setCheckState(had.count(c) ? Qt::Checked : Qt::Unchecked);
+        i->setFlags(had.count(c) ? Qt::ItemIsUserCheckable : Qt::ItemIsEnabled | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable);
+        if (had.count(c)) i->setToolTip(QCoreApplication::translate("LookupDialog", "This column is there already"));
+    }
+    const int rows = std::clamp(l->count(), 1, 6);
+    l->setFixedHeight(rows * std::max(l->sizeHintForRow(0), l->fontMetrics().height() + 6) + 2 * l->frameWidth() + 4);
+}
+static std::vector<int> ticked(const QListWidget* l) {
+    std::vector<int> out;
+    for (int i = 0; i < l->count(); ++i) if ((l->item(i)->flags() & Qt::ItemIsEnabled) && l->item(i)->checkState() == Qt::Checked) out.push_back(l->item(i)->data(Qt::UserRole).toInt());
+    return out;
+}
+static QListWidget* picksList() {
+    auto* l = new QListWidget;
+    l->setObjectName("lookupPicks");
+    l->setSelectionMode(QAbstractItemView::NoSelection);
+    l->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    l->setTextElideMode(Qt::ElideRight);
+    return l;
+}
+LookupDialog::LookupDialog(QWidget* parent, const Workbook& wb, int sheet, int link) : QDialog(parent) {
+    setObjectName("lookupDialog");
+    setWindowTitle(tr("Add lookup columns"));
+    setMinimumWidth(400);
+    const int target = wb.sheet(sheet)->colType.at(link).target;
+    auto* v = new QVBoxLayout(this);
+    v->setContentsMargins(18, 16, 18, 16);
+    v->setSpacing(8);
+    auto* about = new QLabel(tr("Choose what to show from %1 for the rows that %2 links to. Lookup columns can't be typed in and follow every change in %1.").arg(qs(wb.sheetName(target)), qs(columnLabel(wb, sheet, link))));
+    about->setWordWrap(true);
+    v->addWidget(about);
+    picks_ = picksList();
+    picks_->ensurePolished();
+    fillPicks(picks_, wb, sheet, link, target);
+    v->addWidget(picks_);
+    if (!picks_->count()) { picks_->hide(); auto* none = new QLabel(tr("%1 has no other columns yet.").arg(qs(wb.sheetName(target)))); none->setObjectName("muted"); none->setWordWrap(true); v->addWidget(none); }
+    v->addStretch();
+    auto* box = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* add = box->addButton(tr("Add"), QDialogButtonBox::AcceptRole);
+    add->setObjectName("lookupAdd");
+    add->setProperty("primary", true);
+    add->setDefault(true);
+    add->setEnabled(false);
+    connect(picks_, &QListWidget::itemChanged, this, [this, add] { add->setEnabled(!lookups().empty()); });
+    connect(box, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    v->addWidget(box);
+}
+std::vector<int> LookupDialog::lookups() const { return ticked(picks_); }
+
 ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int col) : QDialog(parent), wb_(wb), sheet_(sheet), col_(col) {
     setObjectName("columnDialog");
     const Sheet* s = wb.sheet(sheet);
@@ -50,7 +125,7 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     auto* v = new QVBoxLayout(this);
     v->setContentsMargins(18, 16, 18, 14);
     v->setSpacing(8);
-    auto label = [&](QLayout* to, const QString& t, QWidget* of) { auto* l = new QLabel(t); l->setObjectName("muted"); l->setBuddy(of); to->addWidget(l); };
+    auto label = [&](QLayout* to, const QString& t, QWidget* of) { auto* l = new QLabel(t); l->setObjectName("muted"); l->setBuddy(of); to->addWidget(l); return l; };
     const auto t = s->colTitle.find(col);
     title_ = new QLineEdit(t == s->colTitle.end() ? QString() : qs(t->second));
     title_->setObjectName("columnTitle");
@@ -186,7 +261,25 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     many_ = new QCheckBox(tr("Allow &several links in one cell"));
     many_->setObjectName("severalLinks");
     lv->addWidget(many_);
+    picks_ = picksList();
+    picksName_ = label(lv, tr("Also s&how from that sheet"), picks_);
+    lv->addWidget(picks_);
     v->addWidget(linkPart_);
+
+    // Lookups
+    lookupPart_ = new QWidget;
+    auto* uv = new QVBoxLayout(lookupPart_);
+    uv->setContentsMargins(0, 4, 0, 0);
+    via_ = new QComboBox;
+    via_->setObjectName("lookupLink");
+    for (auto& [c, t] : s->colType) if (c != col && t.kind == Kind::Link && wb.sheet(t.target)) via_->addItem(tr("%1 (to %2)").arg(qs(columnLabel(wb, sheet, c)), qs(wb.sheetName(t.target))), c);
+    label(uv, tr("&Link column"), via_);
+    uv->addWidget(via_);
+    show_ = new QComboBox;
+    show_->setObjectName("lookupShow");
+    label(uv, tr("Column to s&how"), show_);
+    uv->addWidget(show_);
+    v->addWidget(lookupPart_);
 
     // Rules
     v->addSpacing(6);
@@ -268,6 +361,16 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     if (had_.numeric()) showLook(had_.look());
     if (had_.kind == Kind::Link) { target_->setCurrentIndex(std::max(0, target_->findData(had_.target))); many_->setChecked(had_.many); }
     else target_->setCurrentIndex(std::max(0, target_->findData(wb_.suggestType(sheet_, col_, Kind::Link).target)));
+    {
+        const ColumnType t = had_.kind == Kind::Lookup ? had_ : wb_.suggestType(sheet_, col_, Kind::Lookup);
+        via_->setCurrentIndex(via_->findData(t.via));
+        listShown();
+        show_->setCurrentIndex(show_->findData(t.show));
+        connect(via_, &QComboBox::currentIndexChanged, this, [this] { listShown(); check(); });
+        connect(show_, &QComboBox::currentIndexChanged, this, &ColumnDialog::check);
+        listPicks();
+        connect(target_, &QComboBox::currentIndexChanged, this, [this] { listPicks(); fit(true); });
+    }
     connect(kind_, &QComboBox::currentIndexChanged, this, [this] {
         ColumnType t = had_;
         t.kind = Kind(kind_->currentData().toInt());
@@ -300,7 +403,26 @@ void ColumnDialog::fitDetails() {
     const int h = lines * details_->fontMetrics().lineSpacing() + int(2 * details_->document()->documentMargin()) + details_->height() - details_->viewport()->height() + 4;
     if (details_->height() != h || details_->minimumHeight() != h) details_->setFixedHeight(h);
 }
-QString ColumnDialog::title() const { return title_->text(); }
+QString ColumnDialog::title() const {  // a lookup without a title gets that of the column it shows
+    return Kind(kind_->currentData().toInt()) == Kind::Lookup && title_->text().trimmed().isEmpty() && show_->currentIndex() >= 0 ? show_->currentText() : title_->text();
+}
+std::vector<int> ColumnDialog::lookups() const { return Kind(kind_->currentData().toInt()) == Kind::Link ? ticked(picks_) : std::vector<int>(); }
+void ColumnDialog::listPicks() {
+    fillPicks(picks_, wb_, sheet_, col_, target_->currentData().toInt());
+    picks_->setVisible(picks_->count());
+    picksName_->setVisible(picks_->count());
+}
+void ColumnDialog::listShown() {
+    const QSignalBlocker quiet(show_);
+    show_->clear();
+    const auto t = wb_.sheet(sheet_)->colType.find(via_->currentIndex() < 0 ? -1 : via_->currentData().toInt());
+    const Sheet* to = t == wb_.sheet(sheet_)->colType.end() ? nullptr : wb_.sheet(t->second.target);
+    if (!to) return;
+    std::vector<int> all = pageColumns(wb_, to->id);
+    all.insert(all.begin(), to->primary);
+    for (int c : all) if (to->id != sheet_ || c != col_) show_->addItem(icon(kindIcon(formType(wb_, to->id, c).kind)), qs(columnLabel(wb_, to->id, c)), c);
+    show_->setCurrentIndex(show_->count() > 1 ? 1 : 0);
+}
 ColumnType ColumnDialog::type() const {
     ColumnType t;
     t.kind = Kind(kind_->currentData().toInt());
@@ -308,6 +430,11 @@ ColumnType ColumnDialog::type() const {
     if (t.kind == Kind::Phone) t.format = ss(phone_->currentData().toString());
     if (t.numeric()) t.setLook({ss(symbol_->currentText()), decimals_->value(), Negative(std::max(0, negative_->currentIndex())), commas_->isChecked()});
     if (t.kind == Kind::Link) { t.target = target_->currentData().toInt(); t.many = many_->isChecked(); }
+    if (t.kind == Kind::Lookup) {
+        t.via = via_->currentIndex() < 0 ? -1 : via_->currentData().toInt();
+        t.show = show_->currentIndex() < 0 ? -1 : show_->currentData().toInt();
+        if (const auto l = wb_.sheet(sheet_)->colType.find(t.via); l != wb_.sheet(sheet_)->colType.end()) t.target = l->second.target;
+    }
     if (t.picks()) for (auto& r : rows_) t.options.push_back({r.name, r.color});
     t.rules = {required_->isChecked(), t.looks() && !strict_->isChecked(), ss(least_->text()), ss(most_->text()), ss(domains_->text())};
     t.tidy();
@@ -340,7 +467,8 @@ void ColumnDialog::changed() {
         QT_TR_NOOP("Amounts of money."), QT_TR_NOOP("Percentages. Typing 45 gives 45%."), QT_TR_NOOP("Numbers without decimals."), QT_TR_NOOP("Numbers with a fixed number of decimals."),
         QT_TR_NOOP("Rows of another sheet, shown by the name in its primary column."),
         QT_TR_NOOP("When the row was added. Cells fills it in."), QT_TR_NOOP("Who added the row, by the name in their profile. Cells fills it in."),
-        QT_TR_NOOP("When somebody last changed the row. Cells fills it in."), QT_TR_NOOP("Who last changed the row, by the name in their profile. Cells fills it in.")};
+        QT_TR_NOOP("When somebody last changed the row. Cells fills it in."), QT_TR_NOOP("Who last changed the row, by the name in their profile. Cells fills it in."),
+        QT_TR_NOOP("A column of the rows that a link column links to. It follows them, and can't be typed in.")};
     about_->setText(tr(about[int(k)]));
     if (const Limits l = t.limits(); l != limits_) {  // 5 characters isn't 5 choices
         typed_[limits_] = {least_->text(), most_->text()};
@@ -366,6 +494,7 @@ void ColumnDialog::changed() {
     moneyPart_->setVisible(k == Kind::Currency);
     for (auto* w : numberPart_->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) if (auto* l = qobject_cast<QLabel*>(w); w == decimals_ || (l && l->buddy() == decimals_)) w->setVisible(k != Kind::Whole);
     linkPart_->setVisible(k == Kind::Link);
+    lookupPart_->setVisible(k == Kind::Lookup && via_->count());
     if (t.picks() && rows_.empty()) {
         for (auto& o : wb_.suggestType(sheet_, col_, k).options) rows_.push_back({o.name, o.name, o.color});
         if (rows_.empty()) rows_.push_back({{}, {}, kGroupColors[0]});
@@ -455,6 +584,8 @@ void ColumnDialog::check() {
     std::vector<std::string> names;
     QString bad;
     if (t.picks()) for (auto& r : rows_) if (const std::string n = cells::lower(trim(r.name)); !n.empty()) { if (std::find(names.begin(), names.end(), n) != names.end()) bad = tr("Two options are called %1. Give one of them another name.").arg(qs(trim(r.name))); names.push_back(n); }
+    if (t.kind == Kind::Lookup && !via_->count()) bad = tr("This sheet has no link column yet. Make one first, with the type Link to another sheet.");
+    else if (t.kind == Kind::Lookup && (t.via < 0 || t.show < 0)) bad = tr("Choose a link column and the column to show.");
     if (bad.isEmpty()) bad = qs(t.badRules());
     if (const auto n = about().size(); bad.isEmpty() && n > kMaxAbout) bad = tr("The description is %1 characters too long.").arg(n - kMaxAbout);
     save_->setEnabled(bad.isEmpty());
@@ -500,4 +631,6 @@ void ColumnDialog::check() {
                                                                        : broken == 1 ? tr("1 cell breaks a rule. It stays as it is, with a red corner.") : tr("%1 cells break a rule. They stay as they are, with a red corner.").arg(broken)));
     note_->setVisible(!note_->text().isEmpty());
     fit(false);
+    if (const int n = int(wb_.lookupsOf(sheet_, col_).size()); n && had_.kind == Kind::Link && (t.kind != Kind::Link || t.target != had_.target))
+        note_->setText((note_->text().isEmpty() ? QString() : note_->text() + "\n") + (n == 1 ? tr("1 lookup column goes through this link. It shows an error until you choose something else for it.") : tr("%1 lookup columns go through this link. They show an error until you choose something else for them.").arg(n)));
 }

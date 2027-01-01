@@ -34,11 +34,11 @@ QString pageKindIcon(PageKind k) { return pageKindName(k); }
 int rowColor(const Workbook& wb, const Page& p, int row) {
     const Sheet* s = wb.sheet(p.sheet);
     if (!s || p.colorCol < 0) return -1;
-    const auto t = s->colType.find(p.colorCol);
-    if (t == s->colType.end() || !t->second.picks()) return -1;
-    const auto parts = t->second.parts(trim(wb.display(p.sheet, row, p.colorCol)));
-    const int i = parts.empty() ? -1 : t->second.option(parts[0]);
-    return i < 0 ? -1 : t->second.options[i].color;
+    const ColumnType* t = wb.lookType(p.sheet, p.colorCol);
+    if (!t || !t->picks()) return -1;
+    const auto parts = t->parts(trim(wb.display(p.sheet, row, p.colorCol)));
+    const int i = parts.empty() ? -1 : t->option(parts[0]);
+    return i < 0 ? -1 : t->options[i].color;
 }
 static QColor mixed(const QColor& c, const QColor& on, double a) {
     auto m = [a](int x, int y) { return int(x * a + y * (1 - a) + 0.5); };
@@ -54,7 +54,7 @@ void drawField(QPainter& p, const QRect& box, const Workbook& wb, int id, int ro
     const Theme& th = Theme::current();
     const Sheet* s = wb.sheet(id);
     if (!s || box.width() < 8) return;
-    const ColumnType* t = s->typeAt(row, col);
+    const ColumnType* t = wb.lookAt(id, row, col);
     const Value& v = s->at(row, col).value;
     bool red = false;
     const std::string text = wb.display(id, row, col, &red);

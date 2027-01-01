@@ -64,7 +64,7 @@ void Chart::remap(const std::function<int(int)>& fn) {
 namespace {
 constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
 bool isDay(const Value& v) { return v.isNumber() && v.num() >= 61 && v.num() < 2958466; }
-const ColumnType* typeOf(const Sheet& s, int col) { const auto t = s.colType.find(col); return t == s.colType.end() ? nullptr : &t->second; }
+const ColumnType* typeOf(const Workbook& wb, const Sheet& s, int col) { return wb.lookType(s.id, col); }
 
 struct Key { std::string label, tick; Value order; int rgb = -1; bool blank = false; };
 struct Keys {
@@ -129,7 +129,7 @@ Keys dateKeys(const Sheet& s, const std::vector<int>& rows, int col, DateStep st
 Keys keysOf(const Workbook& wb, const Sheet& s, const std::vector<int>& rows, int col, DateStep step) {
     if (columnKind(wb, s.id, col) == ColumnKind::Date) return dateKeys(s, rows, col, step);
     Keys k;
-    const ColumnType* t = typeOf(s, col);
+    const ColumnType* t = typeOf(wb, s, col);
     std::unordered_map<std::string, int> at;
     auto add = [&](const std::string& label, const Value& order, int rgb, bool blank = false) {
         const auto [i, fresh] = at.try_emplace(blank ? std::string() : lower(label), int(k.keys.size()));
@@ -239,7 +239,7 @@ ChartData chartData(const Workbook& wb, const Chart& chart) {
         std::vector<double> size;
         for (auto& l : rowsBy(parts)) size.push_back(c.kind == ChartKind::Scatter ? double(l.size()) : work(l, c.measures[0], nullptr));
         // With dots anywhere, only three colors can be told apart by everyone
-        const int most = c.kind == ChartKind::Scatter && !(typeOf(*s, c.split) && typeOf(*s, c.split)->picks()) ? 3 : kSeriesColors;
+        const int most = c.kind == ChartKind::Scatter && !(typeOf(wb, *s, c.split) && typeOf(wb, *s, c.split)->picks()) ? 3 : kSeriesColors;
         seriesOf = choose(parts, size, int(parts.keys.size()) > most ? most - 1 : most, shown);
         tones = colorsFor(wb, c.sheet, c.split, shown, parts.dates);
         if (parts.without) out.notes.push_back(many(parts.without, "row has", "rows have") + " no date in " + columnLabel(wb, c.sheet, c.split) + ".");
@@ -314,7 +314,7 @@ ChartData chartData(const Workbook& wb, const Chart& chart) {
             else total[k] = out.series[0].y[k];
         }
         const size_t last = n && !cats.back() ? n - 1 : n;  // "Other" stays at the end
-        const ChartOrder how = c.pie() && c.order == ChartOrder::Label && !typeOf(*s, c.by) ? ChartOrder::ValueDown : c.order;
+        const ChartOrder how = c.pie() && c.order == ChartOrder::Label && !typeOf(wb, *s, c.by) ? ChartOrder::ValueDown : c.order;
         if (how == ChartOrder::LabelDown) std::reverse(order.begin(), order.begin() + last);
         else if (how != ChartOrder::Label) std::stable_sort(order.begin(), order.begin() + last, [&](size_t a, size_t b) {
             if (std::isnan(total[a]) || std::isnan(total[b])) return !std::isnan(total[a]) && std::isnan(total[b]);
@@ -322,7 +322,7 @@ ChartData chartData(const Workbook& wb, const Chart& chart) {
         });
     }
     std::vector<ChartData::Color> colors;
-    const ColumnType* t = typeOf(*s, c.by);
+    const ColumnType* t = typeOf(wb, *s, c.by);
     if (c.pie() || (c.tint && c.bars() && !split && m == 1 && t && t->picks())) colors = colorsFor(wb, c.sheet, c.by, cats, keys.dates);
     int negative = 0;
     std::vector<size_t> keep;
@@ -408,7 +408,7 @@ Columns sorted(const Workbook& wb, int id) {
     all.insert(all.begin(), s->primary);
     const int rows = int(matchingRows(wb, id, {}).size());
     for (int c : all) {
-        const ColumnType* t = typeOf(*s, c);
+        const ColumnType* t = typeOf(wb, *s, c);
         if (t && t->filled()) continue;  // there to choose, but not what a sheet is about
         switch (columnKind(wb, id, c)) {
             case ColumnKind::Number: out.numbers.push_back(c); continue;
@@ -420,12 +420,12 @@ Columns sorted(const Workbook& wb, int id) {
         else if (t && t->kind == Kind::Link) links.push_back(c);
         else if (!t || t->kind == Kind::Any || t->kind == Kind::Text) { const int n = int(columnChoices(wb, id, c, 60).size()); if (n > 1 && n <= 50 && n * 2 <= rows) words.push_back(c); }  // values that come back
     }
-    std::stable_sort(out.numbers.begin(), out.numbers.end(), [&](int a, int b) { auto money = [&](int c) { const ColumnType* t = typeOf(*s, c); return t && t->kind == Kind::Currency; }; return money(a) && !money(b); });
+    std::stable_sort(out.numbers.begin(), out.numbers.end(), [&](int a, int b) { auto money = [&](int c) { const ColumnType* t = typeOf(wb, *s, c); return t && t->kind == Kind::Currency; }; return money(a) && !money(b); });
     for (auto* l : {&picks, &links, &words}) out.groups.insert(out.groups.end(), l->begin(), l->end());
     return out;
 }
 Measure amount(const Workbook& wb, int id, int col) {
-    const ColumnType* t = typeOf(*wb.sheet(id), col);
+    const ColumnType* t = typeOf(wb, *wb.sheet(id), col);
     return {t && t->kind == Kind::Percent ? Calc::Average : Calc::Sum, col};
 }
 Chart make(const Workbook& wb, int sheet, ChartKind k, const Columns& l) {

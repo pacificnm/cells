@@ -155,6 +155,7 @@ void Sheet::shift(bool rows, int at, int count) {
         shiftMap(colAbout, at, count, kMaxCols);
         shiftMap(colType, at, count, kMaxCols);
         const auto to = [&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; };
+        for (auto& [c, t] : colType) if (t.kind == Kind::Lookup && t.via >= 0) t.via = to(t.via);
         view.remap(to);
         remapForms(forms, to);
         if (at >= colCount()) return;
@@ -163,6 +164,25 @@ void Sheet::shift(bool rows, int at, int count) {
             if (colCount() > kMaxCols) cols_.resize(kMaxCols);
         } else cols_.erase(cols_.begin() + at, cols_.begin() + std::min(colCount(), at - count));
     }
+}
+void Sheet::moveCols(int from, int count, int to) {
+    const auto at = [=](int c) { return movedCol(c, from, count, to); };
+    const int end = std::max(from, to) + count;
+    if (primary > 0 || colTitle.count(0) || colAbout.count(0) || colType.count(0) || [&] {  // an empty first column stays the primary one
+            bool used = false;
+            each({0, 0, kMaxRows - 1, 0}, [&](int, int, const Cell& x) { used = used || !x.value.isBlank() || x.formula; });
+            return used;
+        }()) primary = at(primary);
+    auto keys = [&](auto& m) { std::decay_t<decltype(m)> n; for (auto& [c, v] : m) n.emplace(at(c), std::move(v)); m = std::move(n); };
+    keys(colSize); keys(colStyle); keys(colTitle); keys(colAbout); keys(colType);
+    for (auto& [c, t] : colType) if (t.kind == Kind::Lookup && t.via >= 0) t.via = at(t.via);
+    view.remap(at);
+    remapForms(forms, at);
+    if (std::min(from, to) >= colCount()) return;
+    if (colCount() < end) cols_.resize(end);
+    const auto b = cols_.begin();
+    if (to > from) std::rotate(b + from, b + from + count, b + end); else std::rotate(b + to, b + from, b + end);
+    while (!cols_.empty() && cols_.back().empty()) cols_.pop_back();
 }
 
 // "kind,color" for the top, right, bottom, left and diagonal lines, then 1 for a diagonal down plus 2 for one up

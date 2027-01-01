@@ -20,6 +20,8 @@ static constexpr int kGroupHeight = 34, kSummaryHeight = 30;
 
 using cells::Cell;
 using cells::kMaxCols;
+
+static constexpr int kHold = 300;  // milliseconds on a column's header before dragging moves the column
 using cells::kMaxRows;
 using cells::Range;
 using cells::Style;
@@ -83,6 +85,8 @@ void GridView::setWorkbook(cells::Workbook* wb) {
 void GridView::setSheet(int id) {
     if (id == sheet_) { refresh(); return; }
     finishTitle(true);
+    endHold();
+    if (drag_ == MoveCols) dropMove();
     if (sheet_) memory_[sheet_] = {QRect(anchor_, end_), QPoint(horizontalScrollBar()->value(), verticalScrollBar()->value())};
     sheet_ = id;
     QPoint scroll;
@@ -417,8 +421,8 @@ void GridView::drawGroups(QPainter& p, int from, int W, int H) {
         }
         const QColor quiet = blend(th.ink, blend(QColor(QRgb(g->color)), th.bg, strength), 0.76);  // readable on any color
         word(name->second, f, quiet, std::max(60, W / 5));
-        const auto type = sh()->colType.find(g->col);
-        const bool box = type != sh()->colType.end() && type->second.kind == cells::Kind::Checkbox;
+        const auto* type = wb_->lookType(sheet_, g->col);
+        const bool box = type && type->kind == cells::Kind::Checkbox;
         word(g->label.empty() ? tr("(Empty)") : box && g->label == "TRUE" ? tr("Checked") : box && g->label == "FALSE" ? tr("Not checked") : qs(g->label), b, g->label.empty() ? quiet : th.ink, std::max(80, W / 2 - hw));
         word(QLocale(QLocale::English).toString(g->count), f, quiet, 120);
     }
@@ -577,7 +581,7 @@ void GridView::drawCell(QPainter& p, const Cell& x, int r, int c, const QRect& b
     if (t.isEmpty() || box.width() <= 0 || box.height() <= 0) return;  // a hidden row or column
     const Theme& th = Theme::current();
     p.setFont(fontFor(st));
-    p.setPen(st.color >= 0 ? QColor(QRgb(st.color)) : red || x.value.isError() ? th.neg : sh()->filledCol(c) ? th.mute : th.ink);
+    p.setPen(st.color >= 0 ? QColor(QRgb(st.color)) : red || x.value.isError() ? th.neg : sh()->filledCol(c) && !sh()->lookupCol(c) ? th.mute : th.ink);
     int h = st.align;
     if (!h) h = x.value.isNumber() ? 3 : x.value.isBool() || x.value.isError() ? 2 : 1;
     const int v = st.valign == 1 ? Qt::AlignTop : st.valign == 2 ? Qt::AlignBottom : Qt::AlignVCenter;
@@ -605,10 +609,10 @@ bool GridView::rowInUse(int r) const {
 }
 QRect GridView::tickRect(int r, int c) const {
     const auto* s = sh();
-    const auto* t = s->typeAt(r, c);
+    const auto* t = wb_->lookAt(sheet_, r, c);
     if (!t || t->kind != cells::Kind::Checkbox || (arr_.on && lineOf(r) < 0)) return {};
     const Cell& x = s->at(r, c);
-    if (!x.value.isBool() && !(x.value.isBlank() && !x.formula && (r == cur_.y() || rowInUse(r)))) return {};
+    if (!x.value.isBool() && !(x.value.isBlank() && !x.formula && !s->filledCol(c) && (r == cur_.y() || rowInUse(r)))) return {};
     const QRect box = cellRect(r, c);
     const int z = std::min({int(17 * zoom_), box.width() - 6, box.height() - 6});
     if (z < 5) return {};
@@ -618,9 +622,9 @@ QRect GridView::tickRect(int r, int c) const {
 QRect GridView::cellButton() const {
     const auto* s = sh();
     if (!s || editing_ || drag_ == Fill || !(anchor_ == end_) || (arr_.on && lineOf(cur_.y()) < 0)) return {};
-    const auto* t = s->typeAt(cur_.y(), cur_.x());
+    const auto* t = wb_->lookAt(sheet_, cur_.y(), cur_.x());
     const Cell& x = s->at(cur_.y(), cur_.x());
-    if (!t || x.formula || x.spilled) { if (!t || (t->kind != cells::Kind::Email && t->kind != cells::Kind::Url)) return {}; }
+    if (!t || x.formula || x.spilled || s->filledCol(cur_.x())) { if (!t || (t->kind != cells::Kind::Email && t->kind != cells::Kind::Url)) return {}; }
     using cells::Kind;
     if (t->kind == Kind::Any || t->kind == Kind::Checkbox || t->kind == Kind::Phone || t->kind == Kind::Text || t->numeric()) return {};
     if ((t->kind == Kind::Email || t->kind == Kind::Url) && (!x.value.isText() || cells::linkOf(t->kind, x.value.str()).empty())) return {};
@@ -632,7 +636,7 @@ QRect GridView::cellButton() const {
 bool GridView::overLink(const QPoint& pt) const {
     if (!sh() || pt.x() < headW() || pt.y() < headH() || heading(lineAt(pt.y()))) return false;
     const int r = rowAt(pt.y()), c = colAt(pt.x());
-    const auto* t = sh()->typeAt(r, c);
+    const auto* t = wb_->lookAt(sheet_, r, c);
     const auto& v = wb_->valueAt(sheet_, r, c);
     if (Tag g; linkedTag(pt, g)) return true;
     return t && v.isText() && !cells::linkOf(t->kind, v.str()).empty();
@@ -663,7 +667,7 @@ std::vector<GridView::Tag> GridView::tagsIn(const QFontMetrics& fm, const cells:
 }
 const GridView::Tag* GridView::linkedTag(const QPoint& pt, Tag& out) const {
     const int r = rowAt(pt.y()), c = colAt(pt.x());
-    const auto* t = sh()->typeAt(r, c);
+    const auto* t = wb_->lookAt(sheet_, r, c);
     if (!t || t->kind != cells::Kind::Link || wb_->valueAt(sheet_, r, c).isBlank()) return nullptr;
     for (auto& g : tagsIn(QFontMetrics(fontFor(wb_->styleAt(sheet_, r, c))), *t, r, c, cellRect(r, c))) if (g.row >= 0 && g.at.contains(pt)) { out = g; return &out; }
     return nullptr;
@@ -689,6 +693,7 @@ bool GridView::drawTyped(QPainter& p, const Cell& x, const cells::ColumnType& t,
     p.setClipRect(inside, Qt::IntersectClip);
     struct Restore { QPainter& p; ~Restore() { p.restore(); } } restore{p};
     if (t.filled()) return false;
+    const bool looked = sh()->lookupCol(c);
     if (t.kind == Kind::Checkbox) {
         QRect q = tickRect(r, c);
         if (q.isEmpty()) return x.value.isBlank() || x.value.isBool();
@@ -709,7 +714,7 @@ bool GridView::drawTyped(QPainter& p, const Cell& x, const cells::ColumnType& t,
         return true;
     }
     if (!t.fits(x.value) && !t.picks()) {  // a corner that says it isn't what the column holds
-        drawCorner(p, box);
+        if (!looked) drawCorner(p, box);
         return false;
     }
     if (t.kind == Kind::Date && r == cur_.y() && c == cur_.x()) if (const QRect b = cellButton(); !b.isEmpty()) {  // beside its button, if there is room
@@ -878,7 +883,7 @@ void GridView::drawPane(QPainter& p, const QRect& clip, int r0, int c0) {  // ro
             for (int c = c0 - 1; c >= std::max(from, c0 - 60); --c)
                 if (const Cell& x = s->at(r, c); !x.value.isBlank()) { if (x.value.isText() && !s->typeAt(r, c)) drawCell(p, x, r, c, cellRect(r, c), room(c)); break; }
         for (int c = c0; c <= c1; ++c)
-            if (const Cell& x = s->at(r, c); const auto* t = s->typeAt(r, c)) { if (!x.value.isBlank() || t->kind == cells::Kind::Checkbox) if (!drawTyped(p, x, *t, r, c, box(l, c))) drawCell(p, x, r, c, box(l, c), 0); }
+            if (const Cell& x = s->at(r, c); const auto* t = wb_->lookAt(sheet_, r, c)) { if (!x.value.isBlank() || t->kind == cells::Kind::Checkbox) if (!drawTyped(p, x, *t, r, c, box(l, c))) drawCell(p, x, r, c, box(l, c), 0); }
             else if (!x.value.isBlank()) drawCell(p, x, r, c, box(l, c), x.value.isText() ? room(c) : 0);
         if (!s->colType.empty()) for (int c = c0; c <= c1; ++c) if (s->rulesAt(r, c) && wb_->breaksAt(sheet_, r, c)) drawCorner(p, box(l, c));
     }
@@ -898,7 +903,7 @@ void GridView::drawPane(QPainter& p, const QRect& clip, int r0, int c0) {  // ro
         outline(lineRect(lines), th.acc, 2);
         if (const QRect b = cellButton(); !b.isEmpty()) {
             using cells::Kind;
-            const Kind k = s->typeAt(cur_.y(), cur_.x())->kind;
+            const Kind k = wb_->lookAt(sheet_, cur_.y(), cur_.x())->kind;
             p.setRenderHint(QPainter::Antialiasing);
             p.setPen(Qt::NoPen);
             p.setBrush(th.bg);
@@ -1032,6 +1037,29 @@ void GridView::paintEvent(QPaintEvent*) {
         p.setPen(QPen(th.acc, 1, Qt::DashLine));
         if (drag_ == SizeCol) p.drawLine(dragGuide_, 0, dragGuide_, H); else p.drawLine(0, dragGuide_, W, dragGuide_);
     }
+    if (drag_ == MoveCols) {
+        // The columns in their old place, their name next to the mouse, and a line where they would go
+        QColor shade = th.acc;
+        shade.setAlpha(36);
+        p.save();
+        p.setClipRect(QRect(hw, 0, W - hw, H));
+        const int last = moveFrom_ + moveCount_ - 1;
+        p.fillRect(QRect(QPoint(xOf(moveFrom_), hh), QPoint(xOf(last) + cols_.size(last) - 1, H)), shade);
+        if (moveTo_ != moveFrom_) p.fillRect(QRect(std::max(moveX_ - 2, hw), 0, 3, H), th.acc);
+        const auto t = s->colTitle.find(moveFrom_);
+        const QString name = moveCount_ > 1 ? tr("%1 columns").arg(moveCount_) : t == s->colTitle.end() ? qs(cells::colName(moveFrom_)) : qs(t->second);
+        p.setFont(fb);
+        const QString text = p.fontMetrics().elidedText(name, Qt::ElideRight, int(220 * zoom_));
+        const int w = std::max(p.fontMetrics().horizontalAdvance(text) + 28, 56);
+        const QRect tag(dragPos_.x() + 12, hh / 2 + 4, w, hh);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(th.acc, 1));
+        p.setBrush(th.bg);
+        p.drawRoundedRect(QRectF(tag).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5);
+        p.setPen(th.ink);
+        p.drawText(tag, Qt::AlignCenter, text);
+        p.restore();
+    }
 }
 
 // ---- mouse ----
@@ -1057,6 +1085,8 @@ int GridView::borderAt(const QPoint& pt, bool rows) const {
 
 void GridView::mousePressEvent(QMouseEvent* e) {
     const QPoint pt = e->pos();
+    if (drag_ == MoveCols) return;  // another button
+    endHold();
     dragPos_ = pt;
     if (!sh()) return;
     const bool shift = e->modifiers() & Qt::ShiftModifier;
@@ -1119,7 +1149,7 @@ void GridView::mousePressEvent(QMouseEvent* e) {
     }
     if (e->button() == Qt::LeftButton && !shift) {
         if (pt.y() >= hh && cellButton().contains(pt)) {
-            const auto k = sh()->typeAt(cur_.y(), cur_.x())->kind;
+            const auto k = wb_->lookAt(sheet_, cur_.y(), cur_.x())->kind;
             if (k == cells::Kind::Email || k == cells::Kind::Url) emit linkRequested(cur_.y(), cur_.x()); else emit openRequested();
             return;
         }
@@ -1142,6 +1172,7 @@ void GridView::mousePressEvent(QMouseEvent* e) {
     if (pt.y() < hh) {
         if (e->button() == Qt::RightButton && sel.r0 == 0 && sel.r1 == kMaxRows - 1 && c >= sel.c0 && c <= sel.c1) return;
         drag_ = Cols;
+        if (e->button() == Qt::LeftButton && !shift) { held0_ = sel; holdAt_ = pt; holdTimer_ = startTimer(kHold); }
         dragLine_ = shift ? anchor_.x() : c;
         selectRange({0, std::min(dragLine_, c), kMaxRows - 1, std::max(dragLine_, c)}, rowAt(hh + 1), dragLine_);
         return;
@@ -1188,6 +1219,25 @@ void GridView::penTo(const QPoint& pt) {
     pen_ = {std::min(l0, l1), std::min(c0, c1), std::max(l0, l1), std::max(c0, c1)};
 }
 
+void GridView::lift() {
+    endHold();
+    if (drag_ != Cols || !sh()) return;
+    const int c = dragLine_;
+    const Range g = held0_;
+    const bool several = g.r0 == 0 && g.r1 == kMaxRows - 1 && g.c1 - g.c0 < kMaxCols - 1 && c >= g.c0 && c <= g.c1;  // all that were selected
+    moveFrom_ = several ? g.c0 : c;
+    moveCount_ = several ? g.c1 - g.c0 + 1 : 1;
+    if (several) selectRange(g, cur_.y(), c);
+    drag_ = MoveCols;
+    viewport()->setCursor(Qt::ClosedHandCursor);
+    dragTo(holdAt_);
+}
+void GridView::dropMove() {
+    drag_ = None;
+    if (scrollTimer_) { killTimer(scrollTimer_); scrollTimer_ = 0; }
+    viewport()->setCursor(Qt::ArrowCursor);
+    viewport()->update();
+}
 void GridView::dragTo(const QPoint& pt) {
     dragPos_ = pt;
     const int r = rowAt(std::max(pt.y(), headH())), c = colAt(std::max(pt.x(), headW()));
@@ -1206,6 +1256,14 @@ void GridView::dragTo(const QPoint& pt) {
             break;
         }
         case Lines: penTo(pt); viewport()->update(); break;
+        case MoveCols: {  // to the nearest edge between two columns
+            const bool after = pt.x() - xOf(c) > cols_.size(c) / 2;
+            const int edge = c + after;
+            moveTo_ = edge <= moveFrom_ ? edge : edge >= moveFrom_ + moveCount_ ? edge - moveCount_ : moveFrom_;
+            moveX_ = after ? xOf(c) + cols_.size(c) : xOf(c);
+            viewport()->update();
+            break;
+        }
         case SizeRow:
         case SizeCol:
             dragGuide_ = std::max(drag_ == SizeRow ? pt.y() : pt.x(), dragStart_ - dragSize_);
@@ -1238,21 +1296,39 @@ void GridView::mouseMoveEvent(QMouseEvent* e) {
                               : !editing_ && (cellButton().contains(pt) || (pt.y() < headH() && (typeIcon(colAt(pt.x())).contains(pt) || aboutIcon(colAt(pt.x())).contains(pt))) || ((e->modifiers() & Qt::ControlModifier) && overLink(pt))) ? Qt::PointingHandCursor : Qt::ArrowCursor);
         return;
     }
+    if (holdTimer_) {
+        if ((pt - holdAt_).manhattanLength() < QApplication::startDragDistance()) return;  // a hand is never quite still
+        endHold();
+    }
     dragTo(pt);
-    const QRect in = viewport()->rect().adjusted(headW(), headH(), 0, 0);
     const bool sizing = drag_ == SizeRow || drag_ == SizeCol;
-    if (!sizing && !in.contains(pt)) { if (!scrollTimer_) scrollTimer_ = startTimer(40); }
-    else if (scrollTimer_) { killTimer(scrollTimer_); scrollTimer_ = 0; }
+    const QRect in = scrollArea();
+    if (drag_ == MoveCols ? pt.x() >= in.left() && pt.x() <= in.right() : in.contains(pt)) { if (scrollTimer_) { killTimer(scrollTimer_); scrollTimer_ = 0; } return; }
+    if (!sizing && !scrollTimer_) scrollTimer_ = startTimer(40);
+}
+// Dragging past this area scrolls. Moving columns already does so near its sides, because a window can fill the screen.
+QRect GridView::scrollArea() const {
+    const int side = drag_ == MoveCols ? 24 : 0;
+    return viewport()->rect().adjusted(headW() + side, headH(), -side, 0);
 }
 void GridView::timerEvent(QTimerEvent* e) {
+    if (e->timerId() == holdTimer_) { lift(); return; }
     if (e->timerId() != scrollTimer_) return QAbstractScrollArea::timerEvent(e);
-    const QRect in = viewport()->rect().adjusted(headW(), headH(), 0, 0);
+    const QRect in = scrollArea();
     auto far = [](int v, int lo, int hi) { return v < lo ? v - lo : v > hi ? v - hi : 0; };
-    if (drag_ != Cols) if (const int d = far(dragPos_.y(), in.top(), in.bottom())) verticalScrollBar()->setValue(verticalScrollBar()->value() + d);
+    if (drag_ != Cols && drag_ != MoveCols) if (const int d = far(dragPos_.y(), in.top(), in.bottom())) verticalScrollBar()->setValue(verticalScrollBar()->value() + d);
     if (drag_ != Rows) if (const int d = far(dragPos_.x(), in.left(), in.right())) horizontalScrollBar()->setValue(horizontalScrollBar()->value() + d);
     dragTo(dragPos_);
 }
-void GridView::mouseReleaseEvent(QMouseEvent*) {
+void GridView::mouseReleaseEvent(QMouseEvent* e) {
+    if (drag_ == MoveCols) {
+        if (e->button() != Qt::LeftButton) return;
+        dropMove();
+        emit selectionDone();
+        if (moveTo_ != moveFrom_) emit moveRequested(moveFrom_, moveCount_, moveTo_);
+        return;
+    }
+    endHold();
     if (scrollTimer_) { killTimer(scrollTimer_); scrollTimer_ = 0; }
     const Drag d = drag_;
     drag_ = None;
@@ -1295,6 +1371,7 @@ void GridView::mouseReleaseEvent(QMouseEvent*) {
 void GridView::mouseDoubleClickEvent(QMouseEvent* e) {
     const QPoint pt = e->pos();
     if (e->button() != Qt::LeftButton) return;
+    endHold();
     drag_ = None;
     dragGuide_ = -1;
     for (int k = 0; k < 2; ++k) if (int line = borderAt(pt, k); line >= 0) { if (k) line = rowOf(line); emit autoFitRequested(k, line, line); return; }
@@ -1310,6 +1387,8 @@ void GridView::mouseDoubleClickEvent(QMouseEvent* e) {
 }
 void GridView::contextMenuEvent(QContextMenuEvent* e) {
     if (editing_) return;
+    endHold();
+    if (drag_ == MoveCols) { dropMove(); return; }
     if (e->reason() == QContextMenuEvent::Keyboard) { emit menuRequested(viewport()->mapToGlobal(cellRect(cur_.y(), cur_.x()).bottomLeft()), 0); return; }
     drag_ = None;
     if (formButton().contains(e->pos())) { emit formMenuRequested(e->globalPos()); return; }
@@ -1340,7 +1419,7 @@ bool GridView::viewportEvent(QEvent* e) {
         const int r = rowAt(h->pos().y()), c = colAt(h->pos().x());
         const auto& v = wb_->valueAt(sheet_, r, c);
         if (formButton().contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("Add a row with a form (row %1). Right-click to change the form").arg(formRow_ + 1), viewport(), formButton()); return true; }
-        if (h->pos().y() < headH() && typeIcon(c).contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("%1. %2Click to change it").arg(kindTitle(sh()->colType.at(c).kind), [](const std::string& s) { return s.empty() ? QString() : qs(s) + " "; }(sh()->colType.at(c).rulesText())), viewport(), typeIcon(c)); return true; }
+        if (h->pos().y() < headH() && typeIcon(c).contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("%1. %2Click to change it").arg(sh()->lookupCol(c) && !wb_->lookupText(sheet_, c).empty() ? tr("Lookup: %1").arg(qs(wb_->lookupText(sheet_, c))) : kindTitle(sh()->colType.at(c).kind), [](const std::string& s) { return s.empty() ? QString() : qs(s) + " "; }(sh()->colType.at(c).rulesText())), viewport(), typeIcon(c)); return true; }
         if (h->pos().y() < headH() && primaryIcon(c).contains(h->pos())) { QToolTip::showText(h->globalPos(), tr("Primary column: it names each row when another sheet links to this one"), viewport(), primaryIcon(c)); return true; }
         if (h->pos().x() >= headW() && h->pos().y() < headH()) {
             const auto t = sh()->colTitle.find(c);
@@ -1361,10 +1440,10 @@ bool GridView::viewportEvent(QEvent* e) {
         }
         if (h->pos().x() >= headW() && h->pos().y() >= headH() && !arr_.groupAt(lineAt(h->pos().y())) && v.isError() && !v.str().empty()) QToolTip::showText(h->globalPos(), qs(v.str()).toHtmlEscaped(), viewport(), cellRect(r, c));
         else if (const auto why = wb_->breaksAt(sheet_, r, c); why && h->pos().x() >= headW() && h->pos().y() >= headH() && !arr_.groupAt(lineAt(h->pos().y()))) QToolTip::showText(h->globalPos(), "<p style='white-space:pre-wrap'>" + qs(*why).toHtmlEscaped() + "</p>", viewport(), cellRect(r, c));
-        else if (const auto* t = sh()->typeAt(r, c); t && h->pos().x() >= headW() && h->pos().y() >= headH() && !arr_.groupAt(lineAt(h->pos().y())) && !v.isBlank()) {
+        else if (const auto* t = wb_->lookAt(sheet_, r, c); t && h->pos().x() >= headW() && h->pos().y() >= headH() && !arr_.groupAt(lineAt(h->pos().y())) && !v.isBlank()) {
             using cells::Kind;
             QString tip;
-            if (!t->fits(v)) tip = qs(wb_->wrongAt(sheet_, r, c).value_or(std::string()));
+            if (!t->fits(v)) tip = sh()->lookupCol(c) ? qs(v.isText() ? v.str() : std::string()).left(600) : qs(wb_->wrongAt(sheet_, r, c).value_or(std::string()));
             else if (t->kind == Kind::Email || t->kind == Kind::Url) tip = tr("%1\nCtrl+click to open").arg(qs(v.str()));
             else if (t->kind == Kind::Link) {
                 const QString sheet = qs(wb_->sheetName(t->target));
@@ -1410,6 +1489,7 @@ int GridView::edge(int r, int c, int dr, int dc) const {
 }
 void GridView::keyPressEvent(QKeyEvent* e) {
     if (!sh()) return;
+    if (drag_ == MoveCols) { if (e->key() == Qt::Key_Escape) dropMove(); return; }
     const bool shift = e->modifiers() & Qt::ShiftModifier, ctrl = e->modifiers() & Qt::ControlModifier;
     const QPoint at = shift ? end_ : cur_;
     int dr = 0, dc = 0;
@@ -1555,7 +1635,7 @@ void GridView::autoFit(bool rows, int from, int to, bool growOnly) {
         const QFontMetrics fm(fontFor(st));
         const QString t = qs(wb_->display(sheet_, r, c));
         int& n = need[rows ? r : c];
-        if (const auto* type = s->typeAt(r, c); type && (x.value.isText() || type->kind == cells::Kind::Link) && !x.value.isError()) {
+        if (const auto* type = wb_->lookAt(sheet_, r, c); type && (x.value.isText() || type->kind == cells::Kind::Link) && !x.value.isError()) {
             const int width = cols_.size(c);
             if (type->picks() || type->kind == cells::Kind::Link) {
                 std::vector<std::string> names;

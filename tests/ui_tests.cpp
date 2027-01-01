@@ -578,6 +578,7 @@ private slots:
         { Workbook b; std::string e; const QString copy = d.filePath("copy.cells"); QVERIFY(w->workbook().saveCopy(ss(copy), &e)); QPointer<MainWindow> o = MainWindow::openWorkbook(copy); QVERIFY(o); QVERIFY(o->grid()->arranged()); QCOMPARE(o->grid()->arrangement().matching, 4); QCOMPARE(o->findChild<QToolButton*>("filterButton")->text(), "Filtered by Status"); o->close(); }
         w->activateWindow(); QTest::qWait(50); g()->setFocus();
         w->workbook().addSheet("Two"); w->goTo("Two"); QCOMPARE(lines(), "all"); w->goTo("Sheet1!A1"); QCOMPARE(lines(), "1 3 6 8 10");
+        QVERIFY(w->workbook().flush());  // before its folder goes away
     }
     void groupRows() {
         tasks();
@@ -1898,6 +1899,113 @@ private slots:
         QCOMPARE(qs(b.sheet(s)->colTitle.at(4)), QString("Cost")); QCOMPARE(b.rowColumnsAt(s), 5);
         // A chart page and a form leave them out
         for (auto& q : defaultForm(b, s).items) QVERIFY(!b.sheet(s)->filledCol(q.col));
+    }
+    void moveColumns() {
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        int c = 0; for (auto* n : {"Product", "Price", "Count", "Total", "Kind"}) b.setColumnTitle(s, c++, n);
+        QApplication::clipboard()->setText("Desk lamp\t24.5\t2\t\tLighting\nNotebook\t3.2\t10\t\tPaper\nPen\t1.5\t12\t\tWriting"); w->goTo("A1"); w->paste(false);
+        put("D1", "=B1*C1"); b.fill(s, {0, 3, 0, 3}, {0, 3, 2, 3}); b.setColumnType(s, 4, b.suggestType(s, 4, Kind::Select)); g()->refresh();
+        auto order = [&] { QString t; for (int c = 0; c < 8; ++c) { const auto& m = b.sheet(s)->colTitle; const auto i = m.find(c); t += i == m.end() ? "-" : qs(i->second).left(2); } return t; };
+        auto top = [&](int c, double part = 0.5) { const QRect q = g()->headerRect(c); return QPoint(q.left() + int(q.width() * part), q.center().y()); };
+        auto undo = [&] { g()->setFocus(); QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); };
+        auto press = [&](int c) { QTest::mousePress(vp(), Qt::LeftButton, {}, top(c)); };
+        auto hold = [&](int c) { press(c); QTRY_COMPARE(vp()->cursor().shape(), Qt::ClosedHandCursor); };
+        auto drop = [&](QPoint p) { QTest::mouseMove(vp(), p); QTest::mouseRelease(vp(), Qt::LeftButton, {}, p); };
+        const QString was = "PrCoToKi";
+        QCOMPARE(order(), "Pr" + was + "---");
+        // The header's menu
+        auto menu = [&](const QString& name, bool enabled) {
+            bool found = false;
+            QTimer::singleShot(50, this, [&] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; for (auto* a : m->actions()) if (a->objectName() == name) { found = a->isEnabled() == enabled; if (enabled) a->trigger(); break; } m->close(); });
+            emit g()->menuRequested(vp()->mapToGlobal(QPoint(300, 10)), 2);
+            return found;
+        };
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, top(1)); QVERIFY(menu("moveRight", true)); QCOMPARE(order(), QString("PrCoPrToKi---")); QCOMPARE(g()->selection().c0, 2); QCOMPARE(g()->selection().c1, 2); QCOMPARE(input(1, 3), QString("=C2*B2")); QCOMPARE(shown(1, 3), QString("32"));
+        QCOMPARE(w->findChild<QLabel*>("message")->text(), QString("Column Price moved"));
+        QVERIFY(menu("moveLeft", true)); QCOMPARE(order(), "Pr" + was + "---"); QCOMPARE(g()->selection().c0, 1); undo(); undo(); QCOMPARE(order(), "Pr" + was + "---");
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, top(0)); QVERIFY(menu("moveLeft", false));
+        g()->selectRange({0, 0, kMaxRows - 1, kMaxCols - 1}, 0, 0); QVERIFY(menu("moveRight", false));
+        // Past a hidden column
+        b.setSize(s, false, 2, 2, 0); g()->refresh(); QTest::mouseClick(vp(), Qt::LeftButton, {}, top(1)); QVERIFY(menu("moveRight", true)); QCOMPARE(order(), QString("PrCoToPrKi---")); undo(); undo(); g()->refresh();
+        // Dragging at once selects, as before
+        press(1); QTest::mouseMove(vp(), top(2)); drop(top(3)); QCOMPARE(order(), "Pr" + was + "---"); QCOMPARE(g()->selection().c0, 1); QCOMPARE(g()->selection().c1, 3);
+        // Holding first moves the column that is under the mouse
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, top(6));
+        hold(4); QTest::mouseMove(vp(), top(3)); QTest::mouseMove(vp(), top(1, 0.3)); shot("move-column"); drop(top(1, 0.3));
+        QCOMPARE(order(), QString("PrKiPrCoTo---")); QCOMPARE(g()->selection().c0, 1); QCOMPARE(input(0, 4), QString("=C1*D1")); QCOMPARE(b.sheet(s)->colType.at(1).kind, Kind::Select); QVERIFY(vp()->cursor().shape() != Qt::ClosedHandCursor); undo(); QCOMPARE(order(), "Pr" + was + "---");
+        hold(0); drop(top(2, 0.8)); QCOMPARE(order(), QString("PrCoPrToKi---")); QCOMPARE(shown(0, 2), QString("Desk lamp")); undo();
+        // To either side of itself, and with Esc, nothing moves
+        const auto step = b.lastChange();
+        hold(2); drop(top(3, 0.2)); hold(2); drop(top(1, 0.8)); hold(2); drop(top(2)); QCOMPARE(b.lastChange(), step);
+        hold(2); QTest::mouseMove(vp(), top(0, 0.2)); QTest::keyClick(g(), Qt::Key_Escape); drop(top(0, 0.2)); QCOMPARE(b.lastChange(), step); QCOMPARE(order(), "Pr" + was + "---");
+        // Several that are selected go together
+        press(1); QTest::mouseMove(vp(), top(2)); QTest::mouseRelease(vp(), Qt::LeftButton, {}, top(2));
+        QTest::qWait(QApplication::doubleClickInterval() + 20); hold(2); QCOMPARE(g()->selection().c0, 1); drop(top(4, 0.9)); QCOMPARE(order(), QString("PrToKiPrCo---")); QCOMPARE(g()->selection().c0, 3); QCOMPARE(g()->selection().c1, 4); QCOMPARE(input(2, 1), QString("=D3*E3"));
+        QCOMPARE(w->findChild<QLabel*>("message")->text(), QString("2 columns moved")); undo();
+        // Near the edge the sheet scrolls along
+        hold(1); QTest::mouseMove(vp(), QPoint(vp()->width() - 5, 10)); QTRY_VERIFY(g()->horizontalScrollBar()->value() > 60); QTest::keyClick(g(), Qt::Key_Escape); QCOMPARE(b.lastChange(), step);
+        QTest::mouseRelease(vp(), Qt::LeftButton, {}, QPoint(300, 10)); g()->horizontalScrollBar()->setValue(0);
+        // A formula that now covers other columns is mentioned
+        put("G1", "=SUM(B1:C1)"); QTest::mouseClick(vp(), Qt::LeftButton, {}, top(2)); QVERIFY(menu("moveRight", true)); QVERIFY(w->findChild<QLabel*>("message")->text().contains("1 formula now has another answer"));
+        // Two quick clicks still rename
+        QTest::qWait(QApplication::doubleClickInterval() + 20); QTest::mouseDClick(vp(), Qt::LeftButton, {}, top(1)); QVERIFY(g()->titleEditor()->isVisible()); QTest::qWait(350); QVERIFY(vp()->cursor().shape() != Qt::ClosedHandCursor); QTest::keyClick(g()->titleEditor(), Qt::Key_Escape);
+    }
+    void lookupColumns() {
+        Workbook& b = w->workbook();
+        const int o = sheet(), p = b.addSheet("Products");
+        auto names = [&](int id, std::initializer_list<const char*> l) { int c = 0; for (auto* n : l) b.setColumnTitle(id, c++, n); };
+        names(p, {"Product", "Price", "Kind", "In stock", "Website", "Notes"});
+        g()->refresh(); w->goTo("Products!A1"); QApplication::clipboard()->setText("Desk lamp\t24.5\tLighting\tTRUE\tlamps.example.com\tWarm white\nNotebook\t3.2\tPaper\tTRUE\tpaper.example.com\t\nPen\t1.5\tWriting\tFALSE\t\tBlue\nMarker\t2.75\tWriting\tTRUE\t\t"); w->paste(false);
+        b.setColumnType(p, 1, b.suggestType(p, 1, Kind::Currency)); b.setColumnType(p, 2, b.suggestType(p, 2, Kind::Select)); b.setColumnType(p, 3, b.suggestType(p, 3, Kind::Checkbox)); b.setColumnType(p, 4, b.suggestType(p, 4, Kind::Url));
+        w->goTo("Sheet1!A1"); names(o, {"Order", "Product", "Count"});
+        QApplication::clipboard()->setText("1001\tPen\t12\n1002\tDesk lamp\t1\n1003\tNotebook\t5\n1004\t\t2\n1005\tMarker\t4"); w->paste(false);
+        auto save = [&](const char* n) { QTest::qWait(30); if (const auto at = qEnvironmentVariable("CELLS_SHOTS"); !at.isEmpty()) w->findChild<QDialog*>(n)->grab().save(at + "/" + n + "-lookup.png"); };
+        auto gone = [&] { QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); w->activateWindow(); QTest::qWait(20); g()->setFocus(); };
+        // A lookup needs a link first
+        w->editColumn(3); auto* d = w->findChild<QDialog*>("columnDialog"); d->findChild<QComboBox*>("columnKind")->setCurrentIndex(int(Kind::Lookup));
+        QVERIFY(d->findChild<QLabel*>("columnNote")->text().contains("no link column yet")); QVERIFY(!d->findChild<QPushButton*>("columnSave")->isEnabled()); d->reject(); gone();
+        // Making a link, with two columns along with it
+        w->editColumn(1); d = w->findChild<QDialog*>("columnDialog"); d->findChild<QComboBox*>("columnKind")->setCurrentIndex(int(Kind::Link));
+        auto* l = d->findChild<QListWidget*>("lookupPicks"); QVERIFY(l->isVisible()); QCOMPARE(l->count(), 5); QCOMPARE(l->item(0)->text(), QString("Price"));
+        l->item(0)->setCheckState(Qt::Checked); l->item(1)->setCheckState(Qt::Checked); save("columnDialog");
+        d->findChild<QPushButton*>("columnSave")->click(); gone();
+        QCOMPARE(shown(0, 2), QString("$1.50")); QCOMPARE(shown(1, 3), QString("Lighting")); QCOMPARE(shown(0, 4), QString("12")); QCOMPARE(shown(3, 2), QString());
+        // More of them from the header's menu, in one step
+        w->goTo("B1"); QTest::mouseClick(vp(), Qt::LeftButton, {}, QPoint(g()->cellRect(0, 1).center().x(), 10));
+        bool found = false;
+        QTimer::singleShot(100, this, [&] { auto* m = qobject_cast<QMenu*>(QApplication::activePopupWidget()); if (!m) return; for (auto* a : m->actions()) if (a->objectName() == "addLookups") { found = true; a->trigger(); break; } m->close(); });
+        emit g()->menuRequested(vp()->mapToGlobal(QPoint(g()->cellRect(0, 1).center().x(), 10)), 2);
+        QVERIFY(found); d = w->findChild<QDialog*>("lookupDialog"); QVERIFY(d); l = d->findChild<QListWidget*>("lookupPicks");
+        QCOMPARE(l->item(0)->checkState(), Qt::Checked); QVERIFY(!(l->item(0)->flags() & Qt::ItemIsEnabled)); QVERIFY(!d->findChild<QPushButton*>("lookupAdd")->isEnabled());
+        l->item(2)->setCheckState(Qt::Checked); l->item(3)->setCheckState(Qt::Checked); save("lookupDialog");
+        d->findChild<QPushButton*>("lookupAdd")->click(); gone();
+        QCOMPARE(qs(b.sheet(o)->colTitle.at(4)), QString("In stock")); QCOMPARE(g()->col(), 4); QCOMPARE(shown(1, 5), QString("lamps.example.com")); QCOMPARE(shown(0, 6), QString("12"));
+        b.setSize(o, false, 5, 5, 170); b.setColumnTitle(o, 7, "Total"); put("H1", "=C1*G1"); QCOMPARE(shown(0, 7), QString("18"));
+        b.fill(o, {0, 7, 0, 7}, {0, 7, 4, 7}); w->goTo("C2"); g()->refresh(); shot("lookup-columns");
+        // Nobody types in them, or ticks their boxes
+        w->goTo("C1"); QTest::keyClick(g(), Qt::Key_9); QVERIFY(!g()->editing()); QTest::keyClick(g(), Qt::Key_Delete); QCOMPARE(shown(0, 2), QString("$1.50"));
+        QTest::mouseDClick(vp(), Qt::LeftButton, {}, g()->cellRect(0, 3).center()); QVERIFY(!g()->editing() && !w->findChild<CellPopup*>());
+        click(0, 4); QCOMPARE(shown(0, 4), QString("FALSE")); w->goTo("E1"); QTest::keyClick(g(), Qt::Key_Space); QVERIFY(!g()->editing()); QCOMPARE(shown(0, 4), QString("FALSE"));
+        // They follow the other sheet
+        w->goTo("Products!B3"); type("2"); w->goTo("Sheet1!C1"); QCOMPARE(shown(0, 2), QString("$2.00")); QCOMPARE(shown(0, 7), QString("24"));
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(b.display(o, 0, 2), std::string("$1.50"));
+        w->goTo("Sheet1!C1");
+        // Another column to show
+        w->editColumn(2); d = w->findChild<QDialog*>("columnDialog"); QCOMPARE(d->findChild<QComboBox*>("lookupLink")->count(), 1); QCOMPARE(d->findChild<QComboBox*>("lookupShow")->currentText(), QString("Price")); QVERIFY(!d->findChild<QWidget*>("columnRequired")->isVisible()); QTest::qWait(30);
+        if (const auto at = qEnvironmentVariable("CELLS_SHOTS"); !at.isEmpty()) d->grab().save(at + "/lookup-type.png");
+        d->findChild<QComboBox*>("lookupShow")->setCurrentText("Notes"); d->findChild<QPushButton*>("columnSave")->click(); gone(); QCOMPARE(shown(0, 2), QString("Blue")); QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(shown(0, 2), QString("$1.50"));
+        // Taking the link away says what happens
+        w->editColumn(1); d = w->findChild<QDialog*>("columnDialog"); d->findChild<QComboBox*>("columnKind")->setCurrentIndex(int(Kind::Text)); QVERIFY(d->findChild<QLabel*>("columnNote")->text().contains("4 lookup columns go through this link")); d->reject(); gone();
+        // A page shows them but doesn't change them, and a form doesn't ask for them
+        { const Page page = newPage(b, PageKind::Details, o); std::set<int> on; for (auto& i : page.items) on.insert(i.col); QVERIFY(on.count(2) && on.count(3)); }
+        for (auto& q : defaultForm(b, o).items) QVERIFY(!b.sheet(o)->filledCol(q.col));
+        // The assistant
+        AiTools t; t.wb = &b; t.sheet = [o] { return o; }; t.change = [&](const std::function<void()>& fn) { b.begin(); fn(); b.commit(); return true; };
+        bool bad = false;
+        t.run("set_column", {{"column", "I"}, {"type", "lookup"}, {"link_column", "B"}, {"show_column", "F"}, {"title", "Remarks"}}, &bad); QVERIFY(!bad); QCOMPARE(shown(0, 8), QString("Blue"));
+        QVERIFY(t.run("set_column", {{"column", "J"}, {"type", "lookup"}, {"link_column", "A"}}, &bad).contains("link column")); QVERIFY(bad);
+        QVERIFY(t.run("describe_workbook", {}, &bad).contains("type lookup, shows Price in Products, through Product, read only"));
     }
     void columnRules() {
         QApplication::clipboard()->setText("Bolt\t5\tann@example.com\nNut\t\tbob@other.org\nSaw\t700\t");

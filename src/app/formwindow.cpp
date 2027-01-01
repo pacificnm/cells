@@ -934,14 +934,16 @@ void FormWindow::editColumn(int c, bool add) {
         const Sheet* s = wb_->sheet(sheet_);
         if (!s) return;
         const auto now = s->colType.find(c);
-        const ColumnType t = d->type();
+        ColumnType t = d->type();
+        auto more = d->lookups();
         const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
         change_([&] {
-            if (add) c = wb_->openColumn(sheet_, c);
+            if (add) c = makeColumn(*wb_, sheet_, c, t, more);
             wb_->setColumnTitle(sheet_, c, ss(d->title()));
             wb_->setColumnAbout(sheet_, c, ss(d->about()));
             if (!same) wb_->setColumnType(sheet_, c, t, d->renamed());
             if (d->primary()) wb_->setPrimary(sheet_, c);
+            wb_->addLookups(sheet_, c, more);
         });
         sync();
         if (add && !wb_->sheet(sheet_)->filledCol(c)) addQuestion(c);

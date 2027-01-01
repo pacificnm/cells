@@ -435,6 +435,7 @@ MainWindow::MainWindow() {
             else wb_->setSize(grid_->sheet(), rows, a, b, px);
         });
     });
+    connect(grid_, &GridView::moveRequested, this, &MainWindow::moveColumns);
     connect(grid_, &GridView::titleRequested, this, [this](int c, const QString& t) {
         int at = c;
         change([&] { if (!t.trimmed().isEmpty()) at = wb_->openColumn(grid_->sheet(), c); wb_->setColumnTitle(grid_->sheet(), at, ss(t)); });
@@ -1389,6 +1390,23 @@ void MainWindow::tabMenu(const QPoint& at) {
     m.addAction(tr("Delete"), this, [=, this] { removeSheet(id); })->setEnabled(tabs_->count() > 1);
     m.exec(tabs_->mapToGlobal(at));
 }
+void MainWindow::moveColumns(int from, int count, int to) {
+    if (!commitEdit()) return;
+    const int id = grid_->sheet(), row = grid_->row(), into = std::clamp(grid_->col() - from, 0, count - 1);
+    const QString name = qs(columnLabel(*wb_, id, from));
+    bool done = false;
+    int changed = 0;
+    change([&] { done = wb_->moveColumns(id, from, count, to, &changed); });
+    if (!done) return;
+    grid_->selectRange({0, to, kMaxRows - 1, to + count - 1}, row, to + into);
+    const int down = grid_->verticalScrollBar()->value();
+    grid_->scrollTo(row, to + count - 1);
+    grid_->scrollTo(row, to);
+    grid_->verticalScrollBar()->setValue(down);
+    const QString what = count > 1 ? tr("%1 columns moved").arg(count) : tr("Column %1 moved").arg(name);
+    if (!changed) say(what);
+    else say(what + ". " + (changed == 1 ? tr("1 formula now has another answer, because of the new order.") : tr("%1 formulas now have another answer, because of the new order.").arg(changed)));
+}
 void MainWindow::lines(bool rows, bool insert, bool below) {
     if (!commitEdit()) return;
     const Range g = grid_->selection();
@@ -1560,6 +1578,7 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
         const auto t = types.find(g.c0);
         m.addAction(t == types.end() || t->second.kind == Kind::Any ? tr("Column type...") : tr("Column type: %1...").arg(kindTitle(t->second.kind)), this, [this, g] { editColumn(g.c0); });
         m.addAction(wb_->sheet(grid_->sheet())->colAbout.count(g.c0) ? tr("Edit description...") : tr("Add description..."), this, [this, g] { editColumn(g.c0, true); })->setObjectName("columnDescription");
+        if (t != types.end() && t->second.kind == Kind::Link && wb_->sheet(t->second.target)) m.addAction(tr("Add lookup columns..."), this, [this, g] { addLookups(g.c0); })->setObjectName("addLookups");
         const bool first = wb_->sheet(grid_->sheet())->primary == g.c0;
         auto* key = m.addAction(first ? tr("Primary column") : tr("Make this the primary column"), this, [this, g] {
             change([&] { wb_->setPrimary(grid_->sheet(), g.c0); });
@@ -1593,6 +1612,16 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
     }
     if (area != 1) {
         const int n = g.c1 - g.c0 + 1;
+        if (area == 2) {  // one place, past any hidden columns
+            const int before = grid_->stepCol(g.c0, -1), after = grid_->stepCol(g.c1, 1);
+            auto* left = m.addAction(n == 1 ? tr("Move left") : tr("Move %1 columns left").arg(n), this, [=, this] { moveColumns(g.c0, n, before); });
+            left->setObjectName("moveLeft");
+            left->setEnabled(before < g.c0);
+            auto* right = m.addAction(n == 1 ? tr("Move right") : tr("Move %1 columns right").arg(n), this, [=, this] { moveColumns(g.c0, n, after - n + 1); });
+            right->setObjectName("moveRight");
+            right->setEnabled(after > g.c1);
+            m.addSeparator();
+        }
         m.addAction(n == 1 ? tr("Insert column to the left") : tr("Insert %1 columns to the left").arg(n), this, [this] { lines(false, true); });
         m.addAction(n == 1 ? tr("Delete column") : tr("Delete %1 columns").arg(n), this, [this] { lines(false, false); });
     }
@@ -1715,7 +1744,8 @@ void MainWindow::editColumn(int c, bool about) {
     auto* d = new ColumnDialog(this, *wb_, id, c);
     d->setAttribute(Qt::WA_DeleteOnClose);
     connect(d, &QDialog::accepted, this, [this, d, id, c]() mutable {
-        const ColumnType t = d->type();
+        ColumnType t = d->type();
+        auto more = d->lookups();
         const Sheet* s = wb_->sheet(id);
         if (!s) return;
         const auto now = s->colType.find(c);
@@ -1724,19 +1754,35 @@ void MainWindow::editColumn(int c, bool about) {
         int left = 0;
         const int was = c;
         change([&] {
-            if (!same || !d->title().trimmed().isEmpty() || !d->about().isEmpty()) c = wb_->openColumn(id, c);
+            if (!same || !d->title().trimmed().isEmpty() || !d->about().isEmpty()) c = makeColumn(*wb_, id, c, t, more);
             wb_->setColumnTitle(id, c, ss(d->title()));
             wb_->setColumnAbout(id, c, ss(d->about()));
             if (!same) left = wb_->setColumnType(id, c, t, d->renamed());
             if (d->primary()) wb_->setPrimary(id, c);
+            wb_->addLookups(id, c, more);
         });
         if (c != was && grid_->sheet() == id) grid_->select(grid_->row(), c);
-        if (!same) say(left ? (left == 1 ? tr("1 cell doesn't fit or breaks a rule and was left as it is") : tr("%1 cells don't fit or break a rule and were left as they are").arg(left))
+        if (!more.empty()) say(more.size() == 1 ? tr("Added 1 lookup column") : tr("Added %1 lookup columns").arg(more.size()));
+        else if (!same) say(left ? (left == 1 ? tr("1 cell doesn't fit or breaks a rule and was left as it is") : tr("%1 cells don't fit or break a rule and were left as they are").arg(left))
                             : t.kind == Kind::Any ? tr("Column %1 can hold anything again").arg(qs(columnLabel(*wb_, id, c))) : tr("Column %1 is now: %2").arg(qs(columnLabel(*wb_, id, c)), kindTitle(t.kind)));
         else if (const std::string now = columnAbout(*wb_, id, c); now != had) say((now.empty() ? tr("Took away the description of column %1") : tr("Saved the description of column %1")).arg(qs(columnLabel(*wb_, id, c))));
     });
     d->open();
     if (about) d->editAbout();
+}
+void MainWindow::addLookups(int c) {
+    if (!commitEdit() || findChild<LookupDialog*>()) return;
+    const int id = grid_->sheet();
+    auto* d = new LookupDialog(this, *wb_, id, c);
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    connect(d, &QDialog::accepted, this, [this, d, id, c] {
+        std::vector<int> at;
+        change([&] { at = wb_->addLookups(id, c, d->lookups()); });
+        if (at.empty()) { say(tr("There is no room for more columns")); return; }
+        if (grid_->sheet() == id) grid_->select(grid_->row(), at.front());
+        say(at.size() == 1 ? tr("Added 1 lookup column") : tr("Added %1 lookup columns").arg(at.size()));
+    });
+    d->open();
 }
 void MainWindow::setHere(int id, int r, int c, const std::function<void()>& fn) {
     if (!wb_ || !wb_->sheet(id) || !commitEdit()) return;
@@ -1755,6 +1801,7 @@ bool MainWindow::openCell(const QString& typed, bool typing) {
     if (!t) return false;
     const Cell& x = wb_->sheet(id)->at(r, c);
     // In the first of the columns at the end, and where the row is empty, typing moves them along
+    if (t->kind == Kind::Lookup) { lookupHint(id, c); return true; }
     if (t->filled() && !x.value.isBlank() && (!typing || c != wb_->rowColumnsAt(id))) { say(tr("Cells fills in this column by itself")); return true; }
     if (x.formula || x.spilled || (typing && typed.startsWith('='))) return false;
     auto put = [this, id, r, c](Value v, const std::string& rich = {}) {
@@ -1815,9 +1862,14 @@ bool MainWindow::openCell(const QString& typed, bool typing) {
     b->openAt(b->where());
     return true;
 }
+void MainWindow::lookupHint(int id, int c) {
+    const QString from = qs(wb_->lookupText(id, c));
+    say(from.isEmpty() ? tr("This lookup has nothing to show. Choose another column in Column type") : tr("This shows %1. Change it there").arg(from));
+}
 void MainWindow::tick(int r, int c) {
     if (!commitEdit()) return;
     const int id = grid_->sheet();
+    if (wb_->sheet(id)->lookupCol(c)) { lookupHint(id, c); return; }
     const Sheet* s = wb_->sheet(id);
     if (s->at(r, c).formula || s->at(r, c).spilled) { say(tr("A formula works out this box, so it can't be checked by hand")); return; }
     const Value now = s->at(r, c).value;
@@ -1837,7 +1889,7 @@ void MainWindow::goToRow(int id, int row) {
     if (s) goTo(qs(quoteSheet(s->name) + "!" + cellName(row < 0 ? s->nameRows : row, s->primary)));
 }
 void MainWindow::openLink(int r, int c) {
-    const ColumnType* t = wb_->typeAt(grid_->sheet(), r, c);
+    const ColumnType* t = wb_->lookAt(grid_->sheet(), r, c);
     if (t && t->kind == Kind::Link) { if (grid_->linkRow >= 0) goToRow(t->target, grid_->linkRow); return; }
     const std::string to = t ? linkOf(t->kind, wb_->display(grid_->sheet(), r, c)) : std::string();
     if (!to.empty() && !QDesktopServices::openUrl(QUrl(qs(to)))) say(tr("Nothing on this computer opens %1").arg(qs(to)));
@@ -1915,6 +1967,7 @@ void MainWindow::showSelection() {
     redo_->setEnabled(wb_->canRedo());
     message_->setText({});
     if (const auto k = wb_->filledBy(id, r, c)) say(tr("Filled in by the formula in %1").arg(qs(cellName(keyRow(*k), keyCol(*k)))));
+    else if (const std::string from = wb_->sheet(id)->lookupCol(c) ? wb_->lookupText(id, c) : std::string(); !from.empty()) say(tr("Shows %1").arg(qs(from)));
     else if (const auto why = wb_->wrongAt(id, r, c)) say(tr("%1: %2").arg(qs(cellName(r, c)), qs(*why)));
     statTimer_->start();
 }
