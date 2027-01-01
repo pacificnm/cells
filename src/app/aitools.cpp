@@ -76,7 +76,7 @@ const QJsonArray& AiTools::list() {
         tool("change_rows_or_columns", "Inserts or deletes entire rows or columns. References in formulas are adjusted.",
              {{"sheet", sheet}, {"action", oneOf({"insert", "delete"}, "What to do.")}, {"kind", oneOf({"rows", "columns"}, "What to insert or delete.")},
               {"at", ::text("The first row number or column letter. New ones go before it.")}, {"count", whole("How many. 1 if left out.")}}, {"action", "kind", "at"}),
-        tool("set_column", "Changes a column's title in the header, its description, its width or its type. The title is the column's name and shows instead of the letter. Formulas still use the letter. A type decides how cells show and are edited: select and multi_select show colored tags from a list of options (several options in one cell are written with commas between them), checkbox shows TRUE and FALSE as a box, currency, percent, whole_number and decimal show numbers the same way in the whole column, and link holds the name of a row in another sheet, as written in that sheet's primary column.",
+        tool("set_column", "Changes a column's title in the header, its description, its width or its type. The title is the column's name and shows instead of the letter. Formulas still use the letter. A type decides how cells show and are edited: select and multi_select show colored tags from a list of options (several options in one cell are written with commas between them), checkbox shows TRUE and FALSE as a box, currency, percent, whole_number and decimal show numbers the same way in the whole column, and link holds the name of a row in another sheet, as written in that sheet's primary column. Cells fills in created, created_by, last_modified and modified_by by itself: every sheet has them at the end, nothing can be written in them, and new columns go before them.",
              {{"sheet", sheet}, {"column", ::text("Column letter.")}, {"title", ::text("The title. \"\" takes it away.")}, {"width", whole("In pixels.")},
               {"description", ::text("Words that say what the column is for, shown when a person points at the header. \"\" takes them away.")},
               {"type", oneOf(kinds(), "What the column holds. text is a single line, kept exactly as written. any takes the type away.")},
@@ -318,6 +318,7 @@ QString AiTools::write(const QJsonObject& in) {
     QStringList bad;
     int written = 0;
     change([&] {
+        if (g.c0 <= wb->rowColumnsAt(p.sheet)) wb->makeRoom(p.sheet, g.c1);
         for (int i = 0; i < rows.size(); ++i) {
             const QJsonArray row = rows[i].toArray();
             for (int j = 0; j < row.size(); ++j) {
@@ -336,7 +337,7 @@ QString AiTools::write(const QJsonObject& in) {
     int marked = 0;
     for (int r = g.r0; r <= g.r1; ++r) for (int c = g.c0; c <= g.c1; ++c) if (const auto why = wb->wrongAt(p.sheet, r, c); why && ++marked <= 10) wrong << qs(cellName(r, c)) + ": " + qs(*why);
     if (marked) o += QString("\n%1 cells don't fit their column's type or rules and are marked: ").arg(marked) + wrong.join(" ");
-    if (!bad.isEmpty()) o += QString("\nNot written, because of a mistake in the formula: ") + bad.mid(0, 10).join("; ");
+    if (!bad.isEmpty()) o += QString("\nNot written: ") + bad.mid(0, 10).join("; ");
     return o;
 }
 QString AiTools::fill(const QJsonObject& in) {
@@ -455,7 +456,8 @@ QString AiTools::lines(const QJsonObject& in) {
     return QString("Done. Cells after them have moved, so their addresses are different now.");
 }
 QString AiTools::columnSettings(const QJsonObject& in) {
-    const int id = sheetOf(in), c = column(in["column"]);
+    const int id = sheetOf(in), asked = column(in["column"]);
+    int c = asked;
     const bool looks = in.contains("currency_symbol") || in.contains("decimals") || in.contains("negative"), links = in.contains("link_to") || in.contains("several_links");
     const bool rules = in.contains("required") || in.contains("min") || in.contains("max") || in.contains("must_look_right") || in.contains("only_domains");
     if (!in.contains("title") && !in.contains("description") && !in.contains("width") && !in.contains("type") && !in.contains("options") && !in.contains("primary") && !looks && !links && !rules) throw QString("Give a title, a description, a width or a type.");
@@ -501,13 +503,15 @@ QString AiTools::columnSettings(const QJsonObject& in) {
     int left = 0;
     if (in.contains("width") && (in["width"].toInt() < 10 || in["width"].toInt() > 2000)) throw QString("The width has to be between 10 and 2000 pixels.");
     change([&] {
+        if (in.contains("title") || in.contains("description") || in.contains("type")) c = wb->openColumn(id, c);
         if (in.contains("title")) wb->setColumnTitle(id, c, ss(in["title"].toString()));
         if (in.contains("description")) wb->setColumnAbout(id, c, ss(in["description"].toString()));
         if (in.contains("width")) wb->setSize(id, false, c, c, in["width"].toInt());
         if (in["primary"].toBool()) wb->setPrimary(id, c);
         if (in.contains("type") || in.contains("options") || looks || links || rules) left = wb->setColumnType(id, c, t);
     });
-    return left ? QString("Done. %1 cells don't fit the type or break a rule. They were left as they were, and marked.").arg(left) : QString("Done.");
+    const QString moved = c == asked ? QString() : QString(" It is column %1, before the columns that Cells fills in.").arg(qs(colName(c)));
+    return moved.isEmpty() && left ? QString("Done. %1 cells don't fit the type or break a rule. They were left as they were, and marked.").arg(left) : "Done." + moved;
 }
 QString AiTools::sheets(const QJsonObject& in) {
     const QString action = in["action"].toString(), name = in["name"].toString().trimmed();

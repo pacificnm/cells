@@ -465,7 +465,7 @@ SummaryText summarize(const Workbook& wb, int id, const int* rows, int count, in
 
 ColumnKind columnKind(const Workbook& wb, int id, int col) {
     const Sheet* s = wb.sheet(id);
-    if (s) if (const auto t = s->colType.find(col); t != s->colType.end() && t->second.kind != Kind::Any) return t->second.kind == Kind::Date ? ColumnKind::Date : t->second.kind == Kind::Checkbox ? ColumnKind::Bool : t->second.numeric() ? ColumnKind::Number : ColumnKind::Text;
+    if (s) if (const auto t = s->colType.find(col); t != s->colType.end() && t->second.kind != Kind::Any) return t->second.dated() ? ColumnKind::Date : t->second.kind == Kind::Checkbox ? ColumnKind::Bool : t->second.numeric() ? ColumnKind::Number : ColumnKind::Text;
     int n = 0, nums = 0, dates = 0, bools = 0;
     if (s) for (int r = s->nameRows, e = s->colRowBound(col); r < e && n < 1000; ++r) {
         const Value& v = s->at(r, col).value;
@@ -521,6 +521,17 @@ int columnsInUse(const Workbook& wb, int id) {
     if (!s->colType.empty()) n = std::max(n, s->colType.rbegin()->first + 1);
     return n;
 }
+bool anyColumns(const Workbook& wb, int id) {
+    const int n = columnsInUse(wb, id);
+    const Sheet* s = wb.sheet(id);
+    for (int c = 0; c < n; ++c) {
+        if (s->filledCol(c)) continue;
+        bool used = s->colTitle.count(c) || s->colAbout.count(c) || s->colType.count(c);
+        if (!used) s->each({0, c, kMaxRows - 1, c}, [&](int, int, const Cell& x) { used = used || !x.value.isBlank() || x.formula; });
+        if (used) return true;
+    }
+    return false;
+}
 std::string columnLabel(const Workbook& wb, int id, int col) {
     const std::string t = columnTitle(wb, id, col);
     return t.empty() ? colName(col) : t;
@@ -535,6 +546,7 @@ NamesGuess guessNames(const Workbook& wb, int id, bool marked) {
     bool look = s->freezeRows == r + 1, kinds = false;
     int data = 0, unnamed = 0;  // columns with something under the first row, and those without a name
     for (int c = u.c0; c <= u.c1; ++c) {
+        if (s->filledCol(c)) continue;
         const Cell &x = s->at(r, c), &next = s->at(r + 1, c);
         int below = 0, words = 0;
         s->each({r + 1, c, std::min(u.r1, r + 1000), c}, [&](int, int, const Cell& y) { if (!y.value.isBlank()) { ++below; words += y.value.isText(); } });

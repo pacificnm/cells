@@ -12,6 +12,7 @@ kept in one SQLite file. Version 0.19.
 - Column types: single and multiple select with colors, long text with formatting, dates with a calendar,
   checkboxes, phone numbers, email addresses, web addresses, currency, percentages, whole and decimal
   numbers, and links to the rows of another sheet
+- Created, Created By, Last Modified and Modified By in every sheet, filled in by Cells
 - Column titles of your own in place of the letters (double-click a column header). Row 1 is a row like any other, and
   any row of names can become the titles (right-click its number)
 - An assistant that answers questions about the workbook and makes changes, with Claude, OpenAI, Gemini,
@@ -35,7 +36,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.19.1_amd64.deb
+    sudo apt install ./cells_0.20.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -189,6 +190,23 @@ formula can be linked to, but links don't follow it when the answer changes.
 - **Email, URL**: Ctrl+click, or the button in the cell, opens them. Only web and email addresses are ever opened.
 
 Formulas work in typed columns too.
+
+### Who added a row, and when
+
+Every sheet has four columns that Cells fills in: **Created**, **Created By**, **Last Modified** and **Modified By**. The
+names come from your profile. Filters, groups, sorting, formulas and charts work with them like with any other column, but
+nobody can type over them, and forms don't ask for them.
+
+- They stay after your own columns. Typing or pasting into the first of them, or to the right of them, moves them along.
+  So does giving a column on their right a title or a type.
+- A change is something typed, pasted, filled or cleared in the row. Formatting, sorting, moving rows and a formula's new
+  answer are not. Undo takes the change back here too. An empty row has no history.
+- The columns can be hidden or deleted like others. Rows are recorded anyway, so **Insert > Row history columns**, or
+  choosing the type for a column of your own, brings everything back.
+- A workbook from before 0.20 gets the columns when you open it. Cells doesn't know who added its rows or when, so those
+  cells stay empty until somebody changes the row, which fills in the last two. Rows from Excel count as added when they were imported.
+- A sheet doesn't get them by itself if a formula refers to whole rows of it. To turn them off for new and older sheets, use **File > Preferences**.
+- The name is saved as it was at the time. It is what the profile says, not proof of who it was.
 
 ### Rules
 

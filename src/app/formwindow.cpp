@@ -802,6 +802,7 @@ void FormWindow::fillColumns() {
     int formulas = 0;
     for (int c = 0, n = std::min(columnsInUse(*wb_, sheet_), 1000); c < n; ++c) {
         if (used.count(c)) continue;
+        if (wb_->sheet(sheet_)->filledCol(c)) continue;  // Cells fills it in
         if (worksItOut(*wb_, sheet_, c)) { ++formulas; continue; }
         FormItem q;
         q.col = c;
@@ -929,20 +930,21 @@ void FormWindow::editColumn(int c, bool add) {
     flush();
     auto* d = new ColumnDialog(this, *wb_, sheet_, c);
     d->setAttribute(Qt::WA_DeleteOnClose);
-    connect(d, &QDialog::accepted, this, [this, d, c, add] {
+    connect(d, &QDialog::accepted, this, [this, d, c, add]() mutable {
         const Sheet* s = wb_->sheet(sheet_);
         if (!s) return;
         const auto now = s->colType.find(c);
         const ColumnType t = d->type();
         const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
         change_([&] {
+            if (add) c = wb_->openColumn(sheet_, c);
             wb_->setColumnTitle(sheet_, c, ss(d->title()));
             wb_->setColumnAbout(sheet_, c, ss(d->about()));
             if (!same) wb_->setColumnType(sheet_, c, t, d->renamed());
             if (d->primary()) wb_->setPrimary(sheet_, c);
         });
         sync();
-        if (add) addQuestion(c);
+        if (add && !wb_->sheet(sheet_)->filledCol(c)) addQuestion(c);
     });
     d->open();
 }

@@ -11,7 +11,7 @@
 
 namespace cells {
 
-static const char* const kNames[kKindCount] = {"any", "text", "select", "multi_select", "long_text", "date", "checkbox", "phone", "email", "url", "currency", "percent", "whole_number", "decimal", "link"};
+static const char* const kNames[kKindCount] = {"any", "text", "select", "multi_select", "long_text", "date", "checkbox", "phone", "email", "url", "currency", "percent", "whole_number", "decimal", "link", "created", "created_by", "last_modified", "modified_by"};
 const char* kindName(Kind k) { return kNames[int(k)]; }
 bool kindFromName(const std::string& s, Kind& out) {
     for (int i = 0; i < kKindCount; ++i) if (s == kNames[i]) { out = Kind(i); return true; }
@@ -214,7 +214,7 @@ static std::optional<bool> readTick(const std::string& text) {
     return {};
 }
 Value ColumnType::convert(const Value& v, const std::string& shown) const {
-    if (v.isBlank() || v.isError() || kind == Kind::Any) return v;
+    if (v.isBlank() || v.isError() || kind == Kind::Any || filled()) return v;
     if (kind == Kind::Date) {
         if (v.isText()) if (const auto d = readDay(v.str())) return Value::number(*d);
         return v;
@@ -246,7 +246,7 @@ Value ColumnType::convert(const Value& v, const std::string& shown) const {
 }
 Value ColumnType::read(const std::string& typed) const {
     if (typed.empty()) return {};
-    if (kind == Kind::Any) return parseInput(typed).value;
+    if (kind == Kind::Any || filled()) return parseInput(typed).value;
     const std::string t = typed[0] == '\'' ? typed.substr(1) : typed;
     if (t.empty()) return {};
     const Value v = convert(Value::text(t), t);
@@ -254,7 +254,7 @@ Value ColumnType::read(const std::string& typed) const {
     return v;
 }
 bool ColumnType::fits(const Value& v) const {
-    if (v.isBlank() || kind == Kind::Any) return true;
+    if (v.isBlank() || kind == Kind::Any || filled()) return true;
     if (v.isError()) return false;
     if (looks() && rules.loose) return true;
     switch (kind) {
@@ -403,7 +403,8 @@ Value ColumnType::order(const Value& v) const {
 void ColumnType::tidy() {
     if (!picks()) options.clear();
     if (kind != Kind::Link) { target = 0; many = false; }
-    if (numeric()) setLook(look()); else if (kind != Kind::Date && kind != Kind::Phone) format.clear();
+    if (numeric()) setLook(look()); else if (!dated() && kind != Kind::Phone) format.clear();
+    if (filled()) { rules = {}; if (dated() && !isDateFormat(format)) format = "m/d/yyyy h:mm AM/PM"; }
     if (kind == Kind::Date && !isDateFormat(format)) format = "m/d/yyyy";
     if (!looks()) rules.loose = false;
     if (kind != Kind::Email && kind != Kind::Url) rules.domains.clear();

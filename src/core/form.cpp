@@ -100,7 +100,7 @@ Form defaultForm(const Workbook& wb, int id) {
     f.title = s->name;
     for (int c = 0, n = columnsInUse(wb, id); c < n && f.items.size() < 200; ++c) {
         const auto hidden = s->colSize.find(c);
-        if ((hidden != s->colSize.end() && !hidden->second) || worksItOut(wb, id, c)) continue;
+        if ((hidden != s->colSize.end() && !hidden->second) || s->filledCol(c) || worksItOut(wb, id, c)) continue;
         bool used = !columnTitle(wb, id, c).empty() || s->colAbout.count(c) || s->colType.count(c);
         if (!used) s->each({s->nameRows, c, kMaxRows - 1, c}, [&](int, int, const Cell& x) { used = used || !x.value.isBlank(); });
         if (!used) continue;

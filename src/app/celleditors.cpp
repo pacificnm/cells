@@ -26,7 +26,8 @@ using namespace cells;
 QString kindTitle(Kind k) {
     static const char* const n[kKindCount] = {QT_TRANSLATE_NOOP("Kind", "Anything"), QT_TRANSLATE_NOOP("Kind", "Single line text"), QT_TRANSLATE_NOOP("Kind", "Single select"), QT_TRANSLATE_NOOP("Kind", "Multiple select"), QT_TRANSLATE_NOOP("Kind", "Long text"),
         QT_TRANSLATE_NOOP("Kind", "Date"), QT_TRANSLATE_NOOP("Kind", "Checkbox"), QT_TRANSLATE_NOOP("Kind", "Phone number"), QT_TRANSLATE_NOOP("Kind", "Email"), QT_TRANSLATE_NOOP("Kind", "URL"),
-        QT_TRANSLATE_NOOP("Kind", "Currency"), QT_TRANSLATE_NOOP("Kind", "Percent"), QT_TRANSLATE_NOOP("Kind", "Whole number"), QT_TRANSLATE_NOOP("Kind", "Decimal number"), QT_TRANSLATE_NOOP("Kind", "Link to another sheet")};
+        QT_TRANSLATE_NOOP("Kind", "Currency"), QT_TRANSLATE_NOOP("Kind", "Percent"), QT_TRANSLATE_NOOP("Kind", "Whole number"), QT_TRANSLATE_NOOP("Kind", "Decimal number"), QT_TRANSLATE_NOOP("Kind", "Link to another sheet"),
+        QT_TRANSLATE_NOOP("Kind", "Created"), QT_TRANSLATE_NOOP("Kind", "Created by"), QT_TRANSLATE_NOOP("Kind", "Last modified"), QT_TRANSLATE_NOOP("Kind", "Modified by")};
     return QCoreApplication::translate("Kind", n[int(k)]);
 }
 QString calcTitle(Calc c, ColumnKind k, bool brief) {
@@ -48,7 +49,7 @@ QString calcTitle(Calc c, ColumnKind k, bool brief) {
     return t(full[int(c)]);
 }
 QString kindIcon(Kind k) {
-    static const char* const n[kKindCount] = {"kany", "ktext", "kselect", "kmulti", "klong", "kdate", "kcheck", "kphone", "kmail", "klink", "kmoney", "kpercent", "kwhole", "kdecimal", "krows"};
+    static const char* const n[kKindCount] = {"kany", "ktext", "kselect", "kmulti", "klong", "kdate", "kcheck", "kphone", "kmail", "klink", "kmoney", "kpercent", "kwhole", "kdecimal", "krows", "kcreated", "kcreatedby", "kmodified", "kmodifiedby"};
     return n[int(k)];
 }
 

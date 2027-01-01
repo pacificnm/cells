@@ -29,6 +29,16 @@ struct Cell {
     bool operator==(const Cell& o) const { return spilled == o.spilled && formula == o.formula && style == o.style && value == o.value && (rich == o.rich || (rich && o.rich && *rich == *o.rich)); }
 };
 
+// Who added a row and last changed it, and when. A row from before 0.20 has nothing until somebody changes it.
+struct RowLog {
+    using Name = std::shared_ptr<const std::string>;
+    int64_t made = 0, changed = 0;  // seconds since 1970, UTC; 0: not known
+    Name by, changedBy;
+    bool empty() const { return !made && !changed && !by && !changedBy; }
+    static bool same(const Name& a, const Name& b) { return a == b || (a && b && *a == *b); }
+    bool operator==(const RowLog& o) const { return made == o.made && changed == o.changed && same(by, o.by) && same(changedBy, o.changedBy); }
+};
+
 struct Style {
     std::string font;    // empty: the default
     int size = 0;        // points, 0: the default
@@ -82,6 +92,12 @@ public:
     const ColumnType* typeAt(int r, int c) const;  // nothing for nameRows, and nothing for a column that can hold anything
     const ColumnType* rulesAt(int r, int c) const; // the column's type if it has rules, also when it can hold anything
     bool rowUsed(int r) const;
+    bool filledCol(int c) const { const auto i = colType.find(c); return i != colType.end() && i->second.filled(); }
+    bool rowHeld(int r) const;          // whether a person put something in the row
+    const RowLog& logAt(int r) const;
+    void setLog(int r, RowLog l);
+    int logBound() const { return int(logs_.size()) * kBlock; }
+    static void diffLogs(const Sheet& a, const Sheet& b, const std::function<void(int, const RowLog&)>& fn);  // rows that differ, as they are in b
     int styleAt(int r, int c) const;    // the cell's own style, or its row's or column's
 
     // Calls fn(r, c, cell) for every stored cell in the range, down each column in turn.
@@ -103,6 +119,8 @@ public:
 
 private:
     std::vector<std::vector<std::shared_ptr<Block>>> cols_;
+    using Logs = std::array<RowLog, kBlock>;
+    std::vector<std::shared_ptr<Logs>> logs_;
 };
 
 }  // namespace cells

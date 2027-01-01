@@ -11,8 +11,8 @@
 
 namespace cells {
 
-enum class Kind : uint8_t { Any, Text, Select, MultiSelect, LongText, Date, Checkbox, Phone, Email, Url, Currency, Percent, Whole, Decimal, Link };
-constexpr int kKindCount = 15;
+enum class Kind : uint8_t { Any, Text, Select, MultiSelect, LongText, Date, Checkbox, Phone, Email, Url, Currency, Percent, Whole, Decimal, Link, Created, CreatedBy, Modified, ModifiedBy };
+constexpr int kKindCount = 19;
 const char* kindName(Kind k);  // as saved in the file
 bool kindFromName(const std::string& s, Kind& out);
 
@@ -59,7 +59,9 @@ struct ColumnType {
     bool operator==(const ColumnType&) const = default;
 
     bool picks() const { return kind == Kind::Select || kind == Kind::MultiSelect; }
-    bool textual() const { return kind != Kind::Any && kind != Kind::Date && kind != Kind::Checkbox && !numeric(); }  // cells hold text
+    bool filled() const { return kind >= Kind::Created; }  // Cells fills it in by itself, from RowLog
+    bool dated() const { return kind == Kind::Date || kind == Kind::Created || kind == Kind::Modified; }
+    bool textual() const { return kind != Kind::Any && !dated() && kind != Kind::Checkbox && !numeric(); }  // cells hold text
     bool numeric() const { return kind == Kind::Currency || kind == Kind::Percent || kind == Kind::Whole || kind == Kind::Decimal; }
     NumberLook look() const;             // from the format
     void setLook(const NumberLook& l);   // into the format

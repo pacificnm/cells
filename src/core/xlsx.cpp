@@ -950,7 +950,12 @@ bool isExcelFile(const std::string& path) {
 bool importExcel(const std::string& path, Workbook& wb, ImportReport& rep, std::string* error, bool titles) {
     rep = {};
     Importer im(wb, rep);
-    if (im.run(path, titles)) return true;
+    const bool columns = wb.rowColumns;
+    wb.rowColumns = false;  // not until everything has its place
+    const bool ok = im.run(path, titles);
+    wb.rowColumns = columns;
+    if (ok && columns) for (int id : std::vector<int>(wb.order())) wb.addRowColumns(id);
+    if (ok) return true;
     if (error) *error = im.error;
     return false;
 }

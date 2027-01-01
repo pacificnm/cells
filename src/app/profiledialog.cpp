@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QBuffer>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -21,6 +22,7 @@
 #include "coltype.h"
 #include "parts.h"
 #include "theme.h"
+#include "workbook.h"
 
 using namespace cells;
 
@@ -29,9 +31,10 @@ using namespace cells;
 static QString documents() { return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation); }
 static bool same(const QString& a, const QString& b) { return QDir::cleanPath(a) == QDir::cleanPath(b); }
 QString Prefs::standardFolder() { return QDir::cleanPath(documents() + "/My Cells"); }
+static void sign();
 // Only the way to the folder is kept outside it
 QString Prefs::folder() { const QString f = QSettings().value("folder").toString(); return f.isEmpty() ? standardFolder() : f; }
-void Prefs::setFolder(const QString& f) { QSettings s; if (same(f, standardFolder())) s.remove("folder"); else s.setValue("folder", QDir::cleanPath(f)); }
+void Prefs::setFolder(const QString& f) { QSettings s; if (same(f, standardFolder())) s.remove("folder"); else s.setValue("folder", QDir::cleanPath(f)); sign(); }
 QString Prefs::file(const QString& folder) { return folder + "/profile.db"; }
 // A folder of the person's own isn't made again: it may be on a drive that isn't there right now
 static bool there(QString* why) {
@@ -48,10 +51,14 @@ static bool save(const Profile* p, const Settings& s, QString* why) {
     if (why) *why = qs(e);
     return false;
 }
-static Settings settingsOf(const AppView& v) { return {{"view.theme", std::to_string(v.theme)}, {"view.zoom", std::to_string(qRound(v.zoom * 100))}, {"view.panel", ss(v.side)}}; }
+static Settings settingsOf(const AppView& v) { return {{"view.theme", std::to_string(v.theme)}, {"view.zoom", std::to_string(qRound(v.zoom * 100))}, {"view.panel", ss(v.side)}, {"sheet.row_columns", v.rowColumns ? "1" : "0"}}; }
+// The name that goes on a person's changes
+static void sign() { Profile p; if (Prefs::profile(p, nullptr)) Workbook::person = trim(p.name); }
 bool Prefs::start(QString* why) {
     if (!there(why)) return false;
-    return QFile::exists(file(folder())) || setView(view(), why);
+    const bool ok = QFile::exists(file(folder())) || setView(view(), why);
+    sign();
+    return ok;
 }
 AppView Prefs::view() {
     AppView v;
@@ -65,6 +72,7 @@ AppView Prefs::view() {
         number("view.zoom", z);
         v.zoom = std::clamp(z, 50, 300) / 100.0;
         if (const QString x = qs(s["view.panel"]); x == "functions" || x == "assistant") v.side = x;
+        v.rowColumns = s["sheet.row_columns"] != "0";
     }
     if (v.theme < 0 || v.theme > 2) v.theme = 0;
     return v;
@@ -78,7 +86,7 @@ bool Prefs::profile(Profile& p, QString* why) {
     if (why) *why = qs(e);
     return false;
 }
-bool Prefs::setProfile(const Profile& p, QString* why) { return save(&p, {}, why); }
+bool Prefs::setProfile(const Profile& p, QString* why) { if (!save(&p, {}, why)) return false; Workbook::person = trim(p.name); return true; }
 
 // ---- the profile ----
 
@@ -269,6 +277,13 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, const AppView& now) : FitD
     standard_ = push(tr("&Use My Cells in Documents"), "standardFolder");
     v->addWidget(standard_, 0, Qt::AlignLeft);
     v->addSpacing(10);
+    v->addWidget(words(tr("Sheets"), "formHead"));
+    columns_ = new QCheckBox(tr("&Row history columns in every sheet"));
+    columns_->setObjectName("rowColumns");
+    columns_->setChecked(now.rowColumns);
+    v->addWidget(columns_);
+    v->addWidget(words(tr("Created, Created By, Last Modified and Modified By. Turning this off leaves the sheets that have them as they are."), "muted"));
+    v->addSpacing(10);
     v->addWidget(words(tr("View"), "formHead"));
     auto pick = [&](const QString& t, const char* name) { auto* b = new QComboBox; b->setObjectName(name); v->addWidget(label(t, b)); v->addWidget(b); return b; };
     theme_ = pick(tr("&Appearance"), "viewTheme");
@@ -308,7 +323,7 @@ void PreferencesDialog::setFolder(const QString& f) {
     moves_->setVisible(!same(folder_, Prefs::folder()));
     tell(note_, {});
 }
-AppView PreferencesDialog::view() const { return {theme_->currentIndex(), zoom_->currentData().toInt() / 100.0, side_->currentData().toString()}; }
+AppView PreferencesDialog::view() const { return {theme_->currentIndex(), zoom_->currentData().toInt() / 100.0, side_->currentData().toString(), columns_->isChecked()}; }
 void PreferencesDialog::accept() {
     QString why;
     const bool moves = !same(folder_, Prefs::folder());
@@ -339,6 +354,7 @@ void PreferencesDialog::accept() {
             if (zoom_->findData(qRound(v.zoom * 100)) < 0) zoom_->addItem({}, qRound(v.zoom * 100));
             zoom_->setCurrentIndex(zoom_->findData(qRound(v.zoom * 100)));
             side_->setCurrentIndex(std::max(0, side_->findData(v.side)));
+            columns_->setChecked(v.rowColumns);
             QDialog::accept();
             return;
         }

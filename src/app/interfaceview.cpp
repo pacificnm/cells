@@ -134,7 +134,7 @@ void NewPageDialog::show_() {
     link_->setVisible(has && !over);
     if (!named_) name_->setText(over ? tr("Overview") : kind() == PageKind::Calendar ? tr("%1 calendar").arg(sheet_->currentText()) : kind() == PageKind::Dashboard ? tr("%1 dashboard").arg(sheet_->currentText()) : sheet_->currentText());
     QString why;
-    if (!over && !columnsInUse(wb_, sheet())) why = tr("This sheet is empty so far.");
+    if (!over && !anyColumns(wb_, sheet())) why = tr("This sheet is empty so far.");
     else if (kind() == PageKind::Calendar && cells::newPage(wb_, PageKind::Calendar, sheet()).dateCol < 0) why = tr("This sheet has no date column yet. You can choose one later.");
     note_->setText(why);
     note_->setVisible(!why.isEmpty());
@@ -481,7 +481,7 @@ void InterfaceView::duplicate(int id) {
 
 // ---- the page ----
 
-bool InterfaceView::adds(const Page& p) const { return p.adds && wb_->sheet(p.sheet) && columnsInUse(*wb_, p.sheet) > 0; }
+bool InterfaceView::adds(const Page& p) const { return p.adds && wb_->sheet(p.sheet) && anyColumns(*wb_, p.sheet); }
 void InterfaceView::buildPage() {
     const QPoint kept = head_ && head_->findChild<QScrollArea*>("overviewScroll") ? QPoint(0, head_->findChild<QScrollArea*>("overviewScroll")->verticalScrollBar()->value()) : QPoint();
     const bool turned = calendar_ && drawn_.id == page_ && now() && drawn_.span == now()->span;
@@ -921,7 +921,7 @@ void InterfaceView::sideForRows(QVBoxLayout* v, const Page& p) {
         return b;
     };
     const auto any = [](int) { return true; };
-    const auto dates = [&](int c) { return formType(*wb_, p.sheet, c).kind == Kind::Date; };
+    const auto dates = [&](int c) { return formType(*wb_, p.sheet, c).dated(); };
     const auto picks = [&](int c) { const auto t = s->colType.find(c); return t != s->colType.end() && t->second.kind == Kind::Select; };
     if (p.kind == PageKind::Calendar) {
         column(tr("Date"), "faceDate", p.dateCol, {}, dates, [](Page& p, int c) { p.dateCol = c; });
