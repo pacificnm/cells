@@ -26,7 +26,7 @@ using cells::kMaxRows;
 using cells::Range;
 using cells::Style;
 
-void Axis::set(const std::map<int, int>& sizes, int def, int count, double zoom) {
+void Pixels::set(const std::map<int, int>& sizes, int def, int count, double zoom) {
     def_ = def; count_ = count; zoom_ = zoom;
     idx_.clear(); size_.clear(); extra_.assign(1, 0);
     for (auto [i, s] : sizes) {
@@ -35,15 +35,15 @@ void Axis::set(const std::map<int, int>& sizes, int def, int count, double zoom)
         extra_.push_back(extra_.back() + size_.back() - scaled(def_));
     }
 }
-int Axis::size(int i) const {
+int Pixels::size(int i) const {
     const auto it = std::lower_bound(idx_.begin(), idx_.end(), i);
     return it != idx_.end() && *it == i ? size_[it - idx_.begin()] : scaled(def_);
 }
-qint64 Axis::pos(int i) const {
+qint64 Pixels::pos(int i) const {
     const auto k = std::lower_bound(idx_.begin(), idx_.end(), i) - idx_.begin();
     return qint64(i) * scaled(def_) + extra_[k];
 }
-int Axis::at(qint64 p) const {
+int Pixels::at(qint64 p) const {
     int lo = 0, hi = count_ - 1;
     while (lo < hi) {
         const int m = lo + (hi - lo + 1) / 2;
@@ -502,7 +502,7 @@ std::vector<QRect> GridView::rowRects(const Range& g) const {
 void GridView::updateBars() {
     const auto* s = sh();
     const int vw = viewport()->width() - headW(), vh = viewport()->height() - headH();
-    auto setup = [](QScrollBar* b, const Axis& a, int used, int cur, int view, int line) {
+    auto setup = [](QScrollBar* b, const Pixels& a, int used, int cur, int view, int line) {
         const int shown = a.at(qint64(b->value()) + view);
         const int last = std::min(a.count() - 1, std::max({used + 50, cur + 20, shown + 20}));
         b->setRange(0, int(std::max<qint64>(0, a.pos(last) + a.size(last) - view)));
@@ -797,7 +797,7 @@ void GridView::drawBorders(QPainter& p, int r0, int c0, int r1, int c1, bool fr,
     const auto* s = sh();
     const Theme& th = Theme::current();
     // The rows and columns that show, and one more on each side: the edges they share are drawn here too
-    auto shown = [](const Axis& a, int from, int to) {
+    auto shown = [](const Pixels& a, int from, int to) {
         std::vector<int> v;
         int k = from - 1;
         for (int n = 0; k >= 0 && !a.size(k) && n < 5000; ++n) --k;
@@ -1074,7 +1074,7 @@ QRect GridView::fillHandle() const {
 int GridView::borderAt(const QPoint& pt, bool rows) const {
     if (rows ? pt.x() >= headW() || pt.y() < headH() : pt.y() >= headH() || pt.x() < headW()) return -1;
     const int at = rows ? pt.y() : pt.x();
-    const Axis& a = rows ? rows_ : cols_;
+    const Pixels& a = rows ? rows_ : cols_;
     const int k = rows ? lineAt(at) : colAt(at);
     if (rows && rowOf(k) < 0) return -1;
     const int start = rows ? yLine(k) : xOf(k);

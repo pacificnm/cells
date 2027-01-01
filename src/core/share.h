@@ -100,7 +100,7 @@ public:
     std::function<Workbook*(const std::string& file)> open;
     std::function<void(bool functions)> changed;
     std::function<void()> people;
-    std::function<void(const std::string& message, bool over)> problem;  // over: no use trying again
+    std::function<void(const std::string& message, bool over)> problem;  // over: no use trying again. If not, it needs a new connection
     std::function<void(int cells)> lost;  // typed where somebody else deleted the row or column
 
     void setMyself(const std::string& name) { name_ = name; }

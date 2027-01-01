@@ -214,6 +214,8 @@ public:
     int64_t clockOffset = 0;                    // seconds that the clock of the host is ahead
     bool shared() const { return shared_; }
     void share() { shared_ = true; }            // from here on undo takes back only what was done here
+    bool readOnly = false;                      // steps are taken back at once, but for filters and groups
+    std::function<void()> refused;              // after that happened
 
 private:
     friend class Storage;
@@ -246,6 +248,8 @@ private:
     void apply(const Delta& d, How how, int* lost);
     Delta delta(const Step& s, bool backward);
     void tell(const Step& s);
+    bool onlyViews(const Step& s) const;
+    bool refuse(std::vector<Step>& from);
     Step finish();  // instead of commit(), for changes that were worked out elsewhere
     int takeBack(std::vector<Step>& from, std::vector<Step>& to);
     int newSheetId();

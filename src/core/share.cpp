@@ -283,8 +283,16 @@ void Workbook::apply(const Delta& d, How how, int* lost) {
         std::vector<int> there;
         if (o.kind != LineOp::Insert) for (int k = 0; k < o.count; ++k) if (const int p = at(o.at + k, limit); p >= 0) there.push_back(p);
         if (o.kind == LineOp::Insert) {
+            // Some can be there still, when they weren't taken away because somebody had filled them in
+            std::vector<Axis::Run> missing;
+            n.count = 0;
+            for (auto& r : ids) for (int64_t k = 0; k < r.count; ++k) {
+                if (std::any_of((o.rows ? s->rowIds : s->colIds)->runs.begin(), (o.rows ? s->rowIds : s->colIds)->runs.end(), [&](auto& x) { return r.id + k >= x.id && r.id + k < x.id + x.count; })) continue;
+                if (!missing.empty() && missing.back().id + missing.back().count == r.id + k) ++missing.back().count; else missing.push_back({r.id + k, 1});
+                ++n.count;
+            }
             n.at = next(o.at);
-            if (n.at < limit) runOp(n, &ids);
+            if (n.at < limit && n.count) runOp(n, &missing);
         } else if (o.kind == LineOp::Delete) {
             if (const auto part = d.sheets.find(o.sheet); how == How::Undo && part != d.sheets.end()) {
                 // Lines that somebody else has filled in since stay
@@ -1071,8 +1079,8 @@ void ShareGuest::take(const std::string& change) {
         busy_ = false;
         session_.clear();
         pending_.clear();
-        connected();  // starts again with the whole workbook
-        ready_ = false;
+        ready_ = flying_ = false;
+        problem("This copy no longer matched the shared workbook, so Cells is fetching it again.", false);
         return;
     }
     agreed_ = wb_->state();

@@ -10,7 +10,7 @@
 #include "workbook.h"
 
 // Where rows or columns are, in pixels, when only some have a custom size.
-class Axis {
+class Pixels {
 public:
     void set(const std::map<int, int>& sizes, int def, int count, double zoom);
     int size(int i) const;
@@ -200,7 +200,7 @@ private:
     int sheet_ = 0;
     std::map<int, std::pair<QRect, QPoint>> memory_;  // each sheet's selection and scroll position
     QPoint cur_{0, 0}, anchor_{0, 0}, end_{0, 0};
-    Axis rows_, cols_;  // rows_ counts lines
+    Pixels rows_, cols_;  // rows_ counts lines
     cells::Arrangement arr_;
     std::optional<cells::GroupLine> menuGroup_;
     int menuCol_ = 0;

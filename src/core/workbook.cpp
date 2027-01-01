@@ -284,6 +284,7 @@ void Workbook::commit() {
     for (auto& [id, snap] : s.sheets) if (!s.focus || sheet(id)) s.focus = id;
     s.axesAfter = axes();
     s.id = ++stepId_;
+    if (readOnly && !onlyViews(s)) { apply(s, false); if (refused) refused(); return; }
     undo_.push_back(std::move(s));
     if (undo_.size() > 200) undo_.erase(undo_.begin());
     redo_.clear();
@@ -312,8 +313,26 @@ int Workbook::apply(const Step& s, bool forward) {
     save();
     return s.focus && sheet(s.focus) ? s.focus : s.sheets.empty() && !structure ? 0 : order_.front();
 }
+bool Workbook::onlyViews(const Step& s) const {
+    if (s.orderBefore != s.orderAfter || s.scriptsBefore != s.scriptsAfter || !(s.facesBefore == s.facesAfter) || !(s.reportsBefore == s.reportsAfter)) return false;
+    for (auto& [id, snap] : s.sheets) {
+        if (!snap.before || !snap.after) return false;
+        Sheet was = *snap.before;
+        was.view = snap.after->view;
+        bool same = was.sameLayout(*snap.after) && was.name == snap.after->name;
+        if (same) Sheet::diff(was, *snap.after, [&](int, int, const Cell&, const Cell&) { same = false; });
+        if (!same) return false;
+    }
+    return true;
+}
+// Whether the next step to take back may not be
+bool Workbook::refuse(std::vector<Step>& from) {
+    if (!readOnly || onlyViews(from.back())) return false;
+    if (refused) refused();
+    return true;
+}
 int Workbook::undo() {
-    if (undo_.empty()) return 0;
+    if (undo_.empty() || refuse(undo_)) return 0;
     if (shared_) return takeBack(undo_, redo_);
     redo_.push_back(std::move(undo_.back()));
     undo_.pop_back();
@@ -338,7 +357,7 @@ void Workbook::joinLast() {
     s.id = last.id;
 }
 int Workbook::redo() {
-    if (redo_.empty()) return 0;
+    if (redo_.empty() || refuse(redo_)) return 0;
     if (shared_) return takeBack(redo_, undo_);
     undo_.push_back(std::move(redo_.back()));
     redo_.pop_back();
