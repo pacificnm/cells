@@ -98,14 +98,14 @@ static void eachEdit(const Sheet& was, const Sheet& now, const std::function<voi
 }
 static bool sameLayout(const Sheet& a, const Sheet& b) {  // but for filters and groups
     return a.name == b.name && a.rowSize == b.rowSize && a.colSize == b.colSize && a.rowStyle == b.rowStyle && a.colStyle == b.colStyle && a.colTitle == b.colTitle && a.colAbout == b.colAbout && a.colType == b.colType &&
-           a.primary == b.primary && a.freezeRows == b.freezeRows && a.freezeCols == b.freezeCols && a.nameRows == b.nameRows && a.forms == b.forms;
+           a.primary == b.primary && a.freezeRows == b.freezeRows && a.freezeCols == b.freezeCols && a.nameRows == b.nameRows && a.forms == b.forms && a.sync == b.sync;
 }
 static std::shared_ptr<Sheet> withoutCells(const Sheet& s, bool view) {
     auto n = std::make_shared<Sheet>();
     n->id = s.id; n->name = s.name;
     n->rowSize = s.rowSize; n->colSize = s.colSize; n->rowStyle = s.rowStyle; n->colStyle = s.colStyle;
     n->colTitle = s.colTitle; n->colAbout = s.colAbout; n->colType = s.colType; n->primary = s.primary;
-    n->freezeRows = s.freezeRows; n->freezeCols = s.freezeCols; n->nameRows = s.nameRows; n->forms = s.forms;
+    n->freezeRows = s.freezeRows; n->freezeCols = s.freezeCols; n->nameRows = s.nameRows; n->forms = s.forms; n->sync = s.sync;
     if (view) n->view = s.view;
     return n;
 }
@@ -439,6 +439,7 @@ void Workbook::apply(const Delta& d, How how, int* lost) {
             one(a.freezeRows, b.freezeRows, s.freezeRows); one(a.freezeCols, b.freezeCols, s.freezeCols); one(a.nameRows, b.nameRows, s.nameRows);
             if (a.name != b.name && (!mineOnly || s.name == a.name)) s.name = name(b.name, id);
             if (!(a.forms == b.forms)) { s.forms = b.forms; remapForms(s.forms, col); }
+            if (!(a.sync == b.sync) && (!mineOnly || s.sync == a.sync)) { s.sync = b.sync; std::map<int, std::string> to; for (auto& [c, n] : b.sync.cols) if (const int x = col(c); x >= 0) to[x] = n; s.sync.cols = std::move(to); }
             if (!p.listed && !(a.view == b.view)) { s.view = b.view; s.view.remap(col); }
         }
         std::vector<CellEdit> own;
@@ -904,7 +905,7 @@ std::string shortName(const std::string& s) {
     if (n.size() > 100) { n.resize(100); while (!n.empty() && (n.back() & 0xC0) == 0x80) n.pop_back(); if (!n.empty() && (n.back() & 0x80)) n.pop_back(); }
     return n.empty() ? "Someone" : n;
 }
-constexpr int kProtocol = 1, kSheetIds = 20;
+constexpr int kProtocol = 2, kSheetIds = 20;
 }  // namespace
 
 ShareHost::ShareHost(Workbook& wb) : wb_(wb), session_(randomName()) {

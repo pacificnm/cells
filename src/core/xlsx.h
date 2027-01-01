@@ -27,7 +27,8 @@ struct ImportReport {
 
 bool isExcelFile(const std::string& path);  // by its name, including kinds that can't be imported
 // `wb` has to be new, with no file yet. On failure it is left unusable and *error says why.
-// With `titles`, a row of names at the top of a sheet becomes its column titles.
-bool importExcel(const std::string& path, Workbook& wb, ImportReport& report, std::string* error, bool titles = true);
+// With `titles`, a row of names at the top of a sheet becomes its column titles. With `answers`, formulas are only the
+// answers that the file has for them.
+bool importExcel(const std::string& path, Workbook& wb, ImportReport& report, std::string* error, bool titles = true, bool answers = false);
 
 }  // namespace cells

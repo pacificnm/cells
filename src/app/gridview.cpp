@@ -1526,7 +1526,7 @@ bool GridView::viewportEvent(QEvent* e) {
             if (const std::string about = cells::columnAbout(*wb_, sheet_, c); !about.empty()) {
                 const QString name = t == sh()->colTitle.end() ? tr("Column %1").arg(qs(cells::colName(c))) : tr("Column %1: %2").arg(qs(cells::colName(c)), qs(t->second));
                 QToolTip::showText(h->globalPos(), "<p><b>" + name.toHtmlEscaped() + "</b></p>" + aboutTip(about), viewport(), headerRect(c));
-            } else if (t != sh()->colTitle.end()) QToolTip::showText(h->globalPos(), tr("Column %1: %2").arg(qs(cells::colName(c)), qs(t->second)).toHtmlEscaped(), viewport(), headerRect(c));
+            } else if (t != sh()->colTitle.end()) QToolTip::showText(h->globalPos(), (tr("Column %1: %2").arg(qs(cells::colName(c)), qs(t->second)) + (sh()->sync.cols.count(c) ? tr(". It comes from the file, as %1").arg(qs(sh()->sync.cols.at(c))) : QString())).toHtmlEscaped(), viewport(), headerRect(c));
             else QToolTip::showText(h->globalPos(), tr("Double-click to give column %1 a title").arg(qs(cells::colName(c))), viewport(), headerRect(c));
             return true;
         }

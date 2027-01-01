@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.28.
+kept in one SQLite file. Version 0.29.
 
 ## What works
 
@@ -31,6 +31,7 @@ kept in one SQLite file. Version 0.28.
 - Rows inserted above or below the ones you select
 - Undo and redo for everything, across the whole workbook
 - Every change is saved as you make it
+- Sheets that follow an Excel file which another program replaces or adds every day
 - Importing Excel workbooks (.xlsx, .xlsm, .xltx, .xltm), with the names in the first row as column titles
 - Light and dark looks
 - A profile with your name, email address and picture, and a default folder of your choice
@@ -40,7 +41,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.28.0_amd64.deb
+    sudo apt install ./cells_0.29.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -337,6 +338,30 @@ answers. Copying, clearing, filling, formatting and deleting rows leave hidden r
 whole column covers all of it. Sorting puts whole rows in a new order, hidden ones too. A row you
 are filling in stays where it is until you leave it. The rules are saved with the sheet and can be
 undone. Which groups are closed isn't saved. `SUBTOTAL` doesn't skip rows that a filter hides.
+
+## Syncing with an Excel file
+
+When another program writes its data to an Excel file, a sheet can follow that file. Choose **Data > Sync with an Excel
+file** and pick the file. Cells copies its rows into a sheet, and does it again whenever the file changes.
+
+- **Which file**: always the same one, or the newest file in the folder with a name such as `orders-*.xlsx`. Cells
+  suggests the second when the name has a date in it.
+- **Columns**: all of them, or those you tick. They go to new columns, or to columns that the sheet already has.
+- **Tells rows apart**: a column that is different in every row, such as an order number, or several that are together. Cells
+  finds each row again by it, updates what changed and adds new rows at the bottom. Without one, each sync replaces all rows in order.
+- **Rows that are no longer in the file** stay, or are deleted if you choose so.
+
+It goes one way: the file is never changed. Your own columns beside the data (notes, formulas, links) stay with their rows,
+and formulas continue in new rows. What you type in a column that comes from the file is replaced by the next sync. Column types
+work as usual, so a status can become a single select.
+
+Cells looks at the file every 10 seconds while the workbook is open, and when you open it. Nothing syncs while Cells is
+closed. A file that is still being written, is damaged, has no rows or lost the column that tells rows apart changes nothing,
+and the bar above the sheet says why. Every sync is one step that **Undo** takes back. **Modified By** says which file changed a row.
+
+The path of the file is saved in the workbook. On another computer, or in a workbook that somebody sent you, the file isn't
+read until you choose **Turn on**. In a shared workbook, the computer that shares it does the syncing. Only Excel files
+(.xlsx, .xlsm) for now.
 
 ## Forms
 

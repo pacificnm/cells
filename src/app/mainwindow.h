@@ -15,6 +15,8 @@ class JoinDialog;
 class ShareClient;
 class ShareDialog;
 class ShareSession;
+class SheetSync;
+class SyncDialog;
 class FormulaEdit;
 class QVBoxLayout;
 class FunctionsPanel;
@@ -31,6 +33,7 @@ class QFontComboBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class QSplitter;
 class QMenuBar;
 class QTabBar;
@@ -87,6 +90,8 @@ public:
     bool inSheets() const { return sheetsOn() && !form_; }
     void clearRules(bool filters, bool groups);
     void allowScripts();
+    SheetSync* sync() const { return sync_; }
+    SyncDialog* syncDialog(const QString& file = {});  // keeps the open sheet, or a new one, the same as an Excel file
 #ifdef CELLS_SHARING
     ShareSession* sharing() const { return share_.get(); }
     bool startSharing(QString* why = nullptr);
@@ -181,13 +186,17 @@ private:
     void linesDrawn(const std::vector<cells::Range>& block, int side);
     void borderDialog();
 
+    // Changes that the person didn't make: from others, or from a file
+    bool holdBack() const;
+    void beforeOthers();
+    void afterOthers(bool functions);
+    void applySync(const SyncDialog& d);
+    void showSync();  // where the sheet's rows come from, above it
+    void syncNow();
 #ifdef CELLS_SHARING
     void setSession(std::unique_ptr<ShareSession> s);
     void resumeSharing();
     void showShare();   // who is here, and whether this person can change things
-    bool holdBack() const;
-    void beforeOthers();
-    void afterOthers(bool functions);
     cells::Workbook* joined(ShareClient* c, const QByteArray& file);
     cells::Workbook* replaceWorkbook(const QByteArray& file);
 #endif
@@ -202,8 +211,9 @@ private:
     StripLabel* shareState_;
     QAction* viewForAll_;
     QTimer* placeTimer_;
-    std::map<int, std::pair<cells::AxisPtr, cells::AxisPtr>> axes_;  // before others changed something
 #endif
+    std::map<int, std::pair<cells::AxisPtr, cells::AxisPtr>> axes_;  // before others changed something
+    SheetSync* sync_;
     bool refused_ = false;
     QString path_;
     bool draft_ = false;
@@ -214,7 +224,9 @@ private:
     AiPanel* ai_;
     QTabBar* tabs_;
     QSplitter* split_;
-    QFrame *notice_, *namesNotice_;
+    QFrame *notice_, *namesNotice_, *syncBar_;
+    StripLabel* syncText_;
+    QPushButton *syncNow_, *syncSettings_;
     QLabel* namesText_;
     QLineEdit* name_;
     QLabel* error_;

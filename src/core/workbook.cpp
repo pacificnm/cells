@@ -97,7 +97,7 @@ void Workbook::noteRows() {
             hit[r] = true;
         });
         for (size_t r = 0; r < hit.size(); ++r) if (hit[r]) {
-            if (!t) { t = (clock ? clock() : int64_t(std::time(nullptr))) + clockOffset; if (person.empty()) person_ = nullptr; else if (!person_ || *person_ != person) person_ = std::make_shared<const std::string>(person); }
+            if (!t) { t = (clock ? clock() : int64_t(std::time(nullptr))) + clockOffset; const std::string& who = signer ? *signer : person; if (who.empty()) person_ = nullptr; else if (!person_ || *person_ != who) person_ = std::make_shared<const std::string>(who); }
             RowLog l = now.logAt(int(r));
             if (!now.rowHeld(int(r))) l = {};
             else if (!was.rowHeld(int(r))) l = {t, t, person_, person_};
@@ -423,6 +423,7 @@ int Workbook::duplicateSheet(int id) {
     auto s = std::make_shared<Sheet>(*src);
     s->id = newSheetId();
     s->name = src->name + " copy";
+    s->sync = {};  // only one of them follows the file
     for (int i = 2; sheetByName(s->name); ++i) s->name = src->name + " copy " + std::to_string(i);
     for (auto& [c, t] : s->colType) if ((t.kind == Kind::Link || t.kind == Kind::Lookup) && t.target == id) t.target = s->id;  // rows that link to each other
     step_.sheets[s->id].base = std::make_shared<Sheet>(*s);  // its rows keep their history
@@ -1412,6 +1413,39 @@ bool Workbook::rowToTitles(int id, int row, std::string* why, int* kept) {
     if (kept) *kept = other;
     return true;
 }
+void Workbook::deleteRows(int id, const std::vector<std::pair<int, int>>& blocks) {
+    if (blocks.empty() || !sheet(id)) return;
+    begin();
+    {
+    Quiet quiet(*this);
+    unspill(id);
+    AxisPtr axis = sheet(id)->rowIds;
+    for (auto b = blocks.rbegin(); b != blocks.rend(); ++b) {
+        LineOp op;
+        op.kind = LineOp::Delete; op.sheet = id; op.rows = true; op.at = b->first; op.count = b->second;
+        op.before = axis;
+        auto a = std::make_shared<Axis>(*axis);
+        a->erase(b->first, b->second);
+        op.after = axis = std::move(a);
+        step_.ops.push_back(std::move(op));
+    }
+    touch(id)->dropRows(blocks);
+    sheets_[id]->rowIds = axis;
+    for (int sid : order_) {
+        std::vector<std::tuple<int, int, ExprPtr>> hit;
+        sheets_[sid]->each({0, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int c, const Cell& x) {
+            if (!x.formula) return;
+            ExprPtr n = x.formula;
+            for (auto b = blocks.rbegin(); b != blocks.rend(); ++b) n = shiftRefs(n, id, sid, true, b->first, -b->second);
+            if (n != x.formula) hit.emplace_back(r, c, n);
+        });
+        if (hit.empty()) continue;
+        Sheet* s = touch(sid);
+        for (auto& [r, c, n] : hit) s->edit(r, c).formula = n;
+    }
+    }
+    commit();
+}
 void Workbook::deleteLines(int id, bool rows, int at, int count) { insertLines(id, rows, at, -count); }
 
 void Workbook::sortRange(int id, const Range& g0, int byCol, bool asc) {
@@ -1595,6 +1629,7 @@ void Workbook::moveCells(int from, const Range& g0, int to, int r0, int c0) {
         }
         if (a != b) for (auto& [c, t] : a->colType) if (t.kind == Kind::Lookup && t.via >= g.c0 && t.via <= g.c1) t.via = -1;
         const auto to = [&](int c) { return c >= g.c0 && c <= g.c1 ? (a == b ? c + dc : -1) : a == b && c >= dest.c0 && c <= dest.c1 ? -1 : c; };
+        if (a == b) { const auto cut = a->sync.skipped; a->sync.remap(to); a->sync.skipped = cut; } else a->sync.remap(to);
         a->view.remap(to);
         remapForms(a->forms, to);
         remapPages(from, to);

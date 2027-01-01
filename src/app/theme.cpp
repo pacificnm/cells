@@ -107,6 +107,10 @@ QListWidget::item:selected { background: @tint; color: @acc; }
 #panel { border-left: 1px solid @line; }
 #tabRow { background: @chrome; border-top: 1px solid @line; }
 #notice, #namesNotice { background: @tint; border-bottom: 1px solid @line; }
+#syncBar { background: @bar; border-bottom: 1px solid @line; }
+#syncBar QLabel { color: @mute; }
+#syncBar[bad="true"] { background: @tint; }
+#syncBar[bad="true"] QLabel { color: @ink; }
 #viewPanel { background: @bar; border: 1px solid @line; border-radius: 8px; }
 #viewPanel QScrollArea, #viewBody { background: transparent; }
 #conditionSet { background: @sect; border: 1px solid @line; border-radius: 6px; }

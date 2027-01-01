@@ -13,6 +13,7 @@
 #include "coltype.h"
 #include "form.h"
 #include "formula.h"
+#include "sync.h"
 #include "value.h"
 #include "view.h"
 
@@ -101,6 +102,7 @@ public:
     // about it, can have rows of names on top. These stay on top and don't count as data until the person says what they are.
     int nameRows = 0;
     std::vector<Form> forms;                // empty until somebody designs one; see defaultForm
+    Sync sync;                              // the file that its rows come from, if they do
     View view;                              // which rows show, and how they are grouped
     std::map<std::pair<int, int>, Spill> spills;  // by the row and column of the formula
 
@@ -141,6 +143,7 @@ public:
     bool sameLayout(const Sheet& o) const;
     // Moves cells, sizes and styles; not references. `ids`: for lines that come back, or else they are new.
     void shift(bool rows, int at, int count, const std::vector<Axis::Run>* ids = nullptr);
+    void dropRows(const std::vector<std::pair<int, int>>& blocks);  // the same as shift() for each, from the bottom up: first row, count
     void moveCols(int from, int count, int to);  // the same, for columns that change places; see movedCol
 
 private:

@@ -51,6 +51,8 @@
 #include "reportview.h"
 #include "parts.h"
 #include "profiledialog.h"
+#include "sheetsync.h"
+#include "syncdialog.h"
 #ifdef CELLS_SHARING
 #include "sharedialog.h"
 #endif
@@ -301,6 +303,41 @@ MainWindow::MainWindow() {
     connect(toTitles, &QPushButton::clicked, this, [this] { useAsTitles(wb_->sheet(grid_->sheet())->nameRows - 1); grid_->setFocus(); });
     namesNotice_->hide();
 
+    // For sheets that follow an Excel file
+    syncBar_ = new QFrame;
+    syncBar_->setObjectName("syncBar");
+    auto* sr = new QHBoxLayout(syncBar_);
+    sr->setContentsMargins(14, 4, 10, 4);
+    syncText_ = new StripLabel("syncText");
+    syncText_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    syncNow_ = new QPushButton(tr("Sync now"));
+    syncNow_->setObjectName("syncNow");
+    syncSettings_ = new QPushButton(tr("Settings..."));
+    syncSettings_->setObjectName("syncSettings");
+    sr->addWidget(syncText_, 1);
+    sr->addWidget(syncNow_);
+    sr->addWidget(syncSettings_);
+    connect(syncNow_, &QPushButton::clicked, this, &MainWindow::syncNow);
+    connect(syncSettings_, &QPushButton::clicked, this, [this] { syncDialog(); });
+    syncBar_->hide();
+    sync_ = new SheetSync(this);
+    sync_->hold = [this] { return grid_->editing() || holdBack(); };
+#ifdef CELLS_SHARING
+    sync_->off = [this] { return qobject_cast<ShareClient*>(share_.get()) != nullptr; };  // the computer that shares the workbook does it
+#endif
+    sync_->bring = [this](const SheetSync::Found& f) -> QString {
+        SyncResult r;
+        std::string why;
+        const std::string name = wb_->sheetName(f.sheet);
+        beforeOthers();
+        const bool ok = wb_->syncRows(f.sheet, f.table, ss(f.file.name()), ss(f.file.stamp), r, &why);
+        if (ok && !r.changed()) return {};
+        afterOthers(false);
+        if (ok) say(tr("%1 synced: %2").arg(qs(name), qs(r.text())));
+        return qs(why);
+    };
+    connect(sync_, &SheetSync::changed, this, &MainWindow::showSync);
+
     auto* tabRow = new QWidget;
     tabRow->setObjectName("tabRow");
     tabRow->setAttribute(Qt::WA_StyledBackground);
@@ -324,6 +361,7 @@ MainWindow::MainWindow() {
     auto* lv = new QVBoxLayout(left);
     lv->setContentsMargins(0, 0, 0, 0);
     lv->setSpacing(0);
+    lv->addWidget(syncBar_);
     lv->addWidget(namesNotice_);
     lv->addWidget(grid_, 1);
     lv->addWidget(tabRow);
@@ -535,6 +573,7 @@ void MainWindow::attach(std::unique_ptr<Workbook> wb, const QString& path) {
     showReports(false);
     faces_->setWorkbook(wb.get());
     reports_->setWorkbook(wb.get());
+    sync_->setWorkbook(wb.get());
     std::swap(wb_, wb);
     wb_->refused = [this] { refused_ = true; QTimer::singleShot(0, this, [this] { if (!wb_) return; refreshTabs(); say(whyNot()); }); };
     path_ = path;
@@ -676,6 +715,7 @@ void MainWindow::closeEvent(QCloseEvent* e) {
     ai_->setWorkbook(nullptr);
     faces_->setWorkbook(nullptr);
     reports_->setWorkbook(nullptr);
+    sync_->setWorkbook(nullptr);
     saveTimer_->stop();
     statTimer_->stop();
 #ifdef CELLS_SHARING
@@ -1068,6 +1108,17 @@ void MainWindow::buildMenus() {
         open->setEnabled(g); close->setEnabled(g); sums->setEnabled(g); sums->setCheckable(true); sums->setChecked(s && s->view.summaryRow); noGroups->setEnabled(g); noFilter->setEnabled(f);
     });
     connect(data, &QMenu::aboutToHide, this, [=] { for (auto* a : {open, close, sums, noFilter, noGroups}) a->setEnabled(true); });
+    data->addSeparator();
+    auto* source = act("", tr("S&ync with an Excel file..."), {}, [this] { syncDialog(); });
+    source->setObjectName("syncMenu");
+    auto* again = act("", tr("Sync &now"), {}, [this] { syncNow(); });
+    data->addActions({source, again});
+    connect(data, &QMenu::aboutToShow, this, [=, this] {
+        const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
+        source->setText(s && s->sync.on() ? tr("S&ync settings...") : tr("S&ync with an Excel file..."));
+        again->setEnabled(s && s->sync.on());
+    });
+    connect(data, &QMenu::aboutToHide, this, [=] { again->setEnabled(true); });
     data->addSeparator();
     data->addAction(act("", tr("&Recalculate everything"), QKeySequence("F9"), [this] { if (commitEdit()) { wb_->engine().newRound(); wb_->recalcAll(); refresh(); } }));
 
@@ -1553,6 +1604,7 @@ void MainWindow::showView() {
     const QLocale l(QLocale::English);
     shown_->setText(f.empty() || !a.on || !inSheets() ? QString() : tr("%1 of %2 rows match").arg(l.toString(a.matching), l.toString(a.total)));
     showNames();
+    showSync();
 }
 bool MainWindow::together(const std::vector<int>& rows) {
     for (size_t i = 1; i < rows.size(); ++i) if (rows[i] != rows[i - 1] + 1) {
@@ -2130,6 +2182,7 @@ bool MainWindow::commitEdit(int dr, int dc) {
     if (changed) { grid_->hold(r); refresh(); }
     grid_->select(next, c + dc);
     if (changed) if (const auto why = wb_->wrongAt(id, r, c)) say(tr("%1: %2").arg(qs(cellName(r, c)), qs(*why)));
+        else if (const Sheet* s = wb_->sheet(id); s && s->sync.cols.count(c)) say(tr("This column comes from the file, so the next sync may replace what you typed"));
     return true;
 }
 void MainWindow::cancelEdit() {
@@ -2638,6 +2691,109 @@ void MainWindow::recentMenu(QMenu* m) {
     if (m->isEmpty()) m->addAction(tr("Nothing yet"))->setEnabled(false);
 }
 
+// ---- sheets that follow an Excel file ----
+
+SyncDialog* MainWindow::syncDialog(const QString& file) {
+    if (!commitEdit() || !mayEdit()) return nullptr;
+    if (sync_->off && sync_->off()) { say(tr("Only the computer that shares this workbook can sync it with a file")); return nullptr; }
+    const Sync now = wb_->sheet(grid_->sheet())->sync;
+    QString from = file;
+    if (from.isEmpty() && now.on()) {
+        from = SourceFile::find(now).path;
+        if (from.isEmpty()) from = qs(now.path + "/" + now.pattern);
+    }
+    if (from.isEmpty()) {
+        QSettings q;
+        from = QFileDialog::getOpenFileName(this, tr("Choose the Excel file to sync with"), q.value("syncFolder", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).toString(), tr("Excel workbook (*.xlsx *.xlsm *.xltx *.xltm)"));
+        if (from.isEmpty()) return nullptr;
+        q.setValue("syncFolder", QFileInfo(from).path());
+    }
+    auto* d = new SyncDialog(this, *wb_, grid_->sheet());
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    QString why;
+    if (!d->setFile(from, &why) && !now.on()) {
+        delete d;
+        QMessageBox::warning(this, tr("Can't read this file"), tr("%1\n\n%2").arg(QFileInfo(from).fileName(), why));
+        return nullptr;
+    }
+    connect(d, &QDialog::accepted, this, [this, d] { applySync(*d); });
+    d->open();
+    return d;
+}
+void MainWindow::applySync(const SyncDialog& d) {
+    int id = grid_->sheet();
+    if (d.stopped()) {
+        change([&] { wb_->setSync(id, {}); });
+        say(tr("This sheet keeps its rows and doesn't follow the file any more"));
+        return;
+    }
+    Sync s = d.sync();
+    SyncResult r;
+    std::string why;
+    bool ok = false;
+    const bool fresh = d.fresh();
+    if (!change([&] {
+        if (fresh) {
+            std::string name = ss(d.sheetName());
+            if (name.empty()) name = "Synced";
+            id = wb_->addSheet(name);
+        }
+        const auto titles = wb_->sheet(id)->colTitle;
+        for (auto& [c, n] : s.cols) if (!titles.count(c)) wb_->setColumnTitle(id, c, n);
+        wb_->setSync(id, s);
+        for (auto& n : d.added()) if (const int c = wb_->freeColumn(id); c >= 0) {
+            wb_->setColumnTitle(id, c, n);
+            s = wb_->sheet(id)->sync;  // its columns may have moved
+            s.cols[c] = n;
+            wb_->setSync(id, s);
+        }
+        ok = wb_->syncRows(id, d.table(), ss(d.file().name()), ss(d.file().stamp), r, &why);
+    })) return;
+    SheetSync::allow(s);
+    sync_->done(id, d.file().stamp);
+    if (fresh) { goToSheet(id); const int n = int(s.cols.size()); const uint64_t was = wb_->lastChange(); grid_->autoFit(false, 0, n - 1); if (wb_->lastChange() != was) wb_->joinLast(); refresh(); }
+    if (ok) say(tr("Synced with %1: %2").arg(d.file().name(), qs(r.text())));
+    else QMessageBox::warning(this, tr("Not synced"), qs(why));
+    showSync();
+}
+void MainWindow::syncNow() {
+    const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
+    if (!s || !s->sync.on() || !commitEdit() || !mayEdit()) return;
+    if (sync_->off && sync_->off()) { say(tr("Only the computer that shares this workbook can sync it with a file")); return; }
+    SheetSync::allow(s->sync);  // the bar says which file it is
+    sync_->check(s->id);
+}
+void MainWindow::showSync() {
+    const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
+    const bool on = s && s->sync.on() && inSheets();
+    syncBar_->setVisible(on);
+    if (!on) return;
+    const Sync& y = s->sync;
+    const auto& now = sync_->state(s->id);
+    const bool away = sync_->off && sync_->off(), ok = away || SheetSync::allowed(y);
+    const QString file = y.pattern.empty() ? QFileInfo(qs(y.path)).fileName() : qs(y.pattern);
+    auto at = [](const QDateTime& t) { const QLocale l; return t.date() == QDate::currentDate() ? tr("today %1").arg(l.toString(t.time(), QLocale::ShortFormat)) : l.toString(t, QLocale::ShortFormat); };
+    QString t;
+    if (!ok) t = tr("This sheet follows %1. Cells doesn't read that file until you turn it on for this computer.").arg(syncPlace(y));
+    else if (!now.problem.isEmpty() && !away) t = tr("Not synced with %1. %2 The sheet stays as it was.").arg(file, now.problem);
+    else {
+        t = tr("Synced with %1").arg(file);
+        if (y.when) t += tr(". Last change %1: %2").arg(at(QDateTime::fromSecsSinceEpoch(y.when)), qs(y.note));
+        if (now.reading) t += tr(". Reading the file...");
+        else if (now.checked && !away) t += tr(". Checked %1").arg(at(QDateTime::fromMSecsSinceEpoch(now.checked)));
+        if (!y.automatic) t += tr(". Only when you choose Sync now");
+    }
+    const bool bad = !ok || (!now.problem.isEmpty() && !away);
+    syncBar_->setProperty("bad", bad);
+    syncBar_->style()->unpolish(syncBar_);
+    syncBar_->style()->polish(syncBar_);
+    syncText_->setText(t);
+    syncNow_->setText(ok ? tr("Sync now") : tr("Turn on"));
+    syncNow_->setEnabled(!now.reading);
+    syncNow_->setVisible(!away);
+    syncSettings_->setVisible(!away);
+}
+
 // ---- sharing ----
 
 QString MainWindow::whyNot() const {
@@ -2655,13 +2811,57 @@ bool MainWindow::mayEdit() {
     say(whyNot());
     return false;
 }
-#ifdef CELLS_SHARING
 struct KeyClock : QObject {  // when a key was last pressed
     QElapsedTimer last;
     KeyClock() : QObject(qApp) { qApp->installEventFilter(this); }
     bool eventFilter(QObject*, QEvent* e) override { if (e->type() == QEvent::KeyPress || e->type() == QEvent::InputMethod) last.restart(); return false; }
     static KeyClock& get() { static QPointer<KeyClock> k; if (!k) k = new KeyClock; return *k; }
 };
+// Changes from others wait while the person is in the middle of something that is about a certain row or column
+bool MainWindow::holdBack() const {
+    if (box_ || QApplication::activePopupWidget()) return true;
+    for (const QWidget* m = QApplication::activeModalWidget(); m; m = m->parentWidget()) if (m == this) return true;
+    if (QGuiApplication::mouseButtons() != Qt::NoButton && isActiveWindow()) return true;
+    QWidget* f = QApplication::focusWidget();
+    const bool page = f && (faces_->isAncestorOf(f) || reports_->isAncestorOf(f)) && (qobject_cast<QLineEdit*>(f) || qobject_cast<QPlainTextEdit*>(f) || qobject_cast<QTextEdit*>(f));
+    return page && KeyClock::get().last.isValid() && KeyClock::get().last.elapsed() < 1500;
+}
+void MainWindow::beforeOthers() {
+    if (!wb_) return;
+    if (inInterfaces()) faces_->flush(); else if (inReports()) reports_->flush();
+    axes_.clear();
+    for (int id : wb_->order()) axes_[id] = {wb_->sheet(id)->rowIds, wb_->sheet(id)->colIds};
+}
+void MainWindow::afterOthers(bool) {
+    if (!wb_) return;
+    auto now = [this](int id, bool rows, int at) {
+        const Sheet* s = wb_->sheet(id);
+        const auto was = axes_.find(id);
+        if (!s || was == axes_.end()) return -1;
+        const AxisPtr& a = rows ? was->second.first : was->second.second;
+        const AxisPtr& b = rows ? s->rowIds : s->colIds;
+        if (at < 0 || a == b) return at;
+        const int64_t n = b->find(a->idAt(at));
+        return n < (rows ? kMaxRows : kMaxCols) ? int(n) : -1;
+    };
+    const QString t = message_->text();
+    bool gone = false;
+    if (!grid_->follow(now) && grid_->editing()) { const int id = grid_->editSheet(); const bool sheet = wb_->sheet(id); if (!sheet) { grid_->stopEdit(); bar_->hideHelp(); error_->hide(); } else cancelEdit(); gone = true; }
+    if (clip_) {
+        Clip k = *clip_;
+        auto map = [&](int& v, bool rows) { v = now(k.sheet, rows, v); return v >= 0; };
+        const int h = k.range.r1 - k.range.r0, w = k.range.c1 - k.range.c0;
+        bool ok = map(k.range.r0, true) && map(k.range.r1, true) && map(k.range.c0, false) && map(k.range.c1, false) && k.range.c1 - k.range.c0 == w && (!k.rows.empty() || k.range.r1 - k.range.r0 == h);
+        for (int& r : k.rows) ok = ok && map(r, true);
+        if (ok) clip_ = k; else { clip_.reset(); grid_->setMarch(0, {}); }
+    }
+    if (painter_) { int r = painter_->range.r0, c = painter_->range.c0; if (now(painter_->sheet, true, r) != r || now(painter_->sheet, false, c) != c) { painter_.reset(); paint_->setChecked(false); } }
+    faces_->follow(now);
+    refresh();
+    if (gone) say(tr("Somebody deleted the row or column you were typing in"));
+    else if (message_->text().isEmpty()) say(t);
+}
+#ifdef CELLS_SHARING
 static QString myName() { Profile p; Prefs::profile(p, nullptr); return qs(p.name); }
 
 ShareDialog* MainWindow::shareDialog() {
@@ -2735,50 +2935,6 @@ void MainWindow::showShare() {
     shareState_->setText(share_ ? share_->status() : QString());
     wb_->readOnly = share_ && !share_->edits();
     viewForAll_->setVisible(bool(share_));
-}
-// Changes from others wait while the person is in the middle of something that is about a certain row or column
-bool MainWindow::holdBack() const {
-    if (box_ || QApplication::activePopupWidget()) return true;
-    for (const QWidget* m = QApplication::activeModalWidget(); m; m = m->parentWidget()) if (m == this) return true;
-    if (QGuiApplication::mouseButtons() != Qt::NoButton && isActiveWindow()) return true;
-    QWidget* f = QApplication::focusWidget();
-    const bool page = f && (faces_->isAncestorOf(f) || reports_->isAncestorOf(f)) && (qobject_cast<QLineEdit*>(f) || qobject_cast<QPlainTextEdit*>(f) || qobject_cast<QTextEdit*>(f));
-    return page && KeyClock::get().last.isValid() && KeyClock::get().last.elapsed() < 1500;
-}
-void MainWindow::beforeOthers() {
-    if (!wb_) return;
-    if (inInterfaces()) faces_->flush(); else if (inReports()) reports_->flush();
-    axes_.clear();
-    for (int id : wb_->order()) axes_[id] = {wb_->sheet(id)->rowIds, wb_->sheet(id)->colIds};
-}
-void MainWindow::afterOthers(bool) {
-    if (!wb_) return;
-    auto now = [this](int id, bool rows, int at) {
-        const Sheet* s = wb_->sheet(id);
-        const auto was = axes_.find(id);
-        if (!s || was == axes_.end()) return -1;
-        const AxisPtr& a = rows ? was->second.first : was->second.second;
-        const AxisPtr& b = rows ? s->rowIds : s->colIds;
-        if (at < 0 || a == b) return at;
-        const int64_t n = b->find(a->idAt(at));
-        return n < (rows ? kMaxRows : kMaxCols) ? int(n) : -1;
-    };
-    const QString t = message_->text();
-    bool gone = false;
-    if (!grid_->follow(now) && grid_->editing()) { const int id = grid_->editSheet(); const bool sheet = wb_->sheet(id); if (!sheet) { grid_->stopEdit(); bar_->hideHelp(); error_->hide(); } else cancelEdit(); gone = true; }
-    if (clip_) {
-        Clip k = *clip_;
-        auto map = [&](int& v, bool rows) { v = now(k.sheet, rows, v); return v >= 0; };
-        const int h = k.range.r1 - k.range.r0, w = k.range.c1 - k.range.c0;
-        bool ok = map(k.range.r0, true) && map(k.range.r1, true) && map(k.range.c0, false) && map(k.range.c1, false) && k.range.c1 - k.range.c0 == w && (!k.rows.empty() || k.range.r1 - k.range.r0 == h);
-        for (int& r : k.rows) ok = ok && map(r, true);
-        if (ok) clip_ = k; else { clip_.reset(); grid_->setMarch(0, {}); }
-    }
-    if (painter_) { int r = painter_->range.r0, c = painter_->range.c0; if (now(painter_->sheet, true, r) != r || now(painter_->sheet, false, c) != c) { painter_.reset(); paint_->setChecked(false); } }
-    faces_->follow(now);
-    refresh();
-    if (gone) say(tr("Somebody deleted the row or column you were typing in"));
-    else if (message_->text().isEmpty()) say(t);
 }
 Workbook* MainWindow::joined(ShareClient* c, const QByteArray& file) {
     QString name = c->bookName();

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(cells VERSION 0.28.0 LANGUAGES C CXX)
+project(cells VERSION 0.29.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,7 +38,7 @@ find_package(ZLIB REQUIRED)  # unpacks Excel workbooks
 
 add_library(cells_core STATIC
   src/core/value.cpp src/core/formula.cpp src/core/format.cpp src/core/sheet.cpp
-  src/core/eval.cpp src/core/script.cpp src/core/storage.cpp src/core/workbook.cpp src/core/arrange.cpp src/core/coltype.cpp src/core/form.cpp src/core/chart.cpp src/core/keys.cpp src/core/report.cpp src/core/interface.cpp src/core/profile.cpp src/core/share.cpp
+  src/core/eval.cpp src/core/script.cpp src/core/storage.cpp src/core/workbook.cpp src/core/arrange.cpp src/core/coltype.cpp src/core/form.cpp src/core/chart.cpp src/core/keys.cpp src/core/report.cpp src/core/interface.cpp src/core/profile.cpp src/core/sync.cpp src/core/share.cpp
   src/core/fn_math.cpp src/core/fn_statistics.cpp src/core/fn_text.cpp src/core/fn_dates.cpp src/core/fn_lookup.cpp
   src/core/fn_money.cpp src/core/fn_engineering.cpp src/core/zip.cpp src/core/xlsx.cpp)
 target_include_directories(cells_core PUBLIC src/core)

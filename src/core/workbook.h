@@ -40,6 +40,7 @@ public:
     // them moves them along. Rows are always recorded, also in a sheet without the columns.
     static inline bool rowColumnsByDefault = true;
     static inline std::string person;                 // whose name goes on a change
+    std::optional<std::string> signer;                // instead of the person, such as the file that a sheet is synced with
     static inline int64_t (*clock)() = nullptr;       // for tests
     bool rowColumns = rowColumnsByDefault;            // whether new sheets, and sheets from before 0.20, get them
     int rowColumnsAt(int sheet) const;                // the first of those at the end, with nothing after them; or -1
@@ -109,6 +110,11 @@ public:
     void setPrimary(int sheet, int col);  // links to this sheet change to the names in that column
     void setFreeze(int sheet, int rows, int cols);
     void setView(int sheet, View v);  // filters and groups
+    void setSync(int sheet, Sync s);  // one without a path ends it. The rows stay
+    int freeColumn(int sheet);  // after the person's own, before those that Cells fills in; -1 if there is no room
+    // Brings the sheet up to date with what its file says; see sync.h. `from` goes on the rows as who changed them. Changes
+    // nothing if it returns false.
+    bool syncRows(int sheet, const SourceTable& t, const std::string& from, const std::string& stamp, SyncResult& out, std::string* why);
     void setForms(int sheet, std::vector<Form> forms);
     const Interfaces& interfaces() const { return faces_; }
     void setInterfaces(Interfaces all);
@@ -116,6 +122,7 @@ public:
     void setReports(Reports all);  // pages lose those that are gone
     void insertLines(int sheet, bool rows, int at, int count);
     void deleteLines(int sheet, bool rows, int at, int count);
+    void deleteRows(int sheet, const std::vector<std::pair<int, int>>& blocks);  // many at once: first row and count, top to bottom
     // Moves columns that are next to each other, with all that belongs to them, so that the first becomes column `to`. What
     // refers to a column follows it. `changed` counts the formulas that now have another answer, for which nothing else may
     // have changed since begin(). False if there is nowhere to go.

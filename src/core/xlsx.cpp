@@ -122,6 +122,8 @@ struct Importer {
     std::map<int, int> marked;                     // by sheet: the row that a table or filter buttons say holds names
     int merged = 0, links = 0, condSheets = 0, checks = 0, filters = 0, locked = 0, sparks = 0;
 
+    bool answers = false;
+
     Importer(Workbook& w, ImportReport& r) : wb(w), rep(r) {}
     bool fail(const char* m) { error = m; return false; }
 
@@ -678,6 +680,7 @@ struct Importer {
                  std::unordered_map<int, Shared>& shared, std::vector<size_t>& open, bool has) {
         const int id = tabs[tab].id;
         has = has && trusted;
+        if (answers && has) return;
         std::string why, text = f;
         ExprPtr e;
         int dr = 0, dc = 0;  // from the cell that `text` was written for
@@ -947,9 +950,10 @@ bool isExcelFile(const std::string& path) {
     return false;
 }
 
-bool importExcel(const std::string& path, Workbook& wb, ImportReport& rep, std::string* error, bool titles) {
+bool importExcel(const std::string& path, Workbook& wb, ImportReport& rep, std::string* error, bool titles, bool answers) {
     rep = {};
     Importer im(wb, rep);
+    im.answers = answers;
     const bool columns = wb.rowColumns;
     wb.rowColumns = false;  // not until everything has its place
     const bool ok = im.run(path, titles);

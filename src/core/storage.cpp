@@ -197,6 +197,15 @@ std::string itemJson(const FormItem& q) {
     o += "\"size\":" + std::to_string(q.size) + ",\"color\":" + std::to_string(q.color) + "}";
     return o;
 }
+// Files from before 0.29 have no sheets that follow a file.
+bool hasSyncs(sqlite3* db) { Stmt s(db, "SELECT json FROM sheet_source LIMIT 0"), c(db, "SELECT name FROM source_column LIMIT 0"); return s.s && c.s; }
+const char* const kSyncs = R"(
+CREATE TABLE IF NOT EXISTS sheet_source (
+  sheet_id INTEGER PRIMARY KEY REFERENCES tab(id) ON DELETE CASCADE, kind TEXT NOT NULL, json TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS source_column (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE, col INTEGER NOT NULL, name TEXT NOT NULL,
+  PRIMARY KEY (sheet_id, col)) STRICT, WITHOUT ROWID;
+)";
 int pragma(sqlite3* db, const char* sql) { Stmt s(db, sql); return s.step() ? int(s.num(0)) : 0; }
 }  // namespace
 
@@ -354,6 +363,11 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             else if (const auto p = sets.find({i->first, q.num(3)}); p != sets.end()) v.sets[p->second].conditions.push_back(c);
         }
         for (auto& [id, sh] : wb.sheets_) if (sh->view.empty()) sh->view.all = true;
+    }
+    if (hasSyncs(db_)) {
+        Stmt s(db_, "SELECT sheet_id, json FROM sheet_source WHERE kind='excel'"), c(db_, "SELECT sheet_id, col, name FROM source_column");
+        while (s.step()) if (const auto i = wb.sheets_.find(int(s.num(0))); i != wb.sheets_.end()) i->second->sync.setSettings(s.text(1));
+        while (c.step()) if (const auto i = wb.sheets_.find(int(c.num(0))); i != wb.sheets_.end() && i->second->sync.on() && c.num(1) >= 0 && c.num(1) < kMaxCols) i->second->sync.cols[int(c.num(1))] = c.text(2);
     }
     std::map<std::pair<int, int>, Rules> formRules;  // by sheet and column
     if (hasForms(db_)) {
@@ -804,6 +818,16 @@ bool Storage::write(const Job& j, std::string& error) {
                 if (!s.exec()) return fail();
             }
         }
+    }
+    bool syncs = hasSyncs(db_);
+    for (auto& sh : j.layouts) {
+        if (!syncs) { if (!sh->sync.on()) continue; if (!sql(db_, kSyncs)) return fail(); syncs = true; }
+        for (const char* t : {"DELETE FROM sheet_source WHERE sheet_id=?", "DELETE FROM source_column WHERE sheet_id=?"}) { Stmt d(db_, t); d.bind(1, sh->id); if (!d.exec()) return fail(); }
+        if (!sh->sync.on()) continue;
+        Stmt s(db_, "INSERT INTO sheet_source (sheet_id, kind, json) VALUES (?, 'excel', ?)"), c(db_, "INSERT INTO source_column (sheet_id, col, name) VALUES (?, ?, ?)");
+        s.bind(1, sh->id); s.bind(2, sh->sync.settings());
+        if (!s.exec()) return fail();
+        for (auto& [col, name] : sh->sync.cols) { c.bind(1, sh->id); c.bind(2, col); c.bind(3, name); if (!c.exec()) return fail(); }
     }
     bool primary = hasPrimary(db_);
     for (auto& sh : j.layouts) {

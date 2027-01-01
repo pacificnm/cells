@@ -169,7 +169,7 @@ void Sheet::diff(const Sheet& a, const Sheet& b, const std::function<void(int, i
 }
 bool Sheet::sameLayout(const Sheet& o) const {
     return rowSize == o.rowSize && colSize == o.colSize && rowStyle == o.rowStyle && colStyle == o.colStyle && colTitle == o.colTitle && colAbout == o.colAbout && colType == o.colType && primary == o.primary &&
-           freezeRows == o.freezeRows && freezeCols == o.freezeCols && nameRows == o.nameRows && view == o.view && forms == o.forms;
+           freezeRows == o.freezeRows && freezeCols == o.freezeCols && nameRows == o.nameRows && view == o.view && forms == o.forms && sync == o.sync;
 }
 template <class V> static void shiftMap(std::map<int, V>& m, int at, int count, int limit) {
     std::map<int, V> n;
@@ -231,12 +231,54 @@ void Sheet::shift(bool rows, int at, int count, const std::vector<Axis::Run>* id
         const auto to = [&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; };
         for (auto& [c, t] : colType) if (t.kind == Kind::Lookup && t.via >= 0) t.via = to(t.via);
         view.remap(to);
+        sync.remap(to);
         remapForms(forms, to);
         if (at >= colCount()) return;
         if (count > 0) {
             cols_.insert(cols_.begin() + at, count, {});
             if (colCount() > kMaxCols) cols_.resize(kMaxCols);
         } else cols_.erase(cols_.begin() + at, cols_.begin() + std::min(colCount(), at - count));
+    }
+}
+void Sheet::dropRows(const std::vector<std::pair<int, int>>& blocks) {
+    if (blocks.empty()) return;
+    auto a = std::make_shared<Axis>(*rowIds);
+    for (auto b = blocks.rbegin(); b != blocks.rend(); ++b) {
+        a->erase(b->first, b->second);
+        shiftMap(rowSize, b->first, -b->second, kMaxRows);
+        shiftMap(rowStyle, b->first, -b->second, kMaxRows);
+        if (b->first < nameRows) nameRows = std::max(b->first, nameRows - b->second);
+    }
+    rowIds = std::move(a);
+    const Sheet old = *this;
+    const int first = blocks[0].first;
+    // Calls fn(from, to) for the rows that stay, up to `end`
+    auto stay = [&](int end, auto fn) {
+        int to = first;
+        size_t k = 0;
+        for (int r = first; r < end; ++r) {
+            if (k < blocks.size() && r == blocks[k].first) { r += blocks[k++].second - 1; continue; }
+            fn(r, to++);
+        }
+    };
+    logs_.resize(std::min<size_t>(logs_.size(), first / kBlock));
+    for (int r = first / kBlock * kBlock; r < first && r < old.logBound(); ++r) if (!old.logAt(r).empty()) setLog(r, old.logAt(r));
+    stay(old.logBound(), [&](int r, int to) { if (!old.logAt(r).empty()) setLog(to, old.logAt(r)); });
+    for (size_t c = 0; c < cols_.size(); ++c) {
+        auto& col = cols_[c];
+        const auto& was = old.cols_[c];
+        if (size_t(first / kBlock) >= col.size()) continue;
+        col.resize(first / kBlock);
+        auto put = [&](int r, int to) {
+            const auto& b = was[r / kBlock];
+            if (!b || (*b)[r % kBlock].empty()) return;
+            const size_t n = to / kBlock;
+            if (n >= col.size()) col.resize(n + 1);
+            if (!col[n]) col[n] = std::make_shared<Block>();
+            (*col[n])[to % kBlock] = (*b)[r % kBlock];
+        };
+        for (int r = first / kBlock * kBlock; r < first; ++r) put(r, r);
+        stay(int(was.size()) * kBlock, put);
     }
 }
 void Sheet::moveCols(int from, int count, int to) {
@@ -252,6 +294,7 @@ void Sheet::moveCols(int from, int count, int to) {
     keys(colSize); keys(colStyle); keys(colTitle); keys(colAbout); keys(colType);
     for (auto& [c, t] : colType) if (t.kind == Kind::Lookup && t.via >= 0) t.via = at(t.via);
     view.remap(at);
+    sync.remap(at);
     remapForms(forms, at);
     if (std::min(from, to) >= colCount()) return;
     if (colCount() < end) cols_.resize(end);

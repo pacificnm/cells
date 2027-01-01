@@ -271,7 +271,7 @@ static void anything(unsigned seed, int steps) {
     r.settle();
     std::string log;
     auto act = [&](Workbook& w, int who) {
-        const int id = w.order()[size_t(any(int(w.order().size())))], row = any(12), col = any(6), kind = any(36);
+        const int id = w.order()[size_t(any(int(w.order().size())))], row = any(12), col = any(6), kind = any(38);
         log += "\n" + std::to_string(who) + ": " + std::to_string(kind) + " sheet " + std::to_string(id) + " " + cellName(row, col);
         switch (kind) {
             case 0: case 1: case 2: case 3: case 4: case 5: w.setInput(id, row, col, std::to_string(any(100))); break;
@@ -299,6 +299,8 @@ static void anything(unsigned seed, int steps) {
             case 30: { auto f = w.interfaces(); if (f.empty()) { Interface i; i.id = freeInterfaceId(f); i.name = "I"; f.push_back(i); } if (f[0].pages.size() < 4 && any(2)) { Page p = newPage(w, PageKind::Cards, id); p.id = freePageId(f); f[0].pages.push_back(p); } else if (!f[0].pages.empty()) f[0].pages[size_t(any(int(f[0].pages.size())))].name = "P" + std::to_string(any(9)); w.setInterfaces(f); break; }
             case 31: { auto f = w.sheet(id)->forms; if (f.empty()) f.push_back(defaultForm(w, id)); else f[0].title = "F" + std::to_string(any(9)); w.setForms(id, f); break; }
             case 32: { w.begin(); w.setInput(id, row, col, "both"); w.insertLines(id, true, any(6), 1); w.setInput(id, row, col, "twice"); w.commit(); break; }
+            case 36: { Sync y = w.sheet(id)->sync; y.path = any(5) ? "f" : ""; y.keys = {"K"}; y.cols[col] = "K"; if (any(2)) y.cols[any(6)] = "V" + std::to_string(any(3)); y.removes = any(2); w.setSync(id, y); break; }
+            case 37: { SourceTable t; t.names = {"K", "V0", "V1", "V2"}; const int n = 1 + any(8); for (int i = 0; i < n; ++i) t.rows.push_back({{Value::text("n" + std::to_string(any(12))), ""}, {Value::number(any(50)), ""}, {Value::text("t" + std::to_string(any(9))), ""}, {Value::number(46000 + any(9)), "m/d/yyyy"}}); SyncResult out; if (w.sheet(id)->sync.on()) w.syncRows(id, t, "f.xlsx", "s" + std::to_string(any(99)), out, nullptr); break; }
             case 33: case 34: w.undo(); break;
             case 35: w.redo(); break;
         }
