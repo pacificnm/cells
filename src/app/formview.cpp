@@ -606,13 +606,8 @@ void FormView::buildQuestions(QVBoxLayout* v) {
         if (q.section) {
             auto* box = new QFrame;
             box->setObjectName("formSection");
-            if (q.color >= 0) {
-                const Theme& th = Theme::current();
-                const QColor c{QRgb(q.color)};
-                const double a = th.dark ? 0.2 : 0.09;
-                auto mix = [a](int x, int y) { return int(x * a + y * (1 - a) + 0.5); };
-                box->setStyleSheet(QString("#formSection { background: %1; }").arg(QColor(mix(c.red(), th.bg.red()), mix(c.green(), th.bg.green()), mix(c.blue(), th.bg.blue())).name()));
-            }
+            if (q.color >= 0)
+                box->setStyleSheet(QString("#formSection { background: %1; }").arg(sectionBack(q.color).name()));
             to = new QVBoxLayout(box);
             to->setContentsMargins(16, 12, 16, 14);
             to->setSpacing(8);
@@ -1105,13 +1100,7 @@ void FormView::sideForItem(QVBoxLayout* v) {
     if (q.section) {
         m.text(tr("Title"), "setLabel", q.title, [this](const std::string& s) { item().title = s; });
         m.text(tr("Description"), "setHelp", q.help, [this](const std::string& s) { item().help = s; });
-        QStringList names{tr("None")};
-        std::vector<int> colors{-1};
-        const char* const all[] = {"Blue", "Orange", "Green", "Purple", "Red", "Teal", "Pink", "Yellow", "Indigo", "Lime", "Brown", "Gray"};
-        for (int k = 0; k < 12; ++k) { names << tr(all[k]); colors.push_back(kGroupColors[k]); }
-        const auto have = std::find(colors.begin(), colors.end(), q.color);
-        auto* b = m.pick(tr("Background color"), "setColor", names, have == colors.end() ? 0 : int(have - colors.begin()), [this, colors](int i) { item().color = colors[i]; });
-        for (int k = 1; k < b->count(); ++k) b->setItemIcon(k, dot(colors[k], devicePixelRatioF()));
+        m.back("setColor", q.color, [this](int c) { item().color = c; });
         m.pick(tr("Names of the questions"), "setSide", {tr("Above the answers"), tr("To the left of the answers")}, q.side, [this](int i) { item().side = i == 1; });
     } else {
         FormItem bare = q;

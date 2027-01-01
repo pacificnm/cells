@@ -65,6 +65,7 @@ void tidyInterfaces(Interfaces& all) {
         });
         if (p.items.size() > size_t(kMaxPageItems)) p.items.resize(kMaxPageItems);
         for (auto& x : p.items) if (x.type == PageItem::Plot) x.chart.tidy(); else x.chart = {};
+        for (auto& x : p.items) if (!x.heads() || x.color < 0 || x.color > 0xFFFFFF) x.color = -1;
         const Page* d = p.details ? findPage(all, p.details) : nullptr;
         if (!d || d->kind != PageKind::Details || d->sheet != p.sheet) p.details = 0;
     }

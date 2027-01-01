@@ -42,6 +42,7 @@
 #include "gridview.h"
 #include "borders.h"
 #include "mainwindow.h"
+#include "parts.h"
 #include "profiledialog.h"
 #include "richtext.h"
 #include "theme.h"
@@ -3198,6 +3199,7 @@ private slots:
         const char* names[] = {"calendar", "cards", "details", "dashboard", "overview"};
         int ids[5];
         for (int i = 0; i < 5; ++i) ids[i] = faces()->addPage(i ? 0 : -1, "Workshop", kinds[i], s, i ? QString(names[i]) : "A calendar with a long name for a page in a small window", true);
+        { Interfaces all = b.interfaces(); int k = 0; for (auto& p : all[0].pages) { if (p.kind == PageKind::Details) { PageItem n; n.type = PageItem::Section; n.title = "A section with a long name"; p.items.insert(p.items.begin() + 1, n); } for (auto& x : p.items) if (x.heads()) x.color = kGroupColors[k++ % 12]; } b.setInterfaces(all); }
         auto fits = [&] {
             for (auto* l : faces()->findChildren<QLabel*>()) if (l->isVisible() && l->wordWrap()) QVERIFY2(l->height() >= l->heightForWidth(l->width()), qPrintable(l->text()));
             for (auto* t : faces()->findChildren<QToolButton*>()) if (t->isVisible()) QVERIFY2(t->width() >= t->minimumSizeHint().width() && t->mapTo(faces(), QPoint(t->width(), 0)).x() <= faces()->width(), qPrintable(t->objectName()));
@@ -3446,6 +3448,91 @@ private slots:
         QVERIFY(!onPage<ChartView>("chart0")->data().problem.empty());
         b.undo(); faces()->refresh(); settle();
         QVERIFY(onPage<ChartView>("chart0")->data().problem.empty());
+    }
+    void sectionColors() {  // the same choice as in a form, on every kind of page with sections
+        const int s = manyOrders();
+        Workbook& b = w->workbook();
+        w->showInterfaces(true);
+        auto at = [&](QWidget* x, const QPoint& q) { const QPoint o = x->mapTo(faces(), q); return faces()->grab().toImage().pixelColor(o * faces()->devicePixelRatioF()).name(); };
+        auto back = [](int k) { return sectionBack(kGroupColors[k]).name(); };
+        // Details: the box holds the fields after the section
+        const int det = faces()->addPage(-1, "Workshop", PageKind::Details, s, "One order", false);
+        settle();
+        pressOn("faceAddSection");
+        writeOn("itemTitle", "The order");
+        QVERIFY(!onPage<QWidget>("faceSection"));
+        QCOMPARE(onPage<QComboBox>("itemColor")->count(), 13);
+        pickOn("itemColor", "Blue");
+        QCOMPARE(pageNow()->items[0].color, kGroupColors[0]);
+        auto* box = onPage<QWidget>("faceSection");
+        QVERIFY(box && box->isAncestorOf(onPage<QLabel>("recordLabel")));
+        QCOMPARE(at(box, {5, box->height() / 2}), back(0));
+        b.undo(); faces()->refresh(); settle();
+        QCOMPARE(pageNow()->items[0].color, -1);
+        QVERIFY(!onPage<QWidget>("faceSection"));
+        b.redo(); faces()->refresh(); settle();
+        { Interfaces all = b.interfaces(); PageItem n; n.type = PageItem::Section; n.title = "Who and where"; n.color = kGroupColors[1]; auto& i = all[0].pages[0].items; i.insert(i.begin() + 4, n); b.setInterfaces(all); faces()->refresh(); settle(); }
+        QCOMPARE(faces()->findChildren<QWidget*>("faceSection").size(), 2);
+        shot("color-details");
+        // The side of a cards page that uses this layout
+        const int cards = faces()->addPage(0, {}, PageKind::Cards, s, "Cards", false);
+        pickOn("faceDetails", "As on One order");
+        faces()->edit(false); faces()->openRow(0); settle();
+        box = onPage<QWidget>("faceSection");
+        QVERIFY(box);
+        QCOMPARE(at(box, {5, box->height() / 2}), back(0));
+        shot("color-cards");
+        // Overview: a group with its links, in the middle and at the right
+        const int over = faces()->addPage(0, {}, PageKind::Overview, s, "Overview", false);
+        faces()->edit(true); settle();
+        onPage<QListWidget>("faceItems")->setCurrentRow(0); settle();
+        pickOn("itemColor", "Green");
+        box = onPage<QWidget>("faceSection");
+        QVERIFY(box && box->isAncestorOf(onPage<LinkTile>("tile1")));
+        QCOMPARE(at(box, {5, box->height() / 2}), back(2));
+        onPage<QListWidget>("faceItems")->setCurrentRow(int(pageNow()->items.size()) - 1); settle();
+        pressOn("addGroup");
+        writeOn("itemTitle", "Useful links");
+        onPage<QCheckBox>("itemSide")->click(); settle();
+        pickOn("itemColor", "Purple");
+        pressOn("addWebLink");
+        QVERIFY(!onPage<QComboBox>("itemColor"));  // a link takes the color of its group
+        writeOn("itemTitle", "Paint shop"); writeOn("itemUrl", "example.com");
+        shot("color-overview");
+        // Dashboard: a text and the charts after it, up to the next text
+        const int dash = faces()->addPage(0, {}, PageKind::Dashboard, s, "Sales", false);
+        settle();
+        { Interfaces all = b.interfaces(); for (auto& p : all[0].pages) if (p.id == dash) { auto& i = p.items; PageItem n; n.type = PageItem::Words; n.title = "How it goes"; n.text = "The year so far"; i.insert(i.begin(), n); n.title = "Over time"; n.text.clear(); i.insert(i.begin() + 5, n); } b.setInterfaces(all); faces()->refresh(); settle(); }
+        auto* grid = onPage<ChartGrid>("chartGrid");
+        const int plain = grid->height();
+        onPage<QListWidget>("faceItems")->setCurrentRow(0); settle();
+        pickOn("itemColor", "Teal");
+        onPage<QScrollArea>("faceSide")->ensureWidgetVisible(onPage<QPushButton>("itemRemove"));
+        shot("color-edit");
+        grid = onPage<ChartGrid>("chartGrid");
+        QVERIFY(grid->height() > plain);
+        auto* first = onPage<ChartView>("chart1");
+        QCOMPARE(at(grid, {3, first->geometry().center().y()}), back(5));
+        auto* next = onPage<QWidget>("boardText5");
+        QCOMPARE(at(grid, {3, next->geometry().center().y()}), Theme::current().bg.name());
+        QVERIFY(onPage<ChartView>("chart4")->geometry().bottom() < next->y());
+        onPage<QListWidget>("faceItems")->setCurrentRow(5); settle();
+        pickOn("itemColor", "Yellow");
+        grid = onPage<ChartGrid>("chartGrid");
+        QCOMPARE(at(grid, {3, onPage<QWidget>("boardText5")->geometry().center().y()}), back(7));
+        // No text at all, only a color: the charts keep it, in use too
+        { Interfaces all = b.interfaces(); for (auto& p : all[0].pages) if (p.id == dash) p.items[5].title.clear(); b.setInterfaces(all); faces()->refresh(); faces()->edit(false); settle(); }
+        grid = onPage<ChartGrid>("chartGrid");
+        QVERIFY(!onPage<QWidget>("boardText5"));
+        QCOMPARE(at(grid, {3, onPage<ChartView>("chart6")->y() + 8}), back(7));
+        b.undo(); faces()->refresh(); settle();
+        shot("color-dashboard");
+        // Dark: other shades of the same colors
+        MainWindow::applyTheme(2);
+        for (auto [id, n] : {std::pair(det, "details"), std::pair(cards, "cards"), std::pair(over, "overview"), std::pair(dash, "dashboard")}) { faces()->openPage(id); settle(); shot(QString("color-dark-") + n); }
+        grid = onPage<ChartGrid>("chartGrid");
+        QCOMPARE(at(grid, {3, onPage<ChartView>("chart1")->geometry().center().y()}), back(5));
+        MainWindow::applyTheme(1);
     }
     void chartLooks() {  // a page with every kind, to look at
         const int s = manyOrders();

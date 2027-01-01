@@ -38,7 +38,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.23.0_amd64.deb
+    sudo apt install ./cells_0.24.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -334,6 +334,9 @@ rename, move, copy or delete it. There are five kinds of page:
 - **Cards**: each row is a card with the columns you choose, colored by a single select column.
 - **Details**: a list of rows, with everything about the one you pick beside it, in sections and up to three columns.
 - **Dashboard**: charts and numbers; see below.
+
+A section of a details page and a group or text on an overview or dashboard can have a background color, under **Edit**. It is the
+same choice as for the sections of a form, and covers everything up to the next section.
 
 Every page of rows has its own filter, order and fields, and doesn't touch the filter of the sheet. Clicking a card or a row
 in a calendar opens it at the side, where it can be changed unless the page is set to only show. Changes go straight to

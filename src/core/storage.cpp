@@ -136,7 +136,7 @@ std::string itemJson(const PageItem& x) {
     std::string o = "{\"title\":" + jsonString(x.title) + ",\"text\":" + jsonString(x.text);
     auto n = [&](const char* k, int v) { o += ",\"" + std::string(k) + "\":" + std::to_string(v); };
     auto b = [&](const char* k, bool v) { o += ",\"" + std::string(k) + "\":" + (v ? "true" : "false"); };
-    if (x.type != PageItem::Plot) { o += ",\"url\":" + jsonString(x.url); b("side", x.side); return o + "}"; }
+    if (x.type != PageItem::Plot) { o += ",\"url\":" + jsonString(x.url); b("side", x.side); if (x.color >= 0) n("color", x.color); return o + "}"; }
     const Chart& c = x.chart;
     o += ",\"chart\":" + jsonString(chartKindName(c.kind)) + ",\"show\":" + jsonString(measuresText(c.measures)) + ",\"target\":" + jsonString(c.target);
     n("by", c.by); n("step", int(c.step)); n("split", c.split); n("stack", int(c.stack)); n("order", int(c.order)); n("most", c.most); b("tint", c.tint); b("numbers", c.numbers); n("color", c.color); n("wide", c.wide); n("tall", c.tall);
@@ -403,6 +403,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             auto m = parseFlatJson(x.text(4));
             if (i.type == PageItem::Plot) { i.chart.sheet = int(std::clamp<int64_t>(x.num(3), 0, 1000001)); readChart(m, i.chart); plots[{x.num(0), x.num(5)}] = p->items.size(); }
             i.title = m["title"]; i.text = m["text"]; i.url = m["url"]; i.side = m["side"] == "true";
+            if (i.heads() && m.count("color")) i.color = std::clamp(std::atoi(m["color"].c_str()), -1, 0xFFFFFF);
             p->items.push_back(std::move(i));
         }
         std::map<std::pair<View*, int64_t>, size_t> sets;

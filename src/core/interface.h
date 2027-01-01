@@ -34,6 +34,8 @@ struct PageItem {
     std::string url;
     bool side = false;   // groups: in the column at the right
     Chart chart{};       // of a Plot
+    int color = -1;      // sections, groups and words: 0xRRGGBB behind them and what follows, or none
+    bool heads() const { return type == Section || type == Group || type == Words; }  // starts a part of the page
     bool operator==(const PageItem&) const = default;
 };
 constexpr int kItemTypes = 7;

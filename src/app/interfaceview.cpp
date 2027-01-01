@@ -806,16 +806,18 @@ void InterfaceView::buildOverview(QVBoxLayout* v, const Page& p) {
     sv->setSpacing(8);
     bool any = false, side = false;
     TileGrid* grid = nullptr;
+    QVBoxLayout* to = mv;  // the page, its right side, or the colored box of a section
     for (int i = 0; i < int(p.items.size()); ++i) {
         const PageItem x = p.items[i];
         if (x.type == PageItem::Group) side = x.side;
         if (x.type == PageItem::Words) side = false;
-        QVBoxLayout* to = side ? sv : mv;
         any = any || side;
         if (x.type == PageItem::Group || x.type == PageItem::Words) {
             grid = nullptr;
             const bool blank = x.title.empty() && x.text.empty();
+            to = side ? sv : mv;
             if (!side) to->addSpacing(14);
+            if (x.color >= 0) { auto* on = to; on->addWidget(sectionBox(x.color, &to)); to->setSpacing(side ? 8 : 10); if (side) to->setContentsMargins(10, 10, 10, 10); }
             if (!x.title.empty() || (blank && editing_)) to->addWidget(words(x.title.empty() ? tr("No title") : qs(x.title), x.title.empty() ? "muted" : side ? "formHead" : "formSectionTitle"));
             if (!x.text.empty()) to->addWidget(words(qs(x.text), x.type == PageItem::Words ? nullptr : "muted"));
             continue;
@@ -1143,6 +1145,10 @@ void InterfaceView::sideForItem(QVBoxLayout* v, const Page& p) {
         bad->setVisible(!trim(x.url).empty() && linkOf(Kind::Url, x.url).empty());
     }
     if (x.type == PageItem::Group) m.tick(tr("Show it at the right"), "itemSide", x.side, [this, i](bool y) { set([=](Page& p) { p.items[i].side = y; }); });
+    if (x.heads()) {
+        m.back("itemColor", x.color, [this, i](int c) { set([=](Page& p) { p.items[i].color = c; }); });
+        if (x.type == PageItem::Words) v->addWidget(words(p.kind == PageKind::Dashboard ? tr("Also behind the charts after this text, up to the next text.") : tr("Also behind the links after this text."), "muted"));
+    }
     m.press(x.type == PageItem::Section || x.type == PageItem::Group ? tr("Remove, keep what is in it") : tr("Remove"), "itemRemove", [this, i] {
         QTimer::singleShot(0, this, [this, i] {
             pending_ = nullptr;
@@ -1198,6 +1204,7 @@ void InterfaceView::buildBoard(QVBoxLayout* v, const Page& p) {
     for (int i = 0; i < int(p.items.size()); ++i) {
         const PageItem& x = p.items[i];
         if (x.type != PageItem::Plot) {
+            grid->section(x.color);
             auto* b = new QWidget;
             b->setObjectName(QString("boardText%1").arg(i));
             auto* bv = new QVBoxLayout(b);

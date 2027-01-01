@@ -952,8 +952,10 @@ static void interfaces() {
     cal.id = 1; cal.name = "Plan"; cal.about = "<p>A \"plan\"</p>"; cal.span = Span::Week; cal.details = 4; cards.id = 2; cards.name = "Cards"; cards.details = 1; cards.filter.all = false; cards.filter.sets = {{true, {{0, Match::Contains, "a\nb"}}}};
     over.id = 3; over.cover = std::make_shared<const std::string>("pretend\0picture", 15); over.items = {{PageItem::Group, 0, 0, "Pages", "", "", true}, {PageItem::PageLink, 0, 1, "", "See", "", false}, {PageItem::PageLink, 0, 99, "", "", "", false}, {PageItem::WebLink, 0, 0, "Site", "", "example.com", false}, {PageItem::Field, 1, 0, "", "", "", false}};
     det.id = 4; det.underCol = 1; det.items.push_back({PageItem::Section, 0, 0, "More", "", "", false});
+    det.items.back().color = 0x2D7FF9; over.items[0].color = 0xFFFFFF; over.items[1].color = 5;  // a link has no color of its own
     w.setInterfaces({{1, "Home", {over, cal}}, {2, "", {cards, det}}});
     const Interfaces all = w.interfaces();
+    EQ(std::to_string(all[1].pages[1].items.back().color), "2981881"); EQ(std::to_string(all[0].pages[0].items[0].color) + std::to_string(all[0].pages[0].items[1].color), "16777215-1");
     EQ(all[1].name, "Interface"); EQ(std::to_string(all[0].pages[0].items.size()), "3"); EQ(std::to_string(all[1].pages[0].details) + std::to_string(all[0].pages[1].details), "04"); EQ(std::to_string(freePageId(all)), "5");
     EQ(std::to_string(w.undo()), "0"); OK(w.interfaces().empty()); w.redo(); OK(w.interfaces() == all);
     auto same = [&] { Workbook v; const std::string c = p + "2"; fs::remove(c); OK(w.saveCopy(c, &err)); OK(v.open(c, &err)); return v.interfaces() == w.interfaces(); };

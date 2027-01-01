@@ -178,13 +178,16 @@ void RecordView::build() {
     const Kind k = fields_[0].type.kind;
     if (canChange(primary_) && k != Kind::Any && k != Kind::Text) { PageItem p; p.col = primary_; items.insert(items.begin(), p); }
     QGridLayout* grid = nullptr;
+    QVBoxLayout* to = v;  // the page, or the colored box of a section
     int at = 0;
     for (auto& i : items) {
         if (i.type == PageItem::Section) {
             auto* t = words(i.title.empty() ? tr("Section") : qs(i.title), "formSectionTitle");
-            t->setContentsMargins(0, 8, 0, 0);
-            v->addWidget(t);
-            if (!i.text.empty()) v->addWidget(words(qs(i.text), "muted"));
+            to = v;
+            if (i.color >= 0) { v->addWidget(sectionBox(i.color, &to)); to->setSpacing(12); }
+            else t->setContentsMargins(0, 8, 0, 0);
+            to->addWidget(t);
+            if (!i.text.empty()) to->addWidget(words(qs(i.text), "muted"));
             grid = nullptr;
             continue;
         }
@@ -196,7 +199,7 @@ void RecordView::build() {
             grid->setHorizontalSpacing(18);
             grid->setVerticalSpacing(12);
             for (int c = 0; c < across_; ++c) grid->setColumnStretch(c, 1);
-            v->addWidget(w);
+            to->addWidget(w);
             at = 0;
         }
         const bool wide = formType(*wb_, sheet_, i.col).kind == Kind::LongText;

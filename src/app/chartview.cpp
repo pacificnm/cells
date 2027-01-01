@@ -20,6 +20,7 @@
 #include <set>
 
 #include "format.h"
+#include "parts.h"
 #include "profiledialog.h"
 #include "theme.h"
 
@@ -836,16 +837,22 @@ void ChartView::savePicture() {
 
 // ---- the grid ----
 
-void ChartGrid::add(QWidget* w, int wide, int tall, int place) { w->setParent(this); parts_.push_back({w, wide, tall, place}); }
+void ChartGrid::add(QWidget* w, int wide, int tall, int place) { w->setParent(this); parts_.push_back({w, wide, tall, place, section_, color_}); }
+void ChartGrid::section(int color) { ++section_; color_ = color; }
+static constexpr int kBand = 10;  // of color above and below a section
 int ChartGrid::lay(int whole, bool put) const {
     const int gap = 14, side = 8, width = whole - 2 * side, h = fontMetrics().height();
-    int y = side;
+    int y = side, top = 0;
+    if (put) bands_.clear();
+    auto parted = [&](size_t a, size_t b) { return parts_[a].section != parts_[b].section && (parts_[a].color >= 0 || parts_[b].color >= 0); };  // a color starts or ends between them
     for (size_t i = 0; i < parts_.size();) {
+        const size_t first = i;
+        if (parts_[i].color >= 0 && (!i || parted(i - 1, i))) { top = y; y += kBand; }
         // As many as fit in twelve columns; on a small page everything is wider
         int used = 0, tall = 0;
         size_t to = i;
         auto span = [&](const Part& q) { return q.tall < 0 || width < 26 * h ? 12 : width < 44 * h ? std::min(12, q.wide * 2) : q.wide; };
-        for (; to < parts_.size() && (to == i || used + span(parts_[to]) <= 12); ++to) {
+        for (; to < parts_.size() && (to == i || (used + span(parts_[to]) <= 12 && !parted(to - 1, to))); ++to) {
             const Part& q = parts_[to];
             used += span(q);
             tall = std::max(tall, q.tall < 0 ? q.w->heightForWidth(width) : q.tall == 0 ? h * 7 + 8 : q.tall == 1 ? h * 18 : h * 27);
@@ -857,6 +864,10 @@ int ChartGrid::lay(int whole, bool put) const {
         }
         i = to;
         y += tall + gap;
+        if (parts_[first].color >= 0 && (to == parts_.size() || parted(to - 1, to))) {
+            y += kBand;
+            if (put) bands_.push_back({QRect(0, top, whole, y - gap - top), parts_[first].color});
+        }
     }
     return std::max(0, y - gap) + side;
 }
@@ -877,4 +888,10 @@ void ChartGrid::dragging(QWidget* w, const QPoint& global, bool done) {
     if (done) { line_ = {}; update(); if (to >= 0) emit moved(from, to); return; }
     update();
 }
-void ChartGrid::paintEvent(QPaintEvent*) { if (!line_.isNull()) { QPainter p(this); p.fillRect(line_.intersected(rect()), Theme::current().acc); } }
+void ChartGrid::paintEvent(QPaintEvent*) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    for (auto& [r, color] : bands_) { p.setBrush(sectionBack(color)); p.drawRoundedRect(r, 8, 8); }
+    if (!line_.isNull()) p.fillRect(line_.intersected(rect()), Theme::current().acc);
+}
