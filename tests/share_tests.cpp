@@ -23,8 +23,8 @@ static fs::path dir() { static const fs::path d = [] { auto p = fs::temp_directo
 // The host and some guests, with messages that take their time
 struct Room {
     struct Seat {
-        ShareGuest guest;
         std::unique_ptr<Workbook> wb;
+        ShareGuest guest;  // ends before the workbook does
         std::deque<std::string> up, down;
         bool on = true;
         int id = 0, lost = 0, files = 0, remote = 0;
