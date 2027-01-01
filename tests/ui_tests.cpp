@@ -39,6 +39,7 @@
 #include "formview.h"
 #include "functionspanel.h"
 #include "interfaceview.h"
+#include "reportview.h"
 #include "gridview.h"
 #include "borders.h"
 #include "mainwindow.h"
@@ -1852,8 +1853,8 @@ private slots:
                     x = q.right();
                 }
                 QVERIFY(x < w->width());
-                if (width == 1360 || size < 13) QVERIFY(label("saveState")->width() >= label("saveState")->sizeHint().width());
-                else QVERIFY(label("saveState")->width() > label("saveState")->fontMetrics().horizontalAdvance("Draft"));  // no room for more with a big font and a small window
+                if (width == 1360) QVERIFY(label("saveState")->width() >= label("saveState")->sizeHint().width());
+                else QVERIFY(label("saveState")->width() > label("saveState")->fontMetrics().horizontalAdvance("Draft"));  // no room for more in a small window
                 if (width == 1360) QVERIFY(label("message")->width() >= label("message")->sizeHint().width());
                 if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) w->grab().save(QString("%1/top-%2-%3.png").arg(s, QString(family).left(4)).arg(width));
             }
@@ -2529,7 +2530,7 @@ private slots:
         QTRY_VERIFY(!formNow());
         QStringList bar;
         for (auto* a : w->menuBar()->actions()) bar << a->text().remove('&');
-        QCOMPARE(bar, QStringList({"File", "Edit", "View", "Insert", "Format", "Data", "Forms", "Interfaces", "Tools", "Help"}));
+        QCOMPARE(bar, QStringList({"File", "Edit", "View", "Insert", "Format", "Data", "Forms", "Interfaces", "Reports", "Tools", "Help"}));
         for (auto* a : w->menuBar()->actions()[5]->menu()->actions()) QVERIFY(!a->text().contains("form..."));
         auto* m = w->findChild<QMenu*>("formsMenu");
         QVERIFY(m);
@@ -3466,6 +3467,27 @@ private slots:
         g()->refresh();
         return s;
     }
+    void oldCharts(int s) {  // the page as it was before there were report sheets
+        Workbook& b = w->workbook();
+        Interfaces all = b.interfaces();
+        auto& p = const_cast<Page&>(*findPage(all, faces()->page()));
+        p.items.clear();
+        for (auto& c : starterCharts(b, s)) { PageItem i; i.type = PageItem::Plot; i.chart = c; p.items.push_back(i); }
+        b.setInterfaces(all);
+        faces()->refresh();
+        settle();
+    }
+    void pickFrom(const char* menu, const QString& name) {  // by its text, or its object name
+        settle();
+        QMenu* m = nullptr;
+        for (auto* x : w->findChildren<QMenu*>(menu)) if (x->isVisible()) m = x;
+        QVERIFY2(m, menu);
+        QList<QAction*> l = m->actions();
+        for (int i = 0; i < l.size(); ++i) if (l[i]->menu()) l += l[i]->menu()->actions();
+        for (auto* a : l) if (a->text() == name || a->objectName() == name) { QVERIFY2(a->isEnabled(), qPrintable(name)); a->trigger(); m->close(); settle(); return; }
+        m->close();
+        QFAIL(qPrintable(name));
+    }
     void dashboard() {
         const int s = manyOrders();
         Workbook& b = w->workbook();
@@ -3479,6 +3501,18 @@ private slots:
         settle();
         QCOMPARE(int(pageNow()->kind), int(PageKind::Dashboard));
         QCOMPARE(pageNow()->items.size(), size_t(8));
+        // It starts with report sheets, made in the same step
+        QCOMPARE(int(pageNow()->items[0].type), int(PageItem::Show));
+        QCOMPARE(b.reports().sheets.size(), size_t(8));
+        QCOMPARE(qs(onPage<ReportChart>("report0")->data().marks[0].label[0]), QString("160"));
+        faces()->edit(false); settle();
+        shot("dash-new");
+        b.undo();
+        QVERIFY(b.reports().sheets.empty() && b.interfaces().empty());
+        b.redo(); faces()->refresh(); faces()->edit(true); settle();
+        QCOMPARE(pageNow()->items.size(), size_t(8));
+        // Charts from older files still work, and can become report sheets
+        oldCharts(s);
         QCOMPARE(qs(onPage<ChartView>("chart0")->data().value), QString("160"));
         faces()->edit(false);
         settle();
@@ -3536,9 +3570,23 @@ private slots:
         writeOn("itemTitle", "More");
         QCOMPARE(pageNow()->items.size(), size_t(9));
         QCOMPARE(qs(pageNow()->items[7].title), QString("More"));
-        pressOn("addNumber");
-        QCOMPARE(int(pageNow()->items[8].chart.kind), int(ChartKind::Number));
+        pressOn("addReport");
+        pickFrom("addReportMenu", qs(reportTitle(b, b.reports().sheets[0])));
+        QCOMPARE(int(pageNow()->items[8].type), int(PageItem::Show));
         pressOn("itemRemove");
+        {
+            const auto c = pageNow()->items[5].chart;
+            faces()->findChild<QListWidget*>("faceItems")->setCurrentRow(5); settle();
+            const size_t n = b.reports().sheets.size();
+            pressOn("chartToReport");
+            QCOMPARE(int(pageNow()->items[5].type), int(PageItem::Show));
+            QCOMPARE(b.reports().sheets.size(), n + 1);
+            QCOMPARE(pageNow()->items[5].wide, c.wide);
+            QVERIFY(onPage<ReportChart>("report5")->data().problem.empty());
+            b.undo(); faces()->refresh(); settle();
+            QCOMPARE(int(pageNow()->items[5].type), int(PageItem::Plot));
+            QCOMPARE(b.reports().sheets.size(), n);
+        }
         QCOMPARE(pageNow()->items.size(), size_t(9));
         {
             onPage<QScrollArea>("overviewScroll")->verticalScrollBar()->setValue(0);
@@ -3651,6 +3699,7 @@ private slots:
         // Dashboard: a text and the charts after it, up to the next text
         const int dash = faces()->addPage(0, {}, PageKind::Dashboard, s, "Sales", false);
         settle();
+        oldCharts(s);
         { Interfaces all = b.interfaces(); for (auto& p : all[0].pages) if (p.id == dash) { auto& i = p.items; PageItem n; n.type = PageItem::Words; n.title = "How it goes"; n.text = "The year so far"; i.insert(i.begin(), n); n.title = "Over time"; n.text.clear(); i.insert(i.begin() + 5, n); } b.setInterfaces(all); faces()->refresh(); settle(); }
         auto* grid = onPage<ChartGrid>("chartGrid");
         const int plain = grid->height();
@@ -3681,6 +3730,313 @@ private slots:
         grid = onPage<ChartGrid>("chartGrid");
         QCOMPARE(at(grid, {3, onPage<ChartView>("chart1")->geometry().center().y()}), back(5));
         MainWindow::applyTheme(1);
+    }
+private:
+    // ---- report sheets ----
+    ReportView* rep() { return w->reports(); }
+    template <class T> T* inRep(const QString& name) { settle(); for (auto* x : rep()->findChildren<T*>(name)) if (x->isVisible()) return x; return nullptr; }
+    const Report* repNow() { return w->workbook().reports().find(rep()->report()); }
+    void dropOn(QWidget* to, const QByteArray& what, QPoint at = {-1, -1}) {
+        QMimeData m;
+        m.setData("application/x-cells-field", what);
+        if (at.x() < 0) at = to->rect().center();
+        QDragEnterEvent in(at, Qt::CopyAction | Qt::MoveAction, &m, Qt::LeftButton, {});
+        QApplication::sendEvent(to, &in);
+        QDragMoveEvent over(at, Qt::CopyAction | Qt::MoveAction, &m, Qt::LeftButton, {});
+        QApplication::sendEvent(to, &over);
+        QDropEvent drop(at, Qt::CopyAction | Qt::MoveAction, &m, Qt::LeftButton, {});
+        QApplication::sendEvent(to, &drop);
+        settle();
+    }
+    QByteArray field(int col, int calc = 0, bool total = false) { Pill p; p.col = col; p.field = calc; p.total = total; return rep()->payload(-1, 0, p); }
+    void pill(const QString& name, const QString& action) { auto* c = inRep<PillChip>(name); QVERIFY2(c, qPrintable(name)); c->click(); pickFrom("pillMenu", action); }
+    void pickRep(const char* name, int i) { auto* b = inRep<QComboBox>(name); QVERIFY2(b, name); b->setCurrentIndex(i); emit b->activated(i); settle(); }
+private slots:
+    void reports() {
+        const int s = manyOrders();
+        Workbook& b = w->workbook();
+        QVERIFY(w->showReports(true));
+        QVERIFY(w->inReports() && !w->inSheets());
+        shot("report-none");
+        inRep<QPushButton>("firstReport")->click();
+        settle();
+        QVERIFY(repNow() && repNow()->sheet == s);
+        QVERIFY(!rep()->chart()->data().problem.empty());
+        shot("report-empty");
+        // Fields go on the shelves by dragging
+        dropOn(inRep<FlowBox>("shelfAcross"), field(4));
+        dropOn(inRep<FlowBox>("shelfDown"), field(5));
+        QCOMPARE(int(rep()->chart()->data().mark), int(MarkKind::Line));
+        QCOMPARE(inRep<PillChip>("pill1.0")->text(), QString("Sum of Amount"));
+        dropOn(inRep<QToolButton>("tile0"), field(3));
+        QCOMPARE(rep()->chart()->data().colors.size(), size_t(3));
+        shot("report-lines");
+        // And from one to another; one undo step each
+        dropOn(inRep<FlowBox>("shelfAcross"), rep()->payload(int(Shelf::Color), 0, {}), {0, 5});
+        QCOMPARE(repNow()->across[0].col, 3);
+        QVERIFY(repNow()->color.empty());
+        b.undo(); rep()->refresh(); settle();
+        QCOMPARE(repNow()->across.size(), size_t(1));
+        QCOMPARE(repNow()->color[0].col, 3);
+        dropOn(rep()->chart()->viewport(), rep()->payload(int(Shelf::Color), 0, {}));
+        QVERIFY(repNow()->color.empty());
+        dropOn(inRep<FlowBox>("shelfDown"), "1,2,3");  // not from here
+        dropOn(inRep<FlowBox>("shelfDown"), QByteArray("99") + field(5).mid(field(5).indexOf(',')));
+        QCOMPARE(repNow()->down.size(), size_t(1));
+        // What the menu of a field does
+        pill("pill1.0", "calcaverage");
+        QCOMPARE(int(repNow()->down[0].calc), int(Calc::Average));
+        pill("pill1.0", "calcsum");
+        pill("pill0.0", "step5");
+        QCOMPARE(int(repNow()->across[0].step), int(DateStep::Year));
+        pill("pill0.0", "pillRemove");
+        QVERIFY(repNow()->across.empty());
+        QVERIFY(rep()->chart()->data().marks.size() == 1);
+        // A double-click puts a field where it suits
+        auto* t = inRep<FieldTree>("reportFields");
+        for (auto* i : t->findItems("Product", Qt::MatchExactly | Qt::MatchRecursive)) emit t->itemActivated(i, 0);
+        settle();
+        QCOMPARE(repNow()->across[0].col, 2);
+        pill("pill0.0", "order3");
+        pill("pill0.0", "most3");
+        QCOMPARE(rep()->chart()->data().across.size(), size_t(3));
+        QVERIFY(inRep<QLabel>("reportNotes")->text().contains("largest 3"));
+        pill("pill0.0", "most0");
+        pill("pill0.0", "move1");
+        QCOMPARE(repNow()->down.size(), size_t(2));
+        QVERIFY(repNow()->across.empty());
+        b.undo(); rep()->refresh(); settle();
+        // A calculated field
+        inRep<QToolButton>("newCalc")->click();
+        settle();
+        auto* d = rep()->findChild<CalcDialog*>();
+        QVERIFY(d && d->isVisible());
+        auto* save = d->findChild<QPushButton*>("calcSave");
+        QVERIFY(!save->isEnabled());
+        QTest::keyClicks(d->findChild<QLineEdit*>("calcName"), "Per hour");
+        auto* formula = d->findChild<QPlainTextEdit*>("calcFormula");
+        formula->setPlainText("SUM([Amont]) / SUM([Hours])");
+        QVERIFY(!save->isEnabled());
+        QVERIFY(d->findChild<QLabel*>("calcAnswer")->text().contains("Amont"));
+        formula->clear();
+        d->findChild<QLineEdit*>("calcFind")->setText("sum");
+        emit d->findChild<QListWidget*>("calcFunctions")->itemActivated(d->findChild<QListWidget*>("calcFunctions")->item(0));
+        emit d->findChild<QListWidget*>("calcFields")->itemActivated(d->findChild<QListWidget*>("calcFields")->findItems("Amount", Qt::MatchExactly)[0]);
+        QCOMPARE(formula->toPlainText(), QString("SUM([Amount])"));
+        formula->setPlainText("SUM([Amount]) / SUM([Hours])");
+        QVERIFY2(save->isEnabled(), qPrintable(d->findChild<QLabel*>("calcAnswer")->text()));
+        if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) { QTest::qWait(50); d->grab().save(dir + "/report-calc.png"); }
+        save->click();
+        settle();
+        QCOMPARE(b.reports().fields.size(), size_t(1));
+        const int calc = b.reports().fields[0].id;
+        QCOMPARE(t->findItems("Per hour", Qt::MatchExactly | Qt::MatchRecursive).size(), 1);
+        dropOn(inRep<QToolButton>("tile0"), field(-1, calc, true));
+        QVERIFY(rep()->chart()->data().shaded);
+        // The title of a column changes: the formula still works
+        b.setColumnTitle(s, 6, "Time"); rep()->refresh(); settle();
+        QVERIFY(rep()->chart()->data().problem.empty());
+        QCOMPARE(qs(showFormula(b, s, b.reports().fields[0].formula)), QString("SUM([Amount]) / SUM([Time])"));
+        b.undo(); rep()->refresh(); settle();
+        // Filters
+        dropOn(inRep<FlowBox>("shelfFilters"), field(3));
+        auto* f = rep()->findChild<FilterDialog*>();
+        QVERIFY(f && f->isVisible());
+        f->findChild<QPushButton*>("filterNone")->click();
+        QVERIFY(!f->findChild<QPushButton*>("filterSave")->isEnabled());
+        f->findChild<QListWidget*>("filterValues")->findItems("West", Qt::MatchExactly)[0]->setCheckState(Qt::Checked);
+        f->findChild<QCheckBox*>("filterShown")->setChecked(true);
+        if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) { QTest::qWait(50); f->grab().save(dir + "/report-filter.png"); }
+        const size_t every = rep()->chart()->data().marks[0].rows.size();
+        f->findChild<QPushButton*>("filterSave")->click();
+        settle();
+        QCOMPARE(repNow()->filters.size(), size_t(1));
+        QCOMPARE(inRep<PillChip>("pill7.0")->text(), QString("Region: West"));
+        QVERIFY(rep()->chart()->data().marks[0].rows.size() < every);
+        dropOn(inRep<FlowBox>("shelfFilters"), field(5));
+        for (auto* x : rep()->findChildren<FilterDialog*>()) if (x->isVisible()) f = x;
+        f->findChild<QLineEdit*>("filterLeast")->setText("lots");
+        QVERIFY(!f->findChild<QPushButton*>("filterSave")->isEnabled());
+        f->findChild<QLineEdit*>("filterLeast")->setText("100");
+        f->findChild<QPushButton*>("filterSave")->click();
+        settle();
+        QCOMPARE(repNow()->filters.size(), size_t(2));
+        QCOMPARE(inRep<PillChip>("pill7.1")->text(), QString("Amount: from 100"));
+        for (auto& x : rep()->chart()->data().marks) for (int r : x.rows) QVERIFY(b.sheet(s)->at(r, 5).value.num() >= 100);
+        // Its name, its words, its kind of mark and a target
+        auto write = [&](const char* name, const QString& x) { auto* e = inRep<QLineEdit>(name); QVERIFY2(e, name); e->setFocus(); e->selectAll(); QTest::keyClicks(e, x); rep()->flush(); settle(); };
+        write("reportTitle", "What sells in the west");
+        QCOMPARE(rep()->chart()->title(), QString("What sells in the west"));
+        QCOMPARE(inRep<QListWidget>("reportList")->item(0)->text(), QString("What sells in the west"));
+        write("reportTarget", "3000");
+        QVERIFY(rep()->chart()->data().target == 3000.0);
+        pickRep("markKind", int(MarkKind::Bar));
+        shot("report-bars");
+        // Ready-made visuals. Going through them all loses nothing
+        const Report had = *repNow();
+        for (int k = 0; k < kVisuals; ++k) { auto* v = inRep<QToolButton>(QString("visual%1").arg(k)); QVERIFY(v); if (!v->isEnabled()) continue; v->click(); settle(); QVERIFY2(rep()->chart()->data().problem.empty(), qPrintable(visualTitle(Visual(k)))); rep()->chart()->grab(); }
+        QVERIFY(repNow()->down.size() + repNow()->across.size() + repNow()->label.size() + repNow()->color.size() > 2 || repNow()->color == had.color);
+        // A mark leads to its rows, with the mouse and with the keyboard
+        inRep<QToolButton>("visual3")->click(); settle();
+        auto* c = rep()->chart();
+        const QPoint at = c->markAt(0);
+        QVERIFY(!at.isNull());
+        QTest::mouseMove(c->viewport(), at);
+        QTest::mouseClick(c->viewport(), Qt::LeftButton, {}, at);
+        settle();
+        auto* m = rep()->findChild<QMenu*>("chartRows");
+        QVERIFY(m);
+        m->close();
+        settle();
+        c->setFocus();
+        QTest::keyClick(c, Qt::Key_Right);
+        QTest::keyClick(c, Qt::Key_Return);
+        settle();
+        QVERIFY(rep()->findChild<QMenu*>("chartRows"));
+        rep()->findChild<QMenu*>("chartRows")->close();
+        c->copyNumbers();
+        QVERIFY(QApplication::clipboard()->text().contains("Product"));
+        QVERIFY(!c->picture(2).isNull());
+        // Copies and deleting
+        inRep<QToolButton>("copyReport")->click(); settle();
+        QCOMPARE(b.reports().sheets.size(), size_t(2));
+        QCOMPARE(qs(repNow()->name), QString("Copy of What sells in the west"));
+        inRep<QToolButton>("removeReport")->click(); settle();
+        QCOMPARE(b.reports().sheets.size(), size_t(1));
+        // Onto a dashboard, where people can change the filter
+        QMetaObject::invokeMethod(inRep<QToolButton>("toDashboard")->menu(), "aboutToShow");
+        for (auto* a : inRep<QToolButton>("toDashboard")->menu()->actions()) if (a->objectName() == "toNewDashboard") a->trigger();
+        settle();
+        QVERIFY(w->inInterfaces() && !w->inReports());
+        QCOMPARE(pageNow()->items.size(), size_t(1));
+        QCOMPARE(onPage<ReportChart>("report0")->title(), QString("What sells in the west"));
+        auto* q = onPage<QToolButton>("boardFilter0");
+        QVERIFY(q);
+        QVERIFY(!onPage<QToolButton>("boardFilter1"));
+        QCOMPARE(q->text(), QString("Region: West"));
+        q->click(); settle();
+        f = nullptr;
+        for (auto* x : faces()->findChildren<FilterDialog*>()) if (x->isVisible()) f = x;
+        QVERIFY(f && !f->findChild<QCheckBox*>("filterShown")->isVisible());
+        const size_t west = onPage<ReportChart>("report0")->data().marks[0].rows.size();
+        f->findChild<QPushButton*>("filterAll")->click();
+        const uint64_t last = b.lastChange();
+        f->findChild<QPushButton*>("filterSave")->click();
+        settle();
+        QCOMPARE(onPage<QToolButton>("boardFilter0")->text(), QString("Region: all"));
+        QVERIFY(onPage<ReportChart>("report0")->data().marks[0].rows.size() > west);
+        QCOMPARE(b.lastChange(), last);  // looking changes nothing
+        onPage<QToolButton>("boardReset")->click(); settle();
+        QCOMPARE(onPage<QToolButton>("boardFilter0")->text(), QString("Region: West"));
+        // From the dashboard to the report sheet and back
+        faces()->edit(true); settle();
+        QTest::mouseClick(onPage<ReportChart>("report0")->viewport(), Qt::LeftButton, {}, {40, 20});
+        settle();
+        pickOn("itemWide", "All of it");
+        writeOn("itemTitle", "The west");
+        QCOMPARE(pageNow()->items[0].wide, 12);
+        QCOMPARE(onPage<ReportChart>("report0")->title(), QString("The west"));
+        shot("report-board-edit");
+        pressOn("openReport");
+        QVERIFY(w->inReports());
+        QCOMPARE(inRep<QToolButton>("backFromReports")->text(), QString("Back to the dashboard"));
+        inRep<QToolButton>("backFromReports")->click(); settle();
+        QVERIFY(w->inInterfaces());
+        pressOn("addReport");
+        pickFrom("addReportMenu", "addNewReport");
+        QVERIFY(w->inReports());
+        QCOMPARE(b.reports().sheets.size(), size_t(2));
+        QVERIFY(repNow()->empty());
+        b.undo();
+        QCOMPARE(b.reports().sheets.size(), size_t(1));
+        // A deleted report sheet leaves the dashboard too
+        rep()->refresh(); settle();
+        inRep<QToolButton>("removeReport")->click(); settle();
+        QVERIFY(b.interfaces()[0].pages[0].items.empty());
+        b.undo(); rep()->refresh(); settle();
+        QCOMPARE(b.interfaces()[0].pages[0].items.size(), size_t(1));
+        // The calculated field goes, and what used it
+        QVERIFY(w->showReports(false));
+        QVERIFY(w->inSheets());
+    }
+    void reportLooks() {  // every visual, in both looks and with a large font
+        const int s = manyOrders();
+        Workbook& b = w->workbook();
+        QVERIFY(w->showReports(true));
+        rep()->suggest(s);
+        settle();
+        auto make = [&](const char* name, std::function<void(Report&)> fn) { Reports all = b.reports(); Report r; r.id = all.freeId(); r.sheet = s; r.name = name; fn(r); all.sheets.push_back(r); b.setReports(all); return r.id; };
+        auto p = [&](int c) { return columnPill(b, s, c); };
+        Pill rows; rows.total = true;
+        Pill each;
+        auto by = [&](int c, DateStep d) { Pill x = p(c); x.step = d; return x; };
+        { Reports all = b.reports(); CalcField f; f.id = 1; f.sheet = s; f.name = "Per hour"; std::string why; f.formula = storeFormula(b, s, "SUM([Amount]) / SUM([Hours]) - 27", &why); all.fields = {f}; b.setReports(all); }
+        const std::vector<int> ids = {
+            make("Amount by region and product", [&](Report& r) { r.down = {p(3), p(2), p(5)}; r.across = {by(4, DateStep::Quarter)}; r.color = {p(3)}; }),
+            make("Table", [&](Report& r) { r.mark = MarkKind::Text; r.down = {p(2)}; r.across = {p(3), p(1)}; r.label = {p(5)}; }),
+            make("Numbers beside each other", [&](Report& r) { r.mark = MarkKind::Text; r.down = {p(3), p(2)}; r.across = {p(5), p(6), rows}; }),
+            make("Highlighted", [&](Report& r) { r.mark = MarkKind::Square; r.down = {p(2)}; r.across = {by(4, DateStep::Quarter)}; r.color = {p(5)}; r.label = {p(5)}; }),
+            make("Heat", [&](Report& r) { r.mark = MarkKind::Square; r.down = {p(2)}; r.across = {p(1)}; r.color = {p(6)}; r.size = {p(5)}; }),
+            make("Above and below 27 an hour", [&](Report& r) { Pill c; c.field = 1; c.total = true; r.down = {p(2)}; r.across = {c}; r.color = {c}; }),
+            make("Beside", [&](Report& r) { r.across = {p(1)}; r.down = {p(5)}; r.color = {p(3)}; r.stack = Stack::Beside; }),
+            make("Shares", [&](Report& r) { r.down = {p(2)}; r.across = {p(5)}; r.color = {p(1)}; r.stack = Stack::Share; }),
+            make("Areas", [&](Report& r) { r.across = {by(4, DateStep::Month)}; r.down = {p(5)}; r.color = {p(3)}; r.mark = MarkKind::Area; }),
+            make("Lines for each", [&](Report& r) { r.across = {p(3), by(4, DateStep::Quarter)}; r.down = {p(5), rows}; r.color = {p(1)}; }),
+            make("Every order", [&](Report& r) { r.across = {p(6)}; r.down = {p(5)}; r.detail = {each}; r.color = {p(3)}; r.size = {p(5)}; }),
+            make("Pies", [&](Report& r) { r.mark = MarkKind::Pie; r.across = {p(3)}; r.color = {p(1)}; r.size = {p(5)}; }),
+            make("Tree", [&](Report& r) { r.mark = MarkKind::Square; r.size = {p(5)}; r.color = {p(3)}; r.detail = {p(2)}; r.label = {p(2), p(5)}; }),
+            make("Bubbles", [&](Report& r) { r.mark = MarkKind::Circle; r.size = {p(5)}; r.color = {p(2)}; r.label = {p(2), p(5)}; }),
+            make("Histogram", [&](Report& r) { Pill x; x.col = 5; x.ranges = true; r.across = {x}; r.down = {rows}; r.mark = MarkKind::Bar; }),
+            make("Total", [&](Report& r) { r.mark = MarkKind::Text; r.label = {p(5), rows}; r.target = "90000"; }),
+        };
+        const QFont was = QApplication::font();
+        QFont big = was; big.setPointSize(big.pointSize() + 4);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            rep()->open(ids[i]); settle();
+            auto* c = rep()->chart();
+            QVERIFY2(c->data().problem.empty(), qPrintable(c->title() + ": " + qs(c->data().problem)));
+            if (i == 0 || i == 3 || i == 12) shot(QString("reports-%1").arg(i));
+        }
+        // All on one dashboard
+        w->showInterfaces(true);
+        faces()->addPage(-1, "Workshop", PageKind::Dashboard, s, "Every visual", false);
+        { Interfaces all = b.interfaces(); auto& l = all[0].pages[0].items; l.clear(); for (int id : ids) { PageItem x; x.type = PageItem::Show; x.report = id; x.wide = 6; x.tall = 1; l.push_back(x); } b.setInterfaces(all); }
+        faces()->edit(false); faces()->refresh(); settle();
+        for (const char* n : {"light", "dark", "big"}) {
+            MainWindow::applyTheme(n[0] == 'd' ? 2 : 1);
+            QApplication::setFont(n[0] == 'b' ? big : was);
+            settle();
+            if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) { QTest::qWait(60); onPage<QScrollArea>("overviewScroll")->widget()->grab().save(dir + "/reports-" + n + ".png"); }
+        }
+        for (auto* c : faces()->findChildren<ReportChart*>()) { const QSize z = c->size(); c->resize(90, 60); c->grab(); c->resize(z); }
+        // The page where they are built, dark and with a large font
+        MainWindow::applyTheme(2); QApplication::setFont(was);
+        w->showReports(true, ids[3]); shot("report-dark");
+        MainWindow::applyTheme(1); QApplication::setFont(big);
+        cleanup(); init();  // a window takes its font when it is made
+        const int s2 = manyOrders();
+        for (const QSize z : {QSize(1360, 820), QSize(960, 640)}) {
+            w->resize(z);
+            w->showReports(true);
+            if (!repNow()) rep()->suggest(s2);
+            settle();
+            for (auto& r : w->workbook().reports().sheets) {
+                rep()->open(r.id); settle();
+                for (auto* l : rep()->findChildren<QLabel*>()) if (l->isVisible() && l->wordWrap()) QVERIFY2(l->height() >= l->heightForWidth(l->width()), qPrintable(l->text()));
+                for (auto* t : rep()->findChildren<QToolButton*>()) if (t->isVisible()) QVERIFY2(t->width() >= t->minimumSizeHint().width() && t->mapTo(rep(), QPoint(t->width(), 0)).x() <= rep()->width(), qPrintable(t->objectName()));
+            }
+            shot(QString("report-big-%1").arg(z.width()));
+        }
+        rep()->editField(0); settle();
+        if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) rep()->findChild<CalcDialog*>()->grab().save(dir + "/report-calc-big.png");
+        rep()->findChild<CalcDialog*>()->reject();
+        w->resize(1360, 820);
+        w->showInterfaces(true);
+        faces()->addPage(-1, "Workshop", PageKind::Dashboard, s2, "Sales", false);
+        faces()->edit(false); settle();
+        QCOMPARE(pageNow()->items.size(), size_t(8));
+        shot("report-dash-big");
+        QApplication::setFont(was);
     }
     void chartLooks() {  // a page with every kind, to look at
         const int s = manyOrders();

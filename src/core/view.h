@@ -45,6 +45,7 @@ enum class Calc : uint8_t { None, Sum, Average, Median, Min, Max, Spread, Deviat
 constexpr int kCalcCount = 16;
 const char* calcName(Calc c);  // as saved in the file
 bool calcFromName(const std::string& s, Calc& out);
+enum class ColumnKind { Text, Number, Date, Bool };  // what most cells of a column hold
 struct Summary {
     int col = 0;
     Calc calc = Calc::None;

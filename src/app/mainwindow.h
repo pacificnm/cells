@@ -14,6 +14,7 @@ class FormulaEdit;
 class QVBoxLayout;
 class FunctionsPanel;
 class InterfaceView;
+class ReportView;
 class GridView;
 class CellPopup;
 class ViewPanel;
@@ -71,10 +72,14 @@ public:
     FormView* openFormOf(int sheet, const cells::Answers& start = {}, bool design = false, int which = 0);
     InterfaceView* interfaces() const { return faces_; }
     bool showInterfaces(bool on, int page = 0);  // instead of the sheets. False if the person stays where they are
+    ReportView* reports() const { return reports_; }
+    bool showReports(bool on, int report = 0);
+    bool inReports() const { return reportsOn_; }
     bool inInterfaces() const { return facesOn_; }  // a form can be open over them
     FormView* form() const { return form_; }  // the one that is open, in the place of the sheet or the interface
     bool leaveForm();  // false if the person stays there
-    bool inSheets() const { return !facesOn_ && !form_; }
+    bool sheetsOn() const { return !facesOn_ && !reportsOn_; }  // or a form over them
+    bool inSheets() const { return sheetsOn() && !form_; }
     void clearRules(bool filters, bool groups);
     void allowScripts();
 
@@ -149,6 +154,7 @@ private:
     void saveAsDialog();
     void recentMenu(QMenu* m);
     void interfacesMenu(QMenu* m);
+    void reportsMenu(QMenu* m);
     void approve();
     bool approved() const;
     void pasteFormat();
@@ -180,7 +186,9 @@ private:
     QMenuBar* menus_;
     ViewPanel* viewPanel_;
     InterfaceView* faces_;
-    bool facesOn_ = false;
+    ReportView* reports_;
+    bool facesOn_ = false, reportsOn_ = false;
+    bool fromPage_ = false;  // the report sheets were opened from a dashboard
     QPointer<FormView> form_;
     QVBoxLayout* middle_;  // the sheet, the interface or the form
     std::vector<QWidget*> sheetParts_;   // hidden while an interface or a form shows

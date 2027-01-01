@@ -21,7 +21,8 @@ kept in one SQLite file. Version 0.23.
 - Filters built from conditions, and rows grouped by up to three columns
 - Forms: a page of questions for each sheet, that adds a row when it is filled in
 - Interfaces: pages made from your sheets, as an overview, a calendar, cards, details or a dashboard
-- Charts on dashboards: columns, bars, lines, areas, pies, doughnuts, scatter, and single numbers
+- Reports: sheets that each build one visual by dragging fields onto Columns, Rows, Color, Size and Label, with calculated
+  fields, filters and 13 ready-made visuals, and dashboards made from them
 - Borders as in Excel: 13 line styles, colors, diagonals, and drawing them with the mouse
 - Fonts, colors, alignment, wrapping, number and date formats
 - Copy, cut, paste, paste values, fill, sort, find and replace, freeze, resize, hide
@@ -38,7 +39,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.25.0_amd64.deb
+    sudo apt install ./cells_0.26.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -333,7 +334,7 @@ rename, move, copy or delete it. There are five kinds of page:
   column a row covers several days. Drag a row to another day, or use the + on a day to add one there.
 - **Cards**: each row is a card with the columns you choose, colored by a single select column.
 - **Details**: a list of rows, with everything about the one you pick beside it, in sections and up to four fields on a line.
-- **Dashboard**: charts and numbers; see below.
+- **Dashboard**: report sheets side by side; see [Reports](#reports).
 
 While you edit, what is on the page is listed at the left and the settings are at the right, in tabs: one for what you clicked,
 one for the rows it shows and one for the page itself. A details page is arranged like a form. Click a field at the left to add
@@ -349,22 +350,52 @@ in a calendar opens it at the side, where it can be changed unless the page is s
 the sheet, and Undo works for them and for the pages themselves. What is typed in a page is never a formula, and columns
 that a formula works out can only be read. Pages can't be shared as web links, because Cells has no server.
 
+## Reports
+
+**Reports** in the menu bar opens the report sheets. Each one shows one thing: a chart, a table or a number. The finished
+sheets go together on dashboards.
+
+### Building a report sheet
+
+The fields of the sheet are at the left: those to group by are blue, and numbers are green. Drag them onto the shelves, or
+double-click one to put it where it suits. Every shelf also has a + with the same choices.
+
+- **Columns** and **Rows**: a field to group by makes headings, and a number makes an axis. Several fields go inside each other.
+- **Marks**: what is drawn, from bars, lines and areas to squares, circles, text and pies. Automatic picks one that suits the
+  fields. Drop a field on **Color**, **Size**, **Label**, **Detail** (a mark for each of its values) or **Tooltip**.
+- **Filters**: choose values from a list, or a range of numbers or dates. Dates can be words such as `today` or `30 days ago`.
+  A number from the list of fields filters rows; a total from a shelf filters marks.
+- **Show as**: 13 ready-made visuals for the fields that are there. Trying them all loses nothing. Those that need other
+  fields are gray, and say what they need.
+
+Click a field on a shelf for its menu: sum, average and so on, dates by day, week, month, quarter or year, numbers in ranges,
+the order, only the largest few, or another shelf. Delete takes it off, and so does dragging it onto the chart.
+
+Click a mark to see its rows. The dots at the top right show or copy the numbers as a table, and copy or save the visual as a
+picture.
+
+### Calculated fields
+
+A calculated field is a formula with fields in place of cells, and uses the same functions as the cells do:
+
+    ([Price] - [Cost]) * [Count]
+    IF([Amount] > 1000, "Large", "Small")
+    SUM([Amount]) / SUM([Hours])
+
+The first two have an answer for each row. The last one has an answer for each mark, from all of its rows, because its fields are
+inside functions that add up. Calculated fields can use each other. They follow when a column gets another title or moves. They belong
+to reports, and add nothing to the sheet.
+
 ### Dashboards
 
-A dashboard is a page of charts, single numbers and text. A new one starts with charts that suit the sheet's columns. Choose
-**Edit**, then click a chart to change it, or drag it to another place. Every chart has its own sheet, filter, width and height.
+A dashboard is a page of [interfaces](#interfaces) with report sheets and text. A new one starts with the report sheets of the sheet
+you choose, or with a few suggested ones if there are none. Choose **Edit**, then click one to change its width, height and title, drag it
+to another place, or open it to change what it shows. A change to a report sheet shows on every dashboard that has it.
 
-- **Shows**: how many rows there are, or the sum, average, median, smallest, largest and so on of a column. Columns, bars,
-  lines and areas can compare up to four of them, or give a color to each value of another column, beside each other, on top
-  of each other or as shares of 100%.
-- **Dates** go together by day, week (from Monday), month, quarter or year. Automatic picks one that suits the time there is.
-  Days without rows count too.
-- **Too many values**: the largest stay and the rest becomes Other. Averages of Other are worked out from its rows. A chart
-  never has more than eight colors.
-- **Target** is a line to compare with, or a bar that fills up under a number.
-- A row with several options in a multiple select counts for each of them.
-- Point at a bar, line or slice to read its numbers, and click it for its rows. The dots at the top right of a chart show or copy its
-  numbers as a table, and copy or save it as a picture.
+A filter with **Show it on dashboards** gets a button at the top of the page. What people choose there counts for all report sheets
+of the same data, and isn't saved.
+
+Charts on dashboards from before version 0.26 stay as they were. **Make it a report sheet** turns one into a report sheet.
 
 ## Importing from Excel
 

@@ -59,13 +59,14 @@ void tidyInterfaces(Interfaces& all) {
         int charts = 0;
         std::set<int> had;
         std::erase_if(p.items, [&](const PageItem& x) {
-            if (board) return x.type == PageItem::Plot ? ++charts > kMaxCharts : x.type != PageItem::Words;
-            if (x.type == PageItem::Plot || over != (x.type >= PageItem::Group)) return true;
+            if (board) return x.type == PageItem::Plot || x.type == PageItem::Show ? ++charts > kMaxCharts : x.type != PageItem::Words;
+            if (x.type == PageItem::Plot || x.type == PageItem::Show || over != (x.type >= PageItem::Group)) return true;
             if (x.type == PageItem::Field) return x.col < 0 || x.col >= kMaxCols || !had.insert(x.col).second;
             return x.type == PageItem::PageLink && !ids.count(x.page);
         });
         if (p.items.size() > size_t(kMaxPageItems)) p.items.resize(kMaxPageItems);
         for (auto& x : p.items) if (x.type == PageItem::Plot) x.chart.tidy(); else x.chart = {};
+        for (auto& x : p.items) if (x.type == PageItem::Show) { x.wide = std::clamp(x.wide, 3, 12); x.tall = std::clamp(x.tall, 0, 2); } else { x.report = 0; x.wide = 6; x.tall = 1; }
         for (auto& x : p.items) if (!x.heads() || x.color < 0 || x.color > 0xFFFFFF) x.color = -1;
         for (size_t i = 0; i < p.items.size(); ++i) {
             PageItem& x = p.items[i];
@@ -143,10 +144,7 @@ Page newPage(const Workbook& wb, PageKind kind, int id) {
     const Sheet* s = wb.sheet(id);
     if (kind == PageKind::Overview || !s) return p;
     p.sheet = id;
-    if (kind == PageKind::Dashboard) {
-        for (auto& c : starterCharts(wb, id)) { PageItem i; i.type = PageItem::Plot; i.chart = c; p.items.push_back(i); }
-        return p;
-    }
+    if (kind == PageKind::Dashboard) return p;  // its report sheets belong to the workbook
     const size_t most = kind == PageKind::Cards ? 5 : kind == PageKind::Calendar ? 0 : kMaxPageItems;
     for (int c : pageColumns(wb, id)) {
         const ColumnType t = formType(wb, id, c);

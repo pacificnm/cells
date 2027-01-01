@@ -27,6 +27,7 @@
 #include "columndialog.h"
 #include "format.h"
 #include "parts.h"
+#include "reportview.h"
 #include "richtext.h"
 #include "striplabel.h"
 #include "viewpanel.h"
@@ -74,7 +75,7 @@ NewPageDialog::NewPageDialog(QWidget* parent, const Workbook& wb, int sheet, int
     kinds_ = new QButtonGroup(this);
     const std::pair<PageKind, QString> all[] = {{PageKind::Overview, tr("A front page with words, a picture and links to other pages.")}, {PageKind::Calendar, tr("Rows on the days in their date column. Drag them to another day.")},
         {PageKind::Cards, tr("Every row is a card with the columns you choose.")}, {PageKind::Details, tr("A list of rows, and everything about the one you pick.")},
-        {PageKind::Dashboard, tr("Charts and totals, from one sheet or several.")}};
+        {PageKind::Dashboard, tr("Report sheets side by side: charts, tables and totals.")}};
     auto* grid = new QGridLayout;
     grid->setSpacing(10);
     for (int i = 0; i < kPageKinds; ++i) {
@@ -129,7 +130,7 @@ NewPageDialog::NewPageDialog(QWidget* parent, const Workbook& wb, int sheet, int
 void NewPageDialog::show_() {
     const bool over = kind() == PageKind::Overview;
     sheetLabel_->setVisible(!over);
-    sheetLabel_->setText(kind() == PageKind::Dashboard ? tr("Starts with charts of") : tr("Rows from"));
+    sheetLabel_->setText(kind() == PageKind::Dashboard ? tr("Starts with report sheets of") : tr("Rows from"));
     sheet_->setVisible(!over);
     for (QWidget* w : {static_cast<QWidget*>(nameLabel_), static_cast<QWidget*>(title_)}) w->setVisible(place() < 0);
     bool has = false;
@@ -292,13 +293,13 @@ void InterfaceView::relook() {
 
 // ---- changes ----
 
-void InterfaceView::change_(const std::function<void(Interfaces&)>& fn, const QString& key) {
+void InterfaceView::change_(const std::function<void(Interfaces&)>& fn, const QString& key, const std::optional<Reports>& reports) {
     if (!wb_) return;
     Interfaces all = wb_->interfaces();
     fn(all);
     const uint64_t was = wb_->lastChange();
     busy_ = true;
-    change([&] { wb_->setInterfaces(std::move(all)); });
+    change([&] { if (reports) wb_->setReports(*reports); wb_->setInterfaces(std::move(all)); });
     busy_ = false;
     if (const uint64_t is = wb_->lastChange(); is != was) {
         if (!key.isEmpty() && key == key_ && step_ == was && was) wb_->joinLast();
@@ -334,6 +335,8 @@ void InterfaceView::refresh() {
     for (int id : wb_->order()) names.push_back(std::to_string(id) + wb_->sheetName(id));
     const Sheet* s = p ? wb_->sheet(p->sheet) : nullptr;
     const bool moved = names != sheets_ || (s ? s->colType != types_ || s->colTitle != titles_ : !types_.empty() || !titles_.empty());
+    size_t reported = wb_->reports().sheets.size();
+    std::swap(reported, reported_);
     // Only the fields of a details page changed: the rest of it stays as it is
     Page fields = drawn_;
     if (p) fields.items = p->items;
@@ -349,14 +352,14 @@ void InterfaceView::refresh() {
         QTimer::singleShot(0, bar, [bar, y] { bar->setValue(y); });
     }
     // An overview shows the names of other pages, so any of them can matter
-    else if (!p || !(drawn_ == *p) || moved || p->kind == PageKind::Overview || !head_) {
+    else if (!p || !(drawn_ == *p) || moved || reported != wb_->reports().sheets.size() || p->kind == PageKind::Overview || !head_) {
         sheets_ = names;
         types_ = s ? s->colType : std::map<int, ColumnType>();
         titles_ = s ? s->colTitle : std::map<int, std::string>();
         buildPage();
     } else { fillRows(); showRecord(); }
     if (editing_ && (moved || (p && !(sided_ == *p)))) remakeSide();
-    if (editing_ && (moved || p->kind == PageKind::Overview || !(trayed_ == *p))) QTimer::singleShot(0, this, [this] { buildTray(); });  // one of its controls may be busy
+    if (editing_ && (moved || p->kind == PageKind::Overview || p->kind == PageKind::Dashboard || !(trayed_ == *p))) QTimer::singleShot(0, this, [this] { buildTray(); });  // one of its controls may be busy
     rules_->sync();
 }
 
@@ -407,6 +410,7 @@ void InterfaceView::openPage(int id) {
     sideWidth_ = 0;
     row_ = sel_ = -1;
     find_.clear();
+    choices_.clear();
     drawn_ = {};
     if (const Page* p = now()) tab_ = p->kind == PageKind::Cards || p->kind == PageKind::Calendar ? ItemTab : PageTab;
     if (head_) { head_->hide(); head_->deleteLater(); head_ = nullptr; record_ = nullptr; }
@@ -440,6 +444,16 @@ int InterfaceView::addPage(int place, const QString& title, PageKind k, int shee
     Page p = cells::newPage(*wb_, k, sheet);
     p.id = freePageId(wb_->interfaces());
     p.name = ss(name.isEmpty() ? pageKindTitle(k) : name);
+    std::optional<Reports> reports;
+    if (k == PageKind::Dashboard) {  // the report sheets there are, or else some to start with
+        auto put = [&](int id, int wide, int tall) { PageItem i; i.type = PageItem::Show; i.report = id; i.wide = wide; i.tall = tall; p.items.push_back(i); };
+        for (auto& r : wb_->reports().sheets) if (r.sheet == sheet && !r.empty() && p.items.size() < 8) { const bool number = reportData(*wb_, r).number(); put(r.id, number ? 3 : 6, number ? 0 : 1); }
+        std::stable_sort(p.items.begin(), p.items.end(), [](auto& a, auto& b) { return a.tall < b.tall; });  // numbers on top
+        if (p.items.empty()) {
+            reports = wb_->reports();
+            for (auto& [r, size] : starterReports(*wb_, sheet)) { Report n = r; n.id = reports->freeId(); reports->sheets.push_back(n); put(n.id, size.first, size.second); }
+        }
+    }
     change_([&](Interfaces& all) {
         if (place < 0 || place >= int(all.size())) { all.push_back({freeInterfaceId(all), ss(title.isEmpty() ? tr("Interface") : title), {}}); place = int(all.size()) - 1; }
         auto& pages = all[place].pages;
@@ -461,7 +475,7 @@ int InterfaceView::addPage(int place, const QString& title, PageKind k, int shee
             break;
         }
         pages.push_back(p);
-    });
+    }, {}, reports);
     if (!isVisible()) { page_ = p.id; return p.id; }
     editing_ = true;
     drawn_ = {};  // it may be open already, to look at
@@ -543,6 +557,9 @@ void InterfaceView::buildPage() {
     for (QPointer<QWidget> w : {QPointer<QWidget>(cards_), QPointer<QWidget>(calendar_), QPointer<QWidget>(names_)}) if (w) w->disconnect(this);
     for (auto& [c, i] : charts_) if (c) c->disconnect(this);
     charts_.clear();
+    for (auto& [c, i] : reports_) if (c) c->disconnect(this);
+    reports_.clear();
+    filters_ = nullptr;
     cards_ = nullptr; calendar_ = nullptr; names_ = nullptr; search_ = nullptr; period_ = nullptr; empty_ = nullptr; undated_ = nullptr; recordBox_ = nullptr; position_ = nullptr;
     head_ = new QWidget;
     mid_->addWidget(head_);
@@ -751,6 +768,11 @@ void InterfaceView::fillRows() {
     finding_->stop();
     const Page* at = now();
     if (at) for (auto& [c, i] : charts_) if (c && i < int(at->items.size())) c->setChart(*wb_, at->items[i], chartData(*wb_, at->items[i].chart));
+    if (at) for (auto& [c, i] : reports_) if (c && i < int(at->items.size())) {
+        const PageItem& x = at->items[i];
+        if (const Report* r = wb_->reports().find(x.report)) c->setReport(*wb_, *r, reportData(*wb_, *r, chosen(*r)), x.title, x.text);
+    }
+    if (at && at->kind == PageKind::Dashboard) showFilters();
     if (!at || at->kind == PageKind::Overview || at->kind == PageKind::Dashboard || !wb_->sheet(at->sheet)) { rows_.clear(); return; }
     const Page p = *at;
     rows_ = pageRows(*wb_, p, ss(find_));
@@ -924,7 +946,9 @@ std::vector<std::pair<InterfaceView::Tab, QString>> InterfaceView::tabs(const Pa
         case PageKind::Cards: return {{ItemTab, tr("Cards")}, {RowsTab, tr("Rows")}, {PageTab, tr("Page")}};
         case PageKind::Calendar: return {{ItemTab, tr("Calendar")}, {RowsTab, tr("Rows")}, {PageTab, tr("Page")}};
         case PageKind::Details: return {{ItemTab, x && x->isSection() ? tr("Section") : tr("Field")}, {RowsTab, tr("Rows")}, {PageTab, tr("Page")}};
-        case PageKind::Dashboard: return {{ItemTab, !x ? tr("Chart") : t == PageItem::Words ? tr("Text") : x->chart.kind == ChartKind::Number ? tr("Number") : tr("Chart")}, {DataTab, tr("Data")}, {PageTab, tr("Page")}};
+        case PageKind::Dashboard:
+            if (t == PageItem::Plot) return {{ItemTab, x->chart.kind == ChartKind::Number ? tr("Number") : tr("Chart")}, {DataTab, tr("Data")}, {PageTab, tr("Page")}};
+            return {{ItemTab, t == PageItem::Words ? tr("Text") : tr("Report sheet")}, {PageTab, tr("Page")}};
         case PageKind::Overview: break;
     }
     return {{ItemTab, !x ? tr("Item") : t == PageItem::Group ? tr("Group") : t == PageItem::Words ? tr("Text") : tr("Link")}, {PageTab, tr("Page")}};
@@ -975,13 +999,13 @@ void InterfaceView::buildSide() {
     else if (!x || (tab_ == DataTab && x->type != PageItem::Plot)) {
         auto* n = words(p.kind == PageKind::Details ? tr("Click a field or a section on the page to change it.\n\nDrag it to move it. Drop it at the right of another one to put them on one line.")
                         : p.kind == PageKind::Overview ? tr("Click a link, a group or a text on the page to change it. Add more at the left.")
-                        : tab_ == DataTab && x ? tr("A text has no data. Click a chart or a number to choose what it shows.")
-                        : tr("Click a chart, a number or a text on the page to change it. Drag a chart to move it. Add more at the left."), "muted");
+                        : tab_ == DataTab && x ? tr("There is no data to choose here. Report sheets have their own page for that.")
+                        : tr("Click a report sheet or a text on the page to change it. Drag a report sheet to move it. Add more at the left."), "muted");
         n->setProperty("about", "hint");
         v->addWidget(n);
     } else {
         itemHead(v, p);
-        if (x->type == PageItem::Plot) sideForChart(v, p, tab_ == DataTab); else if (x->type == PageItem::Field) sideForField(v, p); else sideForItem(v, p);
+        if (x->type == PageItem::Plot) sideForChart(v, p, tab_ == DataTab); else if (x->type == PageItem::Show) sideForReport(v, p); else if (x->type == PageItem::Field) sideForField(v, p); else sideForItem(v, p);
     }
     v->addStretch();
     side_->setWidget(w);
@@ -1118,7 +1142,7 @@ void InterfaceView::itemHead(QVBoxLayout* v, const Page& p) {
     const PageItem& x = p.items[sel_];
     const int i = sel_, n = int(p.items.size());
     const QString name = x.type == PageItem::Field ? (x.title.empty() ? columnText(*wb_, p.sheet, x.col) : qs(x.title)) : x.type == PageItem::Section ? tr("Section") : x.type == PageItem::Group ? tr("Group") : x.type == PageItem::Words ? tr("Text")
-        : x.type == PageItem::Plot ? (x.chart.kind == ChartKind::Number ? tr("Number") : tr("Chart")) : x.type == PageItem::WebLink ? tr("Web link") : tr("Link to a page");
+        : x.type == PageItem::Plot ? (x.chart.kind == ChartKind::Number ? tr("Number") : tr("Chart")) : x.type == PageItem::Show ? tr("Report sheet") : x.type == PageItem::WebLink ? tr("Web link") : tr("Link to a page");
     auto* top = new QHBoxLayout;
     top->setSpacing(0);
     top->addWidget(words(name, "formHead"), 1);
@@ -1214,7 +1238,7 @@ void InterfaceView::sideForItem(QVBoxLayout* v, const Page& p) {
     if (x.type == PageItem::Group) m.tick(tr("Show it at the right"), "itemSide", x.side, [this, i](bool y) { set([=](Page& p) { p.items[i].side = y; }); });
     if (x.heads()) {
         m.back("itemColor", x.color, [this, i](int c) { set([=](Page& p) { p.items[i].color = c; }); });
-        if (x.type == PageItem::Words) v->addWidget(words(p.kind == PageKind::Dashboard ? tr("Also behind the charts after this text, up to the next text.") : tr("Also behind the links after this text."), "muted"));
+        if (x.type == PageItem::Words) v->addWidget(words(p.kind == PageKind::Dashboard ? tr("Also behind the report sheets after this text, up to the next text.") : tr("Also behind the links after this text."), "muted"));
     }
     if (x.isSection()) {
         m.pick(tr("Names of the fields"), "itemNames", {tr("Above the values"), tr("To the left of the values")}, x.side, [this, i](int k) { set([=](Page& p) { p.items[i].side = k == 1; }); });
@@ -1351,9 +1375,10 @@ void InterfaceView::trayForItems(QVBoxLayout* v, const Page& p) {
         for (int i = 0; i < int(p.items.size()); ++i) {
             const PageItem& x = p.items[i];
             const bool chart = x.type == PageItem::Plot;
+            const Report* report = x.type == PageItem::Show ? wb_->reports().find(x.report) : nullptr;
             const Page* to = x.type == PageItem::PageLink ? findPage(wb_->interfaces(), x.page) : nullptr;
-            const QString t = !x.title.empty() ? qs(x.title) : chart ? qs(chartTitle(*wb_, x.chart)) : to ? qs(to->name) : x.type == PageItem::Group ? tr("Group") : x.type == PageItem::Words ? (x.text.empty() ? tr("Text") : qs(x.text)) : x.url.empty() ? tr("Link") : qs(x.url);
-            auto* n = new QListWidgetItem(icon(chart ? chartKindIcon(x.chart.kind) : to ? pageKindIcon(to->kind) : x.type == PageItem::Group ? QString("group") : x.type == PageItem::Words ? QString("klong") : QString("open")), t, l);
+            const QString t = !x.title.empty() ? qs(x.title) : chart ? qs(chartTitle(*wb_, x.chart)) : report ? (report->empty() && report->name.empty() ? tr("New report sheet") : qs(reportTitle(*wb_, *report))) : to ? qs(to->name) : x.type == PageItem::Group ? tr("Group") : x.type == PageItem::Words ? (x.text.empty() ? tr("Text") : qs(x.text)) : x.url.empty() ? tr("Link") : qs(x.url);
+            auto* n = new QListWidgetItem(icon(chart ? chartKindIcon(x.chart.kind) : report ? markIcon(report->mark) : to ? pageKindIcon(to->kind) : x.type == PageItem::Group ? QString("group") : x.type == PageItem::Words ? QString("klong") : QString("open")), t, l);
             n->setData(Qt::UserRole, i);
             n->setToolTip(t.toHtmlEscaped());
             n->setFlags(n->flags() & ~Qt::ItemIsDropEnabled);
@@ -1365,22 +1390,21 @@ void InterfaceView::trayForItems(QVBoxLayout* v, const Page& p) {
     auto* grid = new QGridLayout;
     grid->setSpacing(6);
     int k = 0;
-    auto press = [&](const QString& t, const char* name, std::function<void()> fn) { auto* b = new QPushButton(t); b->setObjectName(name); connect(b, &QPushButton::clicked, this, [this, fn] { QTimer::singleShot(0, this, fn); }); grid->addWidget(b, k / 2, k % 2); ++k; return b; };
+    auto press = [&](const QString& t, const char* name, std::function<void()> fn) { auto* b = new QPushButton(t); b->setObjectName(name); connect(b, &QPushButton::clicked, this, [this, fn] { QTimer::singleShot(0, this, fn); }); if (board) grid->addWidget(b, k, 0, 1, 2); else grid->addWidget(b, k / 2, k % 2); ++k; return b; };
     auto insert = [this](PageItem::Type t, int page = 0) { PageItem n; n.type = t; n.page = page; insertItem(n); };
     v->addWidget(words(tr("Add"), "formHead"));
     if (board) {
-        auto chart = [this](ChartKind k) {  // of the same sheet as the one that is picked
-            const Page* p = now();
-            if (!p) return;
-            PageItem n;
-            n.type = PageItem::Plot;
-            int sheet = sel_ >= 0 && p->items[sel_].type == PageItem::Plot ? p->items[sel_].chart.sheet : p->sheet;
-            if (!wb_->sheet(sheet)) sheet = wb_->order().front();
-            n.chart = newChart(*wb_, sheet, k);
-            insertItem(n);
-        };
-        press(tr("Chart"), "addChart", [chart] { chart(ChartKind::Column); });
-        press(tr("Number"), "addNumber", [chart] { chart(ChartKind::Number); });
+        auto* add = press(tr("Report sheet"), "addReport", [] {});
+        add->disconnect(this);
+        connect(add, &QPushButton::clicked, this, [this, add] {
+            auto* m = new QMenu(this);
+            m->setObjectName("addReportMenu");
+            m->setAttribute(Qt::WA_DeleteOnClose);
+            for (auto& r : wb_->reports().sheets) m->addAction(icon(markIcon(r.mark)), fontMetrics().elidedText(qs(reportTitle(*wb_, r)).replace('\n', ' '), Qt::ElideRight, 320).replace('&', "&&"), this, [this, id = r.id] { QTimer::singleShot(0, this, [this, id] { addReport(id); }); });
+            if (!m->isEmpty()) m->addSeparator();
+            m->addAction(icon("plus"), tr("A new report sheet"), this, [this] { QTimer::singleShot(0, this, [this] { addReport(0); }); })->setObjectName("addNewReport");
+            m->popup(add->mapToGlobal(QPoint(0, add->height() + 2)));
+        });
         press(tr("Text"), "addWords", [insert] { insert(PageItem::Words); });
     } else {
         int first = 0;
@@ -1492,10 +1516,31 @@ void InterfaceView::buildBoard(QVBoxLayout* v, const Page& p) {
     t->setContentsMargins(8, 0, 8, 0);
     in->addWidget(t);
     if (!p.about.empty()) { auto* a = formatted(p.about, font()); a->setObjectName("faceAbout"); a->setContentsMargins(8, 0, 8, 2); in->addWidget(a); }
+    filters_ = new FlowBox;
+    filters_->setObjectName("boardFilters");
+    filters_->hide();
+    auto* fr = new QHBoxLayout;
+    fr->setContentsMargins(8, 2, 8, 0);
+    fr->addWidget(filters_);
+    in->addLayout(fr);
     auto* grid = new ChartGrid;
     grid->setObjectName("chartGrid");
     for (int i = 0; i < int(p.items.size()); ++i) {
         const PageItem& x = p.items[i];
+        if (x.type == PageItem::Show) {
+            const Report* r = wb_->reports().find(x.report);
+            if (!r) continue;
+            auto* c = new ReportChart;
+            c->setObjectName(QString("report%1").arg(i));
+            c->setCard(editing_, editing_ && i == sel_);
+            connect(c, &ReportChart::clicked, this, [this, i] { pickItem(i); });
+            connect(c, &ReportChart::opened, this, [this, id = x.report] { emit reportWanted(id); });
+            connect(c, &ReportChart::dragged, grid, [grid, c](const QPoint& at, bool done) { grid->dragging(c, at, done); });
+            connect(c, &ReportChart::rowsWanted, this, [this, sheet = r->sheet](const QString& about, const std::vector<int>& rows, const QPoint& at) { showRows(about, sheet, rows, at); });
+            reports_.push_back({c, i});
+            grid->add(c, x.wide, x.tall, i);
+            continue;
+        }
         if (x.type != PageItem::Plot) {
             grid->section(x.color);
             QVBoxLayout* bv;
@@ -1533,7 +1578,7 @@ void InterfaceView::buildBoard(QVBoxLayout* v, const Page& p) {
         });
     });
     if (p.items.empty()) {
-        auto* n = words(editing_ ? tr("Nothing here yet. Add a chart or a number at the left.") : tr("Nothing here yet. Choose Edit to add charts."), "muted");
+        auto* n = words(editing_ ? tr("Nothing here yet. Add a report sheet at the left.") : tr("Nothing here yet. Choose Edit to add report sheets."), "muted");
         n->setObjectName("faceEmpty");
         n->setAlignment(Qt::AlignCenter);
         n->setContentsMargins(16, 60, 16, 30);
@@ -1545,20 +1590,126 @@ void InterfaceView::buildBoard(QVBoxLayout* v, const Page& p) {
     v->addWidget(scroll);
     fillRows();
 }
-void InterfaceView::showRows(const QString& about, int sheet, const std::vector<int>& rows, const QPoint& at) {
-    auto* m = new QMenu(this);
-    m->setObjectName("chartRows");
-    m->setAttribute(Qt::WA_DeleteOnClose);
-    auto cut = [this](const QString& t) { return fontMetrics().elidedText(QString(t).replace('\n', ' '), Qt::ElideRight, 340).replace('&', "&&"); };
-    m->addAction(cut(about))->setEnabled(false);
-    m->addAction(rows.size() == 1 ? tr("1 row. Choose it to see it in the sheet") : tr("%1 rows. Choose one to see it in the sheet").arg(QLocale(QLocale::English).toString(int(rows.size()))))->setEnabled(false);
-    m->addSeparator();
-    for (size_t i = 0; i < rows.size() && i < 20; ++i) {
-        const std::string n = rowName(*wb_, sheet, rows[i]);
-        connect(m->addAction(n.empty() ? tr("Row %1").arg(rows[i] + 1) : cut(qs(n))), &QAction::triggered, this, [this, sheet, r = rows[i]] { emit rowWanted(sheet, r); });
+void InterfaceView::showRows(const QString& about, int sheet, const std::vector<int>& rows, const QPoint& at) { showRowsMenu(this, *wb_, sheet, about, rows, at, [this](int s, int r) { emit rowWanted(s, r); }); }
+static const int kWides[] = {3, 4, 6, 8, 9, 12};
+static QStringList wideNames() { return {InterfaceView::tr("A quarter of the page"), InterfaceView::tr("A third"), InterfaceView::tr("Half"), InterfaceView::tr("Two thirds"), InterfaceView::tr("Three quarters"), InterfaceView::tr("All of it")}; }
+static int widePlace(int wide) { int at = 2; for (int k = 0; k < 6; ++k) if (kWides[k] <= wide) at = k; return at; }
+
+// ---- report sheets on a dashboard ----
+
+std::vector<InterfaceView::Shown> InterfaceView::shownFilters(const Page& p) const {
+    std::vector<Shown> l;
+    for (auto& x : p.items) if (const Report* r = x.type == PageItem::Show ? wb_->reports().find(x.report) : nullptr)
+        for (auto& f : r->filters) if (f.shown && std::none_of(l.begin(), l.end(), [&](auto& o) { return o.sheet == r->sheet && o.filter.field.same(f.field); })) {
+            Shown s{r->sheet, f, false};
+            for (auto& [sheet, c] : choices_) if (sheet == r->sheet && c.field.same(f.field)) { s.filter = c; s.changed = true; }
+            l.push_back(s);
+        }
+    return l;
+}
+std::vector<ReportFilter> InterfaceView::chosen(const Report& r) const {
+    std::vector<ReportFilter> l;
+    for (auto& [sheet, f] : choices_) {
+        const bool own = std::any_of(r.filters.begin(), r.filters.end(), [&, &f = f](auto& x) { return x.field.same(f.field); });
+        if (sheet == r.sheet && (!f.field.total || own)) l.push_back(f);  // a total means something else in another one
     }
-    if (rows.size() > 20) m->addAction(tr("And %1 more").arg(QLocale(QLocale::English).toString(int(rows.size()) - 20)))->setEnabled(false);
-    m->popup(at);
+    return l;
+}
+void InterfaceView::showFilters() {
+    auto* box = static_cast<FlowBox*>(filters_.data());
+    const Page* p = now();
+    if (!box || !p) return;
+    std::erase_if(choices_, [&](auto& c) { return std::none_of(p->items.begin(), p->items.end(), [&](auto& x) { const Report* r = x.type == PageItem::Show ? wb_->reports().find(x.report) : nullptr; return r && r->sheet == c.first && std::any_of(r->filters.begin(), r->filters.end(), [&](auto& f) { return f.shown && f.field.same(c.second.field); }); }); });
+    const auto l = shownFilters(*p);
+    box->clear();
+    for (size_t i = 0; i < l.size(); ++i) {
+        auto* b = tool(qPrintable(QString("boardFilter%1").arg(i)), "filter", fontMetrics().elidedText(qs(filterText(*wb_, l[i].sheet, l[i].filter)), Qt::ElideRight, fontMetrics().height() * 18).replace('&', "&&"), true, tr("Choose what this dashboard shows"));
+        b->setProperty("boardFilter", true);
+        b->setProperty("on", l[i].changed);
+        connect(b, &QToolButton::clicked, this, [this, x = l[i]] {
+            auto* d = new FilterDialog(this, *wb_, x.sheet, x.filter, true);
+            d->setAttribute(Qt::WA_DeleteOnClose);
+            connect(d, &QDialog::accepted, this, [this, d, sheet = x.sheet] {
+                const ReportFilter f = d->filter();
+                std::erase_if(choices_, [&](auto& c) { return c.first == sheet && c.second.field.same(f.field); });
+                choices_.push_back({sheet, f});
+                QTimer::singleShot(0, this, [this] { fillRows(); });
+            });
+            d->open();
+        });
+        box->add(b);
+    }
+    if (!choices_.empty()) {
+        auto* b = tool("boardReset", "undo", tr("Start over"), true, tr("Back to the filters this dashboard opens with"));
+        connect(b, &QToolButton::clicked, this, [this] { QTimer::singleShot(0, this, [this] { choices_.clear(); fillRows(); }); });
+        box->add(b);
+    }
+    box->setVisible(!l.empty());
+}
+void InterfaceView::addReport(int id) {
+    const Page* p = now();
+    if (!p || p->kind != PageKind::Dashboard) return;
+    flush();
+    int sheet = p->sheet;
+    if (const Report* r = sel_ >= 0 && p->items[sel_].type == PageItem::Show ? wb_->reports().find(p->items[sel_].report) : nullptr) sheet = r->sheet;  // as the one that is picked
+    if (!wb_->sheet(sheet)) sheet = wb_->order().front();
+    PageItem n;
+    n.type = PageItem::Show;
+    n.report = id;
+    if (const Report* r = wb_->reports().find(id)) { if (reportData(*wb_, *r).number()) { n.wide = 3; n.tall = 0; } insertItem(n); return; }
+    if (p->items.size() >= size_t(kMaxPageItems) || wb_->reports().sheets.size() >= size_t(kMaxReports)) { emit message(tr("This page is full")); return; }
+    Reports all = wb_->reports();
+    Report r;
+    r.id = n.report = all.freeId();
+    r.sheet = sheet;
+    all.sheets.push_back(r);
+    const int at = sel_ >= 0 ? sel_ + 1 : int(p->items.size());
+    change_([&](Interfaces& f) { if (const Page* p = findPage(f, page_)) { auto& l = const_cast<Page*>(p)->items; l.insert(l.begin() + at, n); } }, {}, all);
+    emit reportWanted(r.id);
+}
+void InterfaceView::toReport(int i) {
+    const Page* p = now();
+    if (!p || i >= int(p->items.size()) || p->items[i].type != PageItem::Plot) return;
+    flush();
+    PageItem x = now()->items[i];
+    auto r = reportFrom(*wb_, x.chart, x.title, x.text);
+    if (!r) { emit message(tr("This chart has conditions that a report sheet can't have, so it stays a chart")); return; }
+    Reports all = wb_->reports();
+    if (all.sheets.size() >= size_t(kMaxReports)) { emit message(tr("There can be no more report sheets")); return; }
+    r->id = all.freeId();
+    all.sheets.push_back(*r);
+    PageItem n;
+    n.type = PageItem::Show;
+    n.report = r->id;
+    n.wide = x.chart.wide;
+    n.tall = x.chart.tall;
+    tab_ = ItemTab;
+    change_([&](Interfaces& f) { if (const Page* p = findPage(f, page_)) const_cast<Page*>(p)->items[i] = n; }, {}, all);
+    remakeSide();
+    emit message(tr("It is a report sheet now. Undo brings the chart back."));
+}
+void InterfaceView::sideForReport(QVBoxLayout* v, const Page& p) {
+    Maker m{v, [] {}};
+    const PageItem x = p.items[sel_];
+    const Report* r = wb_->reports().find(x.report);
+    if (!r) return;
+    const int i = sel_;
+    auto put = [this, i](std::function<void(PageItem&)> fn) { set([=](Page& p) { if (i < int(p.items.size())) fn(p.items[i]); }); remakeSide(); };
+    auto typed = [this, i](const char* key, std::function<void(PageItem&)> fn) { later([=](Page& p) { if (i < int(p.items.size())) fn(p.items[i]); }, key); };
+    auto* open = m.press(tr("Open the report sheet"), "openReport", [this, id = x.report] { QTimer::singleShot(0, this, [this, id] { flush(); emit reportWanted(id); }); });
+    open->setProperty("primary", true);
+    open->setToolTip(tr("Its fields, marks and filters are changed there"));
+    v->addSpacing(4);
+    auto ids = std::make_shared<std::vector<int>>();
+    QStringList names;
+    for (auto& o : wb_->reports().sheets) { ids->push_back(o.id); names << qs(reportTitle(*wb_, o)).replace('\n', ' '); }
+    auto* which = m.pick(tr("Shows"), "itemReport", names, int(std::find(ids->begin(), ids->end(), x.report) - ids->begin()), [put, ids](int k) { put([id = (*ids)[k]](PageItem& x) { x.report = id; }); });
+    which->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    for (int k = 0; k < which->count(); ++k) which->setItemIcon(k, icon(markIcon(wb_->reports().sheets[k].mark)));
+    m.text(tr("Title on this dashboard"), "itemTitle", x.title, [typed](const std::string& s) { typed("title", [s](PageItem& x) { x.title = s; }); }, qs(reportTitle(*wb_, *r)));
+    m.text(tr("Text under the title"), "itemText", x.text, [typed](const std::string& s) { typed("text", [s](PageItem& x) { x.text = s; }); }, qs(r->about));
+    m.pick(tr("Width"), "itemWide", wideNames(), widePlace(x.wide), [put](int k) { put([n = kWides[k]](PageItem& x) { x.wide = n; }); });
+    m.pick(tr("Height"), "itemTall", {tr("Small"), tr("Medium"), tr("Large")}, x.tall, [put](int k) { put([k](PageItem& x) { x.tall = k; }); });
 }
 void InterfaceView::sideForChart(QVBoxLayout* v, const Page& p, bool data) {
     Maker m{v, [] {}};
@@ -1569,6 +1720,8 @@ void InterfaceView::sideForChart(QVBoxLayout* v, const Page& p, bool data) {
     auto put = [this, i](std::function<void(Chart&)> fn) { set([=](Page& p) { if (i < int(p.items.size())) fn(p.items[i].chart); }); remakeSide(); };
     auto typed = [this, i](const char* key, std::function<void(PageItem&)> fn) { later([=](Page& p) { if (i < int(p.items.size())) fn(p.items[i]); }, key); };
     if (!data) {
+    auto* make = m.press(tr("Make it a report sheet"), "chartToReport", [this, i] { QTimer::singleShot(0, this, [this, i] { toReport(i); }); });
+    make->setToolTip(tr("Report sheets can show more, and be used on several dashboards"));
     QStringList kinds;
     for (int k = 0; k < kChartKinds; ++k) kinds << chartKindTitle(ChartKind(k));
     auto* kind = m.pick(tr("Kind"), "chartKind", kinds, int(c.kind), [this, put](int k) {
@@ -1591,10 +1744,7 @@ void InterfaceView::sideForChart(QVBoxLayout* v, const Page& p, bool data) {
     m.text(number ? tr("Under the number") : tr("Under the title"), "itemText", x.text, [typed](const std::string& s) { typed("text", [s](PageItem& x) { x.text = s; }); });
 
     m.head(tr("Size and color"));
-    const int wides[] = {3, 4, 6, 8, 9, 12};
-    int wide = 2;
-    for (int k = 0; k < 6; ++k) if (wides[k] <= c.wide) wide = k;
-    m.pick(tr("Width"), "chartWide", {tr("A quarter of the page"), tr("A third"), tr("Half"), tr("Two thirds"), tr("Three quarters"), tr("All of it")}, wide, [put, w = std::vector<int>(std::begin(wides), std::end(wides))](int k) { put([n = w[k]](Chart& c) { c.wide = n; }); });
+    m.pick(tr("Width"), "chartWide", wideNames(), widePlace(c.wide), [put](int k) { put([n = kWides[k]](Chart& c) { c.wide = n; }); });
     if (!number) m.pick(tr("Height"), "chartTall", {tr("Small"), tr("Medium"), tr("Large")}, c.tall, [put](int k) { put([k](Chart& c) { c.tall = k; }); });
     const Sheet* s = wb_->sheet(c.sheet);
     const ColumnType* t = wb_->lookType(c.sheet, c.by);

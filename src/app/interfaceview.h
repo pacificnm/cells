@@ -4,11 +4,13 @@
 #include <QPointer>
 #include <QWidget>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "chartview.h"
 #include "pageviews.h"
 #include "recordview.h"
+#include "reportchart.h"
 
 class QButtonGroup;
 class QCheckBox;
@@ -61,6 +63,7 @@ public:
 
     int page() const { return page_; }
     void openPage(int id);      // 0: the first there is
+    void addReport(int id);     // a report sheet on this dashboard; 0 makes a new one and opens it
     bool editing() const { return editing_; }
     void edit(bool on);
     void newPage(int place);    // asks; -1 for a new interface
@@ -75,6 +78,7 @@ signals:
     void backWanted();
     void rowWanted(int sheet, int row);
     void addWanted(int sheet, const cells::Answers& start);
+    void reportWanted(int id);  // to change it
     void message(const QString& t);
 
 protected:
@@ -84,7 +88,7 @@ protected:
 private:
     using Edit = std::function<void(cells::Page&)>;
     const cells::Page* now() const;
-    void change_(const std::function<void(cells::Interfaces&)>& fn, const QString& key = {});  // changes with one key in a row are one undo step
+    void change_(const std::function<void(cells::Interfaces&)>& fn, const QString& key = {}, const std::optional<cells::Reports>& reports = {});  // changes with one key in a row are one undo step
     void set(const Edit& fn, const QString& key = {});
     void later(const Edit& fn, const QString& key);  // for text that is being typed
     void fillPages();
@@ -97,6 +101,13 @@ private:
     void buildOverview(QVBoxLayout* v, const cells::Page& p);
     void buildBoard(QVBoxLayout* v, const cells::Page& p);
     void fillRows();
+    // Filters that people can change, above a dashboard
+    struct Shown { int sheet; cells::ReportFilter filter; bool changed; };
+    std::vector<Shown> shownFilters(const cells::Page& p) const;
+    std::vector<cells::ReportFilter> chosen(const cells::Report& r) const;
+    void showFilters();
+    void sideForReport(QVBoxLayout* v, const cells::Page& p);
+    void toReport(int i);       // a chart from before there were report sheets
     void showRecord();
     void showPlace();
     std::vector<cells::PageItem> layoutOf(const cells::Page& p) const;
@@ -145,6 +156,7 @@ private:
     std::map<int, cells::ColumnType> types_;
     std::map<int, std::string> titles_;
     std::vector<std::string> sheets_;
+    size_t reported_ = 0;
     std::vector<int> rows_;
     QString find_;
     QString key_;               // of the last change
@@ -172,6 +184,9 @@ private:
     QPointer<CalendarView> calendar_;
     QPointer<NameList> names_;
     std::vector<std::pair<QPointer<ChartView>, int>> charts_;  // and their places in the page's items
+    std::vector<std::pair<QPointer<ReportChart>, int>> reports_;
+    QPointer<QWidget> filters_;
+    std::vector<std::pair<int, cells::ReportFilter>> choices_;  // what somebody chose there, by sheet. Not saved
     QPointer<QListWidget> items_;
     QPointer<QWidget> recordBox_;
     RecordView* record_ = nullptr;

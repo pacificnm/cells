@@ -49,6 +49,8 @@ RichEdit* richBox(const std::string& plain, const std::string& rich, const QFont
 constexpr int kBesideStretch[] = {2, 4, 7};  // widths of fields on one line: small, medium, large
 QColor sectionBack(int color);     // a light shade of it, for behind a section
 QWidget* sectionBox(int color, QVBoxLayout** in);  // a box with that shade
+// The rows behind a mark, to go to one of them
+void showRowsMenu(QWidget* parent, const cells::Workbook& wb, int sheet, const QString& about, const std::vector<int>& rows, const QPoint& at, const std::function<void(int, int)>& go);
 void inert(QWidget* w);            // a picture of itself, for the designer
 
 struct Choice : QComboBox {  // turning the wheel over it scrolls the page, and changes nothing

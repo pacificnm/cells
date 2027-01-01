@@ -43,6 +43,7 @@ private:
         std::vector<std::pair<int, std::string>> styles;
         std::optional<std::string> names;
         std::optional<Interfaces> faces;
+        std::optional<Reports> reports;
         std::vector<int> pages;  // ids of the pages in there that changed
         bool scripts = false;
         std::vector<Script> scriptRows;
@@ -64,6 +65,7 @@ private:
     std::vector<int> savedOrder_;
     std::vector<Script> savedScripts_;
     Interfaces savedFaces_;
+    Reports savedReports_;
     std::optional<std::string> savedNames_;  // nothing: the file is from before 0.11
     size_t savedStyles_ = 1;
 };

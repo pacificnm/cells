@@ -1049,7 +1049,7 @@ static void charts() {
     auto ticks = [](double lo, double hi, int n, const std::string& f, bool whole = false) { std::string o; const auto l = axisTicks(lo, hi, n, whole); for (double v : l) o += axisText(v, f, l[1] - l[0], std::max(std::abs(l.front()), std::abs(l.back()))) + " "; return o; };
     EQ(ticks(0, 97, 5, ""), "0 20 40 60 80 100 "); EQ(ticks(0, 43000, 5, "\"$\"#,##0.00"), "$0 $10K $20K $30K $40K $50K "); EQ(ticks(-3, 21, 5, ""), "-5 0 5 10 15 20 25 "); EQ(ticks(0, 0.9, 5, "0%"), "0% 20% 40% 60% 80% 100% "); EQ(ticks(0, 0, 4, ""), "0 0.5 1.0 "); EQ(ticks(0, 2, 5, "", true), "0 1 2 "); EQ(ticks(0, 1.2e7, 4, ""), "0 5M 10M 15M ");
     // A new dashboard, kept in the workbook
-    Page d = newPage(w, PageKind::Dashboard, a); d.id = 1; d.name = "Board";
+    Page d = newPage(w, PageKind::Dashboard, a); for (auto& c : starterCharts(w, a)) { PageItem i; i.type = PageItem::Plot; i.chart = c; d.items.push_back(i); } d.id = 1; d.name = "Board";
     { std::string o; for (auto& i : d.items) o += std::string(chartKindName(i.chart.kind)) + std::to_string(i.chart.wide) + " "; EQ(o, "number3 number3 number3 number3 line8 donut4 column6 bar6 "); }
     d.items[4].chart.filter.all = false; d.items[4].chart.filter.conditions = {{1, Match::Is, "Open"}}; d.items[4].chart.filter.sets = {{true, {{0, Match::Contains, "x"}}}}; d.items[5].chart.split = 1; d.items[5].chart.target = "5"; d.items[6].chart.measures = {{Calc::Sum, 3}, {}}; d.items[7].title = "My \"bars\"";
     PageItem words; words.type = PageItem::Words; words.title = "Money"; d.items.insert(d.items.begin() + 4, words);
@@ -1070,6 +1070,144 @@ static void charts() {
 }
 
 // The person's own file
+static void reports() {
+    namespace fs = std::filesystem;
+    const std::string p = (fs::temp_directory_path() / "cells_reports.cells").string();
+    fs::remove(p);
+    std::string err;
+    Workbook w; OK(w.create(p, &err));
+    const int a = w.order()[0];
+    const char* names[] = {"Item", "Region", "Day", "Price", "Cost", "Qty", "Paid", "Tags"};
+    for (int c = 0; c < 8; ++c) w.setColumnTitle(a, c, names[c]);
+    const char* rows[][8] = {{"Saw", "West", "1/30/2026", "10", "4", "2", "TRUE", "red, blue"}, {"Oil", "East", "3/2/2026", "20", "15", "1", "", "red"}, {"Nail", "West", "3/9/2026", "5", "1", "10", "TRUE", ""}, {"Glue", "", "", "8", "9", "3", "", "blue"}, {"Saw", "East", "1/5/2027", "10", "4", "4", "", ""}};
+    for (int r = 0; r < 5; ++r) for (int c = 0; c < 8; ++c) if (*rows[r][c]) w.setInput(a, r, c, rows[r][c]);
+    ColumnType t; t.kind = Kind::Date; t.format = "m/d/yyyy"; w.setColumnType(a, 2, t);
+    t = {}; t.kind = Kind::Currency; t.setLook({}); w.setColumnType(a, 3, t); w.setColumnType(a, 4, t);
+    t = {}; t.kind = Kind::Checkbox; w.setColumnType(a, 6, t);
+    t = {}; t.kind = Kind::MultiSelect; t.add("red"); t.add("blue"); w.setColumnType(a, 7, t);
+    auto text = [&](const Report& r, const std::vector<ReportFilter>& more = {}) {
+        const ReportData d = reportData(w, r, more);
+        if (!d.problem.empty()) return d.problem;
+        std::string o = std::string(markName(d.mark)) + " ";
+        auto head = [&](const std::vector<ReportData::Head>& l, int i) { std::string h; for (auto& x : l[i].labels) h += (h.empty() ? "" : "/") + x; return h; };
+        auto num = [](double v) { return std::isnan(v) ? std::string("-") : numberToText(v); };
+        for (auto& m : d.marks) {
+            o += head(d.across, m.across) + "|" + head(d.down, m.down);
+            if (m.color >= 0) o += "|" + d.colors[m.color].name;
+            for (double v : m.x) o += " x" + num(v);
+            for (double v : m.y) o += " y" + num(v);
+            if (d.shaded) o += " c" + num(m.shade);
+            if (d.sized) o += " s" + num(m.size);
+            for (auto& l : m.label) o += " \"" + l + "\"";
+            o += ", ";
+        }
+        return o;
+    };
+    auto col = [](int c, Calc k = Calc::None) { Pill q; q.col = c; q.calc = k; q.total = k != Calc::None; return q; };
+    Pill count; count.total = true;
+    Report r; r.id = 1; r.sheet = a;
+    EQ(text(r), "Put fields on Columns and Rows to start."); EQ(reportTitle(w, r), "New report");
+    // Headings and numbers, and how the marks look by themselves
+    r.across = {col(1)}; EQ(text(r), "text East|, West|, Empty|, ");
+    r.down = {col(3, Calc::Sum)}; EQ(text(r), "bar East| y30, West| y15, Empty| y8, "); EQ(reportTitle(w, r), "Sum of Price by Region");
+    r.across[0].order = ChartOrder::ValueDown; EQ(text(r), "bar East| y30, West| y15, Empty| y8, "); r.across[0].order = ChartOrder::Value; EQ(text(r), "bar Empty| y8, West| y15, East| y30, ");
+    r.across[0].order = ChartOrder::Label; r.across[0].most = 1; EQ(text(r), "bar East| y30, "); EQ(reportData(w, r).notes[0], "Region: the largest 1 of 3."); r.across[0].most = 0;
+    r.color = {col(6)}; EQ(text(r), "bar East||Not checked y30, West||Checked y15, Empty||Not checked y8, ");
+    r.color = {col(4, Calc::Sum)}; EQ(text(r), "bar East| y30 c19, West| y15 c5, Empty| y8 c9, "); r.color.clear();
+    r.across = {col(1), col(0)}; EQ(text(r), "bar East/Oil| y20, East/Saw| y10, West/Nail| y5, West/Saw| y10, Empty/Glue| y8, ");
+    r.across = {col(7)}; r.down = {count}; EQ(text(r), "bar red| y2, blue| y2, Empty| y2, ");  // a row counts for each of its options
+    r.color = {col(7)}; EQ(text(r), "bar red||red y2, blue||blue y2, Empty||Empty y2, "); r.color.clear();
+    // Time follows on, also where there is nothing
+    Pill day = col(2); day.step = DateStep::Month; r.across = {day}; r.down = {col(3, Calc::Sum)};
+    { const ReportData d = reportData(w, r); EQ(std::to_string(d.across.size()) + d.across[1].labels[0] + std::to_string(d.marks.size()) + markName(d.mark), "13February 20263line"); OK(d.acrossFollows); EQ(d.notes[0], "1 row has no date in Month of Day."); }
+    day.step = DateStep::Year; r.across = {day, col(1)}; EQ(text(r), "bar 2026/East| y20, 2026/West| y15, 2027/East| y10, ");
+    // Ranges
+    Pill range = col(3); range.ranges = true; r.across = {range}; r.down = {count}; { const ReportData d = reportData(w, r); EQ(d.across[0].labels[0] + ", " + d.across.back().labels[0] + " " + markName(d.mark), "$4 to $6, $20 to $22 bar"); }
+    // Dots
+    r.across = {col(3, Calc::Sum)}; r.down = {col(4, Calc::Sum)}; r.detail = {col(0)}; EQ(text(r), "circle | x8 y9, | x5 y1, | x20 y15, | x20 y8, ");
+    r.detail = {Pill()}; EQ(std::to_string(reportData(w, r).marks.size()), "5"); EQ(reportTitle(w, r), "Sum of Cost and Sum of Price by Each row"); r.detail.clear();
+    // Tables, and a number by itself
+    r = {}; r.id = 1; r.sheet = a; r.label = {col(3, Calc::Sum)}; EQ(text(r), "text | \"$53.00\", "); OK(reportData(w, r).number());
+    r.across = {col(1)}; r.down = {col(6)}; EQ(text(r), "text East|Not checked \"$30.00\", Empty|Not checked \"$8.00\", West|Checked \"$15.00\", "); OK(!reportData(w, r).number());
+    r.mark = MarkKind::Pie; EQ(text(r).substr(0, 42), "pie East|Not checked s30 \"$30.00\", Empty|N");
+
+    // Calculated fields, by row and as totals
+    Reports all;
+    auto field = [&](int id, const std::string& name, const std::string& f, const std::string& format = {}) {
+        std::string why;
+        CalcField x{id, a, name, storeFormula(w, a, f, &why), format};
+        if (!why.empty()) return why;
+        const FieldInfo i = fieldInfo(w, x);
+        if (!i.error.empty()) return i.error;
+        all = w.reports(); std::erase_if(all.fields, [&](auto& o) { return o.id == id; }); all.fields.push_back(x); w.setReports(all);
+        return std::string(i.total ? "total " : "row ") + (i.adds ? "adds " : "") + i.sample + " " + i.format;
+    };
+    EQ(field(1, "Profit", "=[Price] - [cost]"), "row $6.00 \"$\"#,##0.00"); EQ(w.reports().fields[0].formula, "[#3] - [#4]"); EQ(showFormula(w, a, "[#3] - [#4]"), "[Price] - [Cost]");
+    EQ(field(2, "Margin", "SUM([Profit]) / SUM([Price])", "0.0%"), "total 37.7% 0.0%"); EQ(field(3, "Takings", "SUM([Price] * [Qty])"), "total adds $154.00 \"$\"#,##0.00"); EQ(field(4, "Size", "IF([Qty] >= 4, \"Many\", \"Few\")"), "row Few ");
+    EQ(field(5, "Kinds", "COUNTD([Item])"), "total 4 "); EQ(field(6, "Best", "MAX([Price], [Cost])"), "row $10.00 \"$\"#,##0.00"); EQ(field(7, "Double", "[Margin] * 2"), "total 0.75 "); EQ(field(8, "Grade", "IF([Margin] > 0.3, \"Good\", \"Poor\")"), "total Good ");
+    EQ(field(9, "Mid", "AVG([Price])"), "total $10.60 \"$\"#,##0.00"); EQ(field(9, "Both", "AND([Paid], [Price] > 7)"), "row Checked ");
+    EQ(field(9, "x", "[Nope] + 1"), "There's no field called Nope"); EQ(field(9, "x", "SUM([Price]) + [Cost]"), "[Cost] is outside of a total. Put it in a function such as SUM, MIN or MAX"); EQ(field(9, "x", "SUM([Margin])"), "[Margin] is a total already, so it can't be in another one");
+    EQ(field(9, "x", "B2 * 2"), "Calculated fields work with columns, not cells. Write a column as [Price]"); EQ(field(9, "x", "NOPE([Price])"), "There's no function called NOPE"); EQ(field(9, "x", "SUM([Price]"), "Missing a closing bracket"); EQ(field(9, "x", "[Price] +"), "The formula ends too soon"); EQ(field(9, "x", ""), "Write a formula, such as SUM([Price]) or [Price] * 2");
+    EQ(field(1, "Profit", "[Margin] + 1"), "This field goes around in a circle: it uses itself"); EQ(field(9, "x", "[Price"), "Unexpected [");
+    EQ(field(9, "Quoted", "\"[Price]\" & [Item]"), "row [Price]Saw "); EQ(field(9, "Let", "LET(n, SUM([Price]), n * 2)"), "total 106 ");
+    w.setScripts({{1, "f", "cells.defineFunction({name:'TAXED', params:[{name:'x', type:'number'}], run: x => x * 1.1})"}}); EQ(field(10, "Taxed", "TAXED([Price])"), "row 11 "); w.undo(); w.undo();
+    auto calc = [](int f, Calc k = Calc::None, bool total = true) { Pill q; q.field = f; q.calc = k; q.total = total; return q; };
+    r = {}; r.id = 1; r.sheet = a; r.across = {col(1)}; r.down = {calc(2)}; EQ(text(r), "bar East| y0.366666666666667, West| y0.666666666666667, Empty| y-0.125, "); EQ(reportTitle(w, r), "Margin by Region"); EQ(reportData(w, r).ys[0].format, "0.0%");
+    r.down = {calc(1, Calc::Sum)}; EQ(text(r), "bar East| y11, West| y10, Empty| y-1, "); EQ(reportTitle(w, r), "Sum of Profit by Region"); r.down = {calc(5)}; EQ(text(r), "bar East| y2, West| y2, Empty| y1, ");
+    r.across = {calc(4, Calc::None, false)}; r.down = {calc(3)}; EQ(text(r), "bar Few| y64, Many| y90, "); r.color = {calc(8)}; EQ(text(r), "bar Few||Poor y64, Many||Good y90, "); r.color.clear();
+    OK(isMeasure(w, a, -1, 1)); OK(isMeasure(w, a, -1, 2)); OK(!isMeasure(w, a, -1, 4)); OK(isMeasure(w, a, 3)); OK(!isMeasure(w, a, 2)); OK(columnPill(w, a, 3) == col(3, Calc::Sum)); OK(columnPill(w, a, -1, 2) == calc(2));
+
+    // Filters: on rows, on totals, and those set on a dashboard
+    r.across = {col(1)}; r.down = {col(3, Calc::Sum)};
+    ReportFilter f; f.field = col(1); f.values = {"west"}; r.filters = {f}; EQ(text(r), "bar West| y15, "); EQ(filterText(w, a, f), "Region: west"); r.filters[0].exclude = true; EQ(text(r), "bar East| y30, Empty| y8, ");
+    f = {}; f.field = col(3); f.least = "$8"; f.most = "10"; r.filters = {f}; EQ(text(r), "bar East| y10, West| y10, Empty| y8, "); EQ(filterText(w, a, f), "Price: $8 to 10"); f.least = "ten"; EQ(badLimit(w, a, f), "\"ten\" isn't a number"); f.least = "12"; EQ(badLimit(w, a, f), "The first has to be smaller than the second");
+    f = {}; f.field = col(2); f.least = "3/1/2026"; f.most = "12/31/2026"; r.filters = {f}; EQ(text(r), "bar East| y20, West| y5, "); EQ(badLimit(w, a, f), ""); f.least = "soon"; OK(!badLimit(w, a, f).empty());
+    f = {}; f.field = day; f.values = {"2027"}; r.filters = {f}; EQ(text(r), "bar East| y10, "); { std::string o; for (auto& v : pillValues(w, a, day)) o += v + " "; EQ(o, "2026 2027 "); }
+    f = {}; f.field = calc(2); f.least = "0.5"; r.filters = {f}; EQ(text(r), "bar West| y15, "); f.field = calc(4, Calc::None, false); f.least = ""; f.values = {"Many"}; r.filters = {f}; EQ(text(r), "bar East| y10, West| y5, ");
+    f.values = {"Few"}; EQ(text(r, {f}), "bar East| y20, West| y10, Empty| y8, "); f.values = {"None"}; EQ(text(r, {f}), "No rows match the filters."); r.filters.clear();
+
+    // Ready-made visuals
+    r = {}; r.id = 1; r.sheet = a; OK(!canShow(w, r, Visual::Bars)); addPill(w, r, columnPill(w, a, 3)); addPill(w, r, col(1)); EQ(text(r), "bar East| y30, West| y15, Empty| y8, "); addPill(w, r, col(6)); EQ(std::to_string(r.color[0].col), "6");
+    { std::string o; for (int i = 0; i < kVisuals; ++i) o += canShow(w, r, Visual(i)) ? "y" : "n"; EQ(o, "yyyyyynnynyyy"); }
+    for (int i = 0; i < kVisuals; ++i) if (canShow(w, r, Visual(i))) { Report q = r; showAs(w, q, Visual(i)); const ReportData d = reportData(w, q); EQ(d.problem, ""); OK(!d.marks.empty()); }
+    { Report q = r; showAs(w, q, Visual::Pie); EQ(text(q), "pie East||Not checked s30, West||Checked s15, Empty||Not checked s8, "); showAs(w, q, Visual::Table); EQ(text(q).substr(0, 5), "text "); showAs(w, q, Visual::Tree); EQ(text(q).substr(0, 26), "square | c30 s30 \"East\" \"$"); showAs(w, q, Visual::Bars); EQ(std::to_string(q.across[0].col) + std::to_string(q.down.size()), "32"); }
+    { Report q; q.sheet = a; addPill(w, q, columnPill(w, a, 3)); addPill(w, q, columnPill(w, a, 4)); EQ(markName(reportData(w, q).mark), "circle"); OK(canShow(w, q, Visual::Scatter)); showAs(w, q, Visual::Scatter); EQ(std::to_string(reportData(w, q).marks.size()), "5"); }
+
+    // Kept in the workbook: saved, undone, and following their columns
+    f = {}; f.field = col(7); f.values = {"red", "two\nlines"}; f.exclude = f.shown = true; f.values.pop_back(); r.filters = {f}; f = {}; f.field = col(3); f.least = "1"; r.filters.push_back(f);
+    r.name = "By \"region\""; r.about = "All of it"; r.tone = 3; r.target = "20"; r.stack = Stack::Share; r.numbers = false; r.tip = {calc(2)}; r.across[0].order = ChartOrder::ValueDown; r.across[0].most = 5;
+    all = w.reports(); Report other; other.id = 2; other.sheet = a; other.down = {calc(3)}; all.sheets = {r, other}; w.setReports(all); all = w.reports(); OK(all.sheets[0] == r);
+    Page board; board.id = 1; board.kind = PageKind::Dashboard; board.sheet = a; { PageItem i; i.type = PageItem::Show; i.report = 1; i.wide = 8; i.tall = 2; i.title = "Mine"; board.items = {i}; i.report = 2; board.items.push_back(i); i.report = 9; board.items.push_back(i); }
+    w.setInterfaces({{1, "Home", {board}}}); EQ(std::to_string(w.interfaces()[0].pages[0].items.size()), "2");
+    auto same = [&] { Workbook v; const std::string c = p + "2"; fs::remove(c); OK(w.saveCopy(c, &err)); OK(v.open(c, &err)); return v.interfaces() == w.interfaces() && v.reports() == w.reports(); };
+    OK(same());
+    w.insertLines(a, false, 1, 1); EQ(std::to_string(w.reports().sheets[0].across[0].col) + w.reports().fields[0].formula, "2[#4] - [#5]"); EQ(text(w.reports().sheets[1]), "bar | y154, "); OK(same()); w.undo(); OK(w.reports() == all);
+    w.moveColumns(a, 3, 1, 0); EQ(text(w.reports().sheets[1]), "bar | y154, "); w.undo();
+    w.deleteLines(a, false, 4, 1); EQ(showFormula(w, a, w.reports().fields[0].formula), "[Price] - [?]"); EQ(reportData(w, w.reports().sheets[0]).problem, "Margin: A field that this used was deleted."); { Report q = w.reports().sheets[1]; q.down = {calc(1, Calc::Sum)}; EQ(text(q), "Profit: A field that this used was deleted."); } w.undo();
+    t = w.sheet(a)->colType.at(7); t.options[0].name = "Crimson"; w.setColumnType(a, 7, t, {{"red", "Crimson"}}); EQ(w.reports().sheets[0].filters[0].values[0], "Crimson"); w.undo();
+    { Reports q = all; std::erase_if(q.fields, [](auto& x) { return x.id == 3; }); q.sheets.erase(q.sheets.begin()); w.setReports(q); EQ(std::to_string(w.reports().sheets[0].down.size()) + std::to_string(w.interfaces()[0].pages[0].items.size()), "01"); w.undo(); EQ(std::to_string(w.interfaces()[0].pages[0].items.size()), "2"); }
+    { const int b = w.addSheet("Other"); w.removeSheet(a); EQ(reportData(w, r).problem, "The sheet this showed was deleted. Undo brings it back."); OK(same()); w.undo(); OK(b); }
+    { const std::string c = p + "3"; fs::remove(c); OK(w.saveCopy(c, &err)); sqlite3* db = nullptr; sqlite3_open(c.c_str(), &db); sqlite3_exec(db, "DROP TABLE report_pill; DROP TABLE report; DROP TABLE report_field", nullptr, nullptr, nullptr); sqlite3_close(db);
+      Workbook v; OK(v.open(c, &err)); OK(v.reports() == Reports()); v.setReports(all); OK(v.flush(&err)); EQ(err, ""); }
+
+    // What charts showed, they show as reports
+    const auto starters = starterReports(w, a); { std::string o; for (auto& [x, size] : starters) { const ReportData d = reportData(w, x); EQ(d.problem, ""); o += std::string(markName(d.mark)) + std::to_string(size.first) + " "; } EQ(o, "text3 text3 text3 text3 line8 pie4 bar6 bar6 "); }
+    { Chart c; c.sheet = a; c.by = 1; c.measures = {{Calc::Sum, 3}}; c.filter.conditions = {{6, Match::Is, "Checked"}}; EQ(text(*reportFrom(w, c, {}, {})), "bar West| y15, "); c.filter.conditions = {{0, Match::Contains, "a"}}; OK(!reportFrom(w, c, {}, {})); }
+    // Mistakes in cells
+    w.setInput(a, 0, 3, "=1/0"); r = {}; r.sheet = a; r.across = {col(1)}; r.down = {calc(1, Calc::Sum)}; { const ReportData d = reportData(w, r); EQ(d.notes[0], "Mistakes in Profit leave holes here."); } w.undo();
+    OK(w.flush(&err)); EQ(err, "");
+}
+
+static void reportSpeed() {
+    Workbook w; const int a = w.addSheet("Big");
+    w.begin();
+    for (int r = 0; r < 100000; ++r) { Cell c; c.value = Value::text("n" + std::to_string(r % 40)); w.setCell(a, r, 0, c); c.value = Value::text("g" + std::to_string(r % 7)); w.setCell(a, r, 1, c); c.value = Value::number(r % 1000); w.setCell(a, r, 2, c); }
+    w.commit();
+    Reports all; all.fields = {{1, a, "P", "IF([#2] > 10, [#2] * 2, 0)", ""}, {2, a, "T", "SUM([@1]) / COUNT([#2])", ""}}; w.setReports(all);
+    Report r; r.sheet = a; Pill x; x.col = 0; r.across = {x}; x.col = 1; r.color = {x}; x = {}; x.field = 2; x.total = true; r.down = {x};
+    for (int k = 0; k < 2; ++k) { const auto t = std::chrono::steady_clock::now(); const size_t n = reportData(w, r).marks.size(); std::cout << n << " marks of 100,000 rows: " << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count() << " ms\n"; r.detail = {Pill()}; }
+}
+
 static void profiles() {
     namespace fs = std::filesystem;
     const std::string dir = (fs::temp_directory_path() / "cells_profile_test").string(), p = dir + "/profile.db";
@@ -1295,8 +1433,8 @@ static void movedColumns() {
 int main(int argc, char**) {
     Workbook::rowColumnsByDefault = false;  // the other tests count their own columns
     rowColumns(CELLS_TEST_DATA); lookups(); movedColumns();
-    operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); scripts(); borders(); files(); profiles(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
-    if (argc > 1) speed();
+    operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); reports(); scripts(); borders(); files(); profiles(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
+    if (argc > 1) { speed(); reportSpeed(); }
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
