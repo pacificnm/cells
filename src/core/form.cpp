@@ -11,8 +11,8 @@ namespace cells {
 
 bool Form::operator==(const Form& o) const {
     auto same = [](const Picture& a, const Picture& b) { return a == b || (a && b && *a == *b); };
-    return name == o.name && title == o.title && about == o.about && button == o.button && thanks == o.thanks && url == o.url && closed == o.closed && open == o.open &&
-           again == o.again && renew == o.renew && printing == o.printing && items == o.items && same(cover, o.cover) && same(logo, o.logo);
+    return name == o.name && title == o.title && about == o.about && button == o.button && thanks == o.thanks &&
+           items == o.items && same(cover, o.cover) && same(logo, o.logo);
 }
 void Form::remap(const std::function<int(int)>& fn) {
     for (int i = int(items.size()); i-- > 0;) {

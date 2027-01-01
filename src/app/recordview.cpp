@@ -10,7 +10,7 @@
 #include "arrange.h"
 #include "celleditors.h"
 #include "format.h"
-#include "formwindow.h"
+#include "formview.h"
 #include "parts.h"
 #include "richtext.h"
 

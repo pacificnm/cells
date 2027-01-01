@@ -124,21 +124,20 @@ QListWidget::item:selected { background: @tint; color: @acc; }
 #formCard[picked="true"] { border: 1px solid @acc; }
 #formBadge { color: @acc; }
 #formError { color: @neg; }
-#formShut { font-size: 16px; }
 #formDrop { background: @acc; }
 RichEdit[formText="true"] { background: @bg; border: 1px solid @line; border-radius: 5px; }
 RichEdit[formText="true"]:focus { border-color: @acc; }
-#formWindow QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator, #formWindow QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @mute; background: @bg; }
-#formWindow QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator { border-radius: 4px; }
-#formWindow QRadioButton::indicator { border-radius: 8px; }
-#formWindow QCheckBox::indicator:checked, #interfaceView QCheckBox::indicator:checked, #newPage QCheckBox::indicator:checked { background: @acc; border-color: @acc; image: url(:/check-@mode.png); }
-#formWindow QRadioButton::indicator:checked { border: 5px solid @acc; width: 6px; height: 6px; }
+#formView QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator, #formView QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @mute; background: @bg; }
+#formView QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator { border-radius: 4px; }
+#formView QRadioButton::indicator { border-radius: 8px; }
+#formView QCheckBox::indicator:checked, #interfaceView QCheckBox::indicator:checked, #newPage QCheckBox::indicator:checked { background: @acc; border-color: @acc; image: url(:/check-@mode.png); }
+#formView QRadioButton::indicator:checked { border: 5px solid @acc; width: 6px; height: 6px; }
 QListWidget::indicator { width: 14px; height: 14px; border: 1px solid @mute; border-radius: 4px; background: @bg; }
 QListWidget::indicator:checked { background: @acc; border-color: @acc; image: url(:/check-@mode.png); }
 QListWidget::indicator:disabled { border-color: @line; }
 QListWidget::indicator:checked:disabled { background: @mute; border-color: @mute; }
-#formWindow QCheckBox:focus, #formWindow QRadioButton:focus { color: @acc; }
-#formWindow QCheckBox::indicator:disabled, #formWindow QRadioButton::indicator:disabled { border-color: @line; }
+#formView QCheckBox:focus, #formView QRadioButton:focus { color: @acc; }
+#formView QCheckBox::indicator:disabled, #formView QRadioButton::indicator:disabled { border-color: @line; }
 #facesLeft { background: @chrome; border-right: 1px solid @line; }
 #facePages { background: transparent; border: 0; outline: 0; }
 #facePages::item { padding: 6px 4px; border-radius: 5px; }

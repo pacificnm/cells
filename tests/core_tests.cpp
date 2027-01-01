@@ -857,10 +857,16 @@ static void forms() {
     g.items[3].beside = true; EQ(cols(g), " 1| 2+3 0"); EQ(std::to_string(g.move(4, 2, false)), "2"); EQ(cols(g), " 1| 0 2+3"); g.take(3); EQ(cols(g), " 1| 0 3"); EQ(std::to_string(g.move(0, 4, true)), "3"); EQ(cols(g), "| 0 3+1");
     EQ(std::to_string(g.move(3, 1, true)), "1"); EQ(cols(g), "| 1 0 3");  // nothing stands beside a heading
     // Saved, and following the columns
-    Form h = f; h.name = "Orders"; h.about = "<p>Say \"hi\"\n</p>"; h.cover = std::make_shared<const std::string>(std::string("\x89PNG\0x", 6)); h.renew = true; h.again = false; h.items[1].only = {"Paint", "Tool"}; h.items[1].start = "Paint"; h.items[1].list = true; h.items[2].beside = true; h.items[2].size = 2;
+    Form h = f; h.name = "Orders"; h.about = "<p>Say \"hi\"\n</p>"; h.cover = std::make_shared<const std::string>(std::string("\x89PNG\0x", 6)); h.items[1].only = {"Paint", "Tool"}; h.items[1].start = "Paint"; h.items[1].list = true; h.items[2].beside = true; h.items[2].size = 2;
     h.items[2].when.all = false; h.items[2].when.conditions = {{1, Match::AnyOf, "Paint\nTool"}}; h.items[2].when.sets = {{true, {{0, Match::Contains, "x"}, {1, Match::Is, "paint"}}}}; FormItem sec; sec.section = true; sec.title = "More"; sec.color = 0x2D7FF9; sec.side = true; h.items.insert(h.items.begin() + 4, sec);
     w.setForms(a, {h, g}); OK(w.flush(&err)); EQ(err, "");
     { Workbook v; const std::string c = (dir / "forms2.cells").string(); fs::remove(c); OK(w.saveCopy(c, &err)); OK(v.open(c, &err)); OK(v.sheet(a)->forms.size() == 2 && v.sheet(a)->forms == w.sheet(a)->forms); v.setForms(a, {}); OK(v.flush(&err)); EQ(err, ""); Workbook u; v.saveCopy(c + "x", &err); OK(u.open(c + "x", &err)); OK(u.sheet(a)->forms.empty()); }
+    {   // A file from before 0.23: a form that was switched off, or opened a web page, is now like any other
+        const std::string c = (dir / "forms3.cells").string(); fs::remove(c); OK(w.saveCopy(c, &err));
+        if (sqlite3* db = nullptr; sqlite3_open(c.c_str(), &db) == SQLITE_OK) { OK(sqlite3_exec(db, "UPDATE form SET json = substr(json, 1, length(json) - 1) || ',\"url\":\"https://example.com\",\"closed\":\"Back soon\",\"open\":false,\"again\":false,\"renew\":true,\"printing\":false}'", nullptr, nullptr, nullptr) == SQLITE_OK); sqlite3_close(db); }
+        Workbook v; OK(v.open(c, &err)); OK(v.sheet(a)->forms == w.sheet(a)->forms);
+        const int r = nextRow(*v.sheet(a)); Answers x; x[0] = {"Late", ""}; EQ(std::to_string(submitForm(v, a, v.sheet(a)->forms[1], x)), std::to_string(r));
+    }
     ColumnType t = w.sheet(a)->colType.at(1); t.options[1].name = "Color"; w.setColumnType(a, 1, t, {{"Paint", "Color"}});
     { const Form& n = w.sheet(a)->forms[0]; EQ(n.items[1].only[0] + n.items[1].start + n.items[2].when.conditions[0].value + n.items[2].when.sets[0].conditions[1].value, "ColorColorColor\nToolColor"); }
     w.insertLines(a, false, 0, 1); EQ(cols(w.sheet(a)->forms[0]), " 1 2+3 4| 6 7 8 9 10"); EQ(std::to_string(w.sheet(a)->forms[0].items[2].when.conditions[0].col), "2");

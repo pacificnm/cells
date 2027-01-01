@@ -4,13 +4,14 @@
 #include <QPointer>
 #include <memory>
 
+#include "formview.h"
 #include "arrange.h"
 #include "workbook.h"
 #include "xlsx.h"
 
 class AiPanel;
 class FormulaEdit;
-class FormWindow;
+class QVBoxLayout;
 class FunctionsPanel;
 class InterfaceView;
 class GridView;
@@ -66,11 +67,14 @@ public:
     void showViewPanel(int mode, int col = -1);  // 0 filter, 1 group. A column starts a rule for it
     void numberStyle(const std::string& format, int decimals);  // a format, or more or fewer decimals
     void editColumn(int col, bool about = false);  // its type, options and title
-    FormWindow* openForm(bool design = false, int which = 0);  // the form of the open sheet
-    FormWindow* openFormOf(int sheet, const cells::Answers& start = {}, bool design = false, int which = 0);
+    FormView* openForm(bool design = false, int which = 0);  // the form of the open sheet
+    FormView* openFormOf(int sheet, const cells::Answers& start = {}, bool design = false, int which = 0);
     InterfaceView* interfaces() const { return faces_; }
-    void showInterfaces(bool on, int page = 0);  // instead of the sheets
-    bool inInterfaces() const;
+    bool showInterfaces(bool on, int page = 0);  // instead of the sheets. False if the person stays where they are
+    bool inInterfaces() const { return facesOn_; }  // a form can be open over them
+    FormView* form() const { return form_; }  // the one that is open, in the place of the sheet or the interface
+    bool leaveForm();  // false if the person stays there
+    bool inSheets() const { return !facesOn_ && !form_; }
     void clearRules(bool filters, bool groups);
     void allowScripts();
 
@@ -105,6 +109,8 @@ private:
     void refresh();
     void refreshTabs();
     void showSelection();
+    void showPlace();  // the sheet, the interface or the form, and only the menus that belong to it
+    void closeForm();
     void showNames();  // asks what the rows of names on top are, if there are any
     void showView();  // the Filter and Group buttons, and how many rows show
     // Whether the rows that show can take this many rows in a row. Says so if not.
@@ -174,7 +180,10 @@ private:
     QMenuBar* menus_;
     ViewPanel* viewPanel_;
     InterfaceView* faces_;
-    std::vector<QWidget*> sheetParts_;   // hidden while an interface shows
+    bool facesOn_ = false;
+    QPointer<FormView> form_;
+    QVBoxLayout* middle_;  // the sheet, the interface or the form
+    std::vector<QWidget*> sheetParts_;   // hidden while an interface or a form shows
     std::vector<QAction*> sheetActs_;    // and what can't be done then
     QToolButton *filterButton_, *groupButton_;
     QToolButton *cancel_, *accept_, *zoomButton_;

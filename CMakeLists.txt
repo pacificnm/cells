@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(cells VERSION 0.22.0 LANGUAGES C CXX)
+project(cells VERSION 0.23.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -78,6 +78,6 @@ string(CONCAT CPACK_DEBIAN_PACKAGE_DEPENDS
   "libc6 (>= 2.38), libstdc++6 (>= 13.1), libgcc-s1, libsqlite3-0 (>= 3.37), zlib1g, "
   "libqt6core6t64 (>= 6.4) | libqt6core6 (>= 6.4), libqt6gui6t64 (>= 6.4) | libqt6gui6 (>= 6.4), "
   "libqt6widgets6t64 (>= 6.4) | libqt6widgets6 (>= 6.4), libqt6svg6 (>= 6.4), qt6-wayland (>= 6.4), "
-  "libqt6printsupport6t64 (>= 6.4) | libqt6printsupport6 (>= 6.4), libqt6network6t64 (>= 6.4) | libqt6network6 (>= 6.4), libqt6keychain1, libssl3t64 | libssl3, ca-certificates")
+  "libqt6network6t64 (>= 6.4) | libqt6network6 (>= 6.4), libqt6keychain1, libssl3t64 | libssl3, ca-certificates")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libsecret-1-0, gnome-keyring | kwalletmanager")
 include(CPack)
