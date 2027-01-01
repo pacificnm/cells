@@ -16,6 +16,7 @@ class InterfaceView;
 class GridView;
 class CellPopup;
 class ViewPanel;
+struct AppView;
 class QCheckBox;
 class QComboBox;
 class QDialog;
@@ -125,7 +126,13 @@ private:
     void findNext(int dir);
     void functionList();
     void undo(bool redo);
-    void setZoom(double z);
+    void setZoom(double z, bool keep = true);  // keep: as the person's own choice
+    void startView();
+    AppView viewNow() const;
+    void saveView();
+    void profileDialog();
+    void preferences();
+    QString folderNow() const;  // where the file windows start
     void openDialog();
     void importDialog();
     void saveAsDialog();
@@ -189,5 +196,5 @@ private:
     QLineEdit *findText_ = nullptr, *withText_ = nullptr;
     QCheckBox *matchCase_ = nullptr, *whole_ = nullptr;
     QLabel* found_ = nullptr;
-    QTimer *statTimer_, *saveTimer_;
+    QTimer *statTimer_, *saveTimer_, *viewTimer_;
 };

@@ -43,6 +43,7 @@
 #include "gridview.h"
 #include "borders.h"
 #include "mainwindow.h"
+#include "profiledialog.h"
 #include "richtext.h"
 #include "theme.h"
 #include "viewpanel.h"
@@ -175,8 +176,21 @@ class UiTests : public QObject {
     ColumnType typed(Kind k, int c) { return w->workbook().suggestType(sheet(), c, k); }
     void applyLook(int mode) { MainWindow::applyTheme(mode); }
 
+    QAction* action(const QString& text) { for (auto* m : w->menuBar()->actions()) if (m->menu()) for (auto* a : m->menu()->actions()) if (a->text() == text) return a; return nullptr; }
+    // Opens a window from the File menu and works in it
+    template <class D> void inDialog(const QString& item, const std::function<void(D*)>& fn) {
+        bool ran = false;
+        QTimer::singleShot(150, w, [&] { auto* d = qobject_cast<D*>(QApplication::activeModalWidget()); if (!d) return; ran = true; fn(d); if (d->isVisible()) d->reject(); });
+        QVERIFY2(action(item), qPrintable(item));
+        action(item)->trigger();
+        QVERIFY(ran);
+    }
+    void answer(const QString& button) { QTimer::singleShot(100, this, [button] { auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if (!m) return; for (auto* b : m->buttons()) if (b->text() == button) { b->click(); return; } }); }
+    void dialogShot(QWidget* d, const QString& n) { if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) { QTest::qWait(60); d->grab().save(s + "/" + n + ".png"); } }
+
 private slots:
     void init() {
+        QFile::remove(Prefs::file(Prefs::folder()));  // the test's own, see main
         w = MainWindow::newWorkbook();
         QVERIFY(w);
         w->resize(1360, 820);
@@ -1969,6 +1983,99 @@ private slots:
         QVERIFY(onPage<QToolButton>("about2")->toolTip().contains("before tax"));
         shot("about-details");
     }
+    void profileWindow() {
+        QImage wide(600, 300, QImage::Format_RGB32);
+        wide.fill(Qt::red);
+        { QPainter p(&wide); p.fillRect(150, 0, 300, 300, QColor("#2f7d5b")); p.setPen(Qt::NoPen); p.setBrush(QColor("#f3d9b1")); p.drawEllipse(240, 60, 120, 120); p.drawEllipse(195, 200, 210, 200); }
+        const QString file = dir.filePath("me.png"), bad = dir.filePath("bad.png");
+        QVERIFY(wide.save(file));
+        { QFile f(bad); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("no"); }
+        inDialog<ProfileDialog>("&Profile...", [&](ProfileDialog* d) {
+            auto* name = d->findChild<QLineEdit*>("profileName"); auto* mail = d->findChild<QLineEdit*>("profileEmail"); auto* note = d->findChild<QLabel*>("problem");
+            QVERIFY(!d->findChild<QPushButton*>("removePicture")->isEnabled());
+            QTest::keyClicks(name, " Sam Rivera "); QTest::keyClicks(mail, "sam at example");
+            dialogShot(d, "profile-initials");
+            d->findChild<QPushButton*>("save")->click();
+            QVERIFY(d->isVisible()); QCOMPARE(note->text(), "That doesn't look like an email address.");
+            mail->clear(); QTest::keyClicks(mail, "sam@example.com"); QVERIFY(!note->isVisible());
+            QVERIFY(!d->usePicture(bad)); QVERIFY(note->isVisible());
+            QVERIFY(d->usePicture(file)); QVERIFY(!note->isVisible());
+            dialogShot(d, "profile");
+            d->findChild<QPushButton*>("save")->click();
+            QVERIFY(!d->isVisible());
+        });
+        Profile p; QString why;
+        QVERIFY(Prefs::profile(p, &why)); QCOMPARE(qs(p.name), "Sam Rivera"); QCOMPARE(qs(p.email), "sam@example.com");
+        const QImage i = QImage::fromData(QByteArray::fromStdString(*p.avatar));
+        QCOMPARE(i.size(), QSize(256, 256)); QCOMPARE(i.pixelColor(2, 2), QColor("#2f7d5b"));  // the middle, without the red sides
+        inDialog<ProfileDialog>("&Profile...", [&](ProfileDialog* d) { QCOMPARE(d->findChild<QLineEdit*>("profileName")->text(), "Sam Rivera"); d->findChild<QPushButton*>("removePicture")->click(); });  // and Cancel
+        QVERIFY(Prefs::profile(p, &why)); QVERIFY(p.avatar);
+        inDialog<ProfileDialog>("&Profile...", [&](ProfileDialog* d) { d->findChild<QPushButton*>("removePicture")->click(); d->findChild<QPushButton*>("save")->click(); });
+        QVERIFY(Prefs::profile(p, &why)); QVERIFY(!p.avatar); QCOMPARE(qs(p.name), "Sam Rivera");
+    }
+    void viewIsRemembered() {
+        action("Zoom &in")->trigger(); QTRY_COMPARE(qRound(Prefs::view().zoom * 100), 110);
+        action("&Assistant")->trigger(); QCOMPARE(Prefs::view().side, "assistant");
+        action("&Functions panel")->trigger(); QCOMPARE(Prefs::view().side, "functions");
+        auto* x = MainWindow::newWorkbook();
+        QCOMPARE(x->grid()->zoom(), 1.1); QVERIFY(x->functions()->isVisible()); QVERIFY(!x->assistant()->isVisible());
+        x->close();
+        emit w->functions()->closed(); QCOMPARE(Prefs::view().side, "");
+        action("Zoom &in")->trigger(); w->close();  // before the half second is over
+        QCOMPARE(qRound(Prefs::view().zoom * 100), 120);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    void preferencesWindow() {
+        const QString first = Prefs::folder();
+        struct Back { QString to; ~Back() { Prefs::setFolder(to); MainWindow::applyTheme(1); } } back{first};
+        QVERIFY(Prefs::standardFolder().endsWith("/My Cells"));
+        Profile me; me.name = "Sam Rivera"; QString why;
+        QVERIFY(Prefs::setProfile(me, &why));
+        auto pick = [](QDialog* d, const char* n, int i) { d->findChild<QComboBox*>(n)->setCurrentIndex(i); };
+        inDialog<PreferencesDialog>("Pr&eferences...", [&](PreferencesDialog* d) {
+            QCOMPARE(d->findChild<QLineEdit*>("folderPath")->text(), first);
+            pick(d, "viewTheme", 2); pick(d, "viewZoom", 4); pick(d, "viewPanelSide", 1);
+            d->findChild<QPushButton*>("save")->click();
+        });
+        QVERIFY(Theme::current().dark); QCOMPARE(g()->zoom(), 1.25); QVERIFY(w->functions()->isVisible());
+        QCOMPARE(Prefs::view().theme, 2); QCOMPARE(Prefs::view().side, "functions");
+        // Another folder takes the profile and the settings along
+        QTemporaryDir a, b;
+        inDialog<PreferencesDialog>("Pr&eferences...", [&](PreferencesDialog* d) { d->setFolder(a.path()); QVERIFY(d->findChild<QLabel*>("folderMoves")->isVisible()); pick(d, "viewTheme", 1); d->findChild<QPushButton*>("save")->click(); });
+        QCOMPARE(Prefs::folder(), a.path()); QCOMPARE(Prefs::saveFolder(), a.path()); QVERIFY(QFile::exists(Prefs::file(first)));
+        Profile p; QVERIFY(Prefs::profile(p, &why)); QCOMPARE(qs(p.name), "Sam Rivera"); QCOMPARE(Prefs::view().theme, 1); QCOMPARE(Prefs::view().side, "functions");
+        // One that has a profile already: asks
+        Profile other; other.name = "Lee"; std::string e;
+        QVERIFY(saveProfile(ss(Prefs::file(b.path())), &other, {{"view.zoom", "110"}}, &e));
+        auto move = [&](const QString& press) { inDialog<PreferencesDialog>("Pr&eferences...", [&](PreferencesDialog* d) { d->setFolder(b.path()); answer(press); d->findChild<QPushButton*>("save")->click(); }); };
+        move("Cancel"); QCOMPARE(Prefs::folder(), a.path());
+        move("Use the ones there"); QCOMPARE(Prefs::folder(), b.path()); QVERIFY(Prefs::profile(p, &why)); QCOMPARE(qs(p.name), "Lee"); QCOMPARE(g()->zoom(), 1.1); QVERIFY(!w->functions()->isVisible());
+        Prefs::setFolder(a.path()); move("Replace them"); QCOMPARE(Prefs::folder(), b.path()); QVERIFY(Prefs::profile(p, &why)); QCOMPARE(qs(p.name), "Sam Rivera");
+        // A folder that has gone away: says so, and doesn't make it again
+        const QString gone = b.path(); b.remove();
+        QVERIFY(!Prefs::setProfile(me, &why)); QVERIFY(why.contains("can't be found")); QVERIFY(!QFile::exists(gone)); QVERIFY(Prefs::saveFolder() != gone);
+        inDialog<PreferencesDialog>("Pr&eferences...", [&](PreferencesDialog* d) { QVERIFY(d->findChild<QLabel*>("problem")->isVisible()); d->setFolder(first); answer("Use the ones there"); d->findChild<QPushButton*>("save")->click(); });
+        QCOMPARE(Prefs::folder(), first);
+    }
+    void profileWindowsFit() {
+        const QFont was = QApplication::font();
+        for (auto [family, size] : {std::pair("Noto Sans", 11), std::pair("DejaVu Sans", 13), std::pair("DejaVu Sans", 18)}) {
+            QApplication::setFont(QFont(family, size));
+            auto check = [&](QDialog* d) {
+                QTest::qWait(20);
+                for (auto* l : d->findChildren<QLabel*>()) if (l->isVisible() && !l->text().isEmpty()) {
+                    const int need = l->wordWrap() ? l->heightForWidth(l->width()) : l->sizeHint().height();
+                    QVERIFY2(l->height() >= need, qPrintable(QString("%1 %2: %3 high, needs %4: %5").arg(family).arg(size).arg(l->height()).arg(need).arg(l->text())));
+                }
+                for (auto* b : d->findChildren<QPushButton*>()) QVERIFY2(b->width() >= b->sizeHint().width(), qPrintable(b->text()));
+                dialogShot(d, QString("%1-%2").arg(d->objectName()).arg(size));
+            };
+            inDialog<ProfileDialog>("&Profile...", [&](ProfileDialog* d) { check(d); });
+            inDialog<PreferencesDialog>("Pr&eferences...", [&](PreferencesDialog* d) { check(d); if (QTest::currentTestFailed()) return; d->setFolder("/some/other/folder"); check(d); });
+            if (QTest::currentTestFailed()) break;
+        }
+        QApplication::setFont(was);
+    }
     void columnWindowFits() {
         QApplication::clipboard()->setText("Pay From\tDue\nAccount 1\tsoon\nAccount 2\tlater");
         w->goTo("A1"); w->paste(false);
@@ -3136,6 +3243,8 @@ int main(int argc, char** argv) {
     app.setAttribute(Qt::AA_DontShowIconsInMenus);  // as the app does, or pictures show icons that nobody sees
     AiKeys::memoryOnly = true;
     Theme::apply(1);
+    QTemporaryDir own;  // never the real one in Documents
+    Prefs::setFolder(own.path());
     // A message box nobody expects would wait forever: say what it was and close it
     QTimer watch;
     QPointer<QWidget> seen;  // only a box that was there last time too: a test may be about to answer a new one

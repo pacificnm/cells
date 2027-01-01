@@ -10,6 +10,7 @@
 #include "arrange.h"
 #include "eval.h"
 #include "format.h"
+#include "profile.h"
 #include "workbook.h"
 #include "xlsx.h"
 
@@ -1033,8 +1034,35 @@ static void charts() {
       Workbook v; OK(v.open(c, &err)); OK(v.interfaces() == w.interfaces()); }
 }
 
+// The person's own file
+static void profiles() {
+    namespace fs = std::filesystem;
+    const std::string dir = (fs::temp_directory_path() / "cells_profile_test").string(), p = dir + "/profile.db";
+    fs::remove_all(dir); fs::create_directories(dir);
+    Profile who; Settings s; std::string err;
+    OK(readProfile(p, who, s, &err)); OK(who.empty() && s.empty() && !fs::exists(p));
+    OK(saveProfile(p, nullptr, {{"view.zoom", "125"}, {"view.theme", "2"}}, &err)); EQ(err, "");
+    OK((fs::status(p).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+    Profile me; me.name = "Zo\xC3\xAB O'Hara"; me.email = "zoe@example.com"; me.avatar = std::make_shared<const std::string>(std::string("\x89PNG\0\1", 6));
+    OK(saveProfile(p, &me, {}, &err)); OK(saveProfile(p, nullptr, {{"view.zoom", "90"}}, &err));
+    OK(readProfile(p, who, s, &err)); EQ(who.name, me.name); EQ(who.email, me.email); OK(who.avatar && *who.avatar == *me.avatar); EQ(s["view.zoom"] + " " + s["view.theme"], "90 2");
+    me.avatar.reset(); OK(saveProfile(p, &me, {}, &err)); OK(readProfile(p, who, s, &err)); OK(!who.avatar); EQ(std::to_string(s.size()), "2");
+    { Workbook w; w.addSheet("A"); OK(!w.open(p, &err)); EQ(err, "This isn't a Cells workbook."); }
+    // Files that are something else are left alone
+    const std::string other = dir + "/other.db", text = dir + "/text.db";
+    { sqlite3* db = nullptr; sqlite3_open(other.c_str(), &db); sqlite3_exec(db, "CREATE TABLE x (a)", nullptr, nullptr, nullptr); sqlite3_close(db); }
+    if (FILE* f = std::fopen(text.c_str(), "w")) { for (int i = 0; i < 200; ++i) std::fputs("not a database ", f); std::fclose(f); }
+    for (auto& f : {other, text}) {
+        const auto size = fs::file_size(f);
+        OK(!readProfile(f, who, s, &err)); EQ(err, "The file profile.db in that folder isn't a Cells profile."); err.clear();
+        OK(!saveProfile(f, &me, {}, &err)); EQ(err, "The file profile.db in that folder isn't a Cells profile."); OK(fs::file_size(f) == size);
+    }
+    OK(!saveProfile(dir + "/none/profile.db", &me, {}, &err));
+    fs::remove_all(dir);
+}
+
 int main(int argc, char**) {
-    operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
+    operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); scripts(); borders(); files(); profiles(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) speed();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
