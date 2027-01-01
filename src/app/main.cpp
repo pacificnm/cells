@@ -1,11 +1,10 @@
 #include <QApplication>
 #include <QFileOpenEvent>
 #include <QNetworkProxyFactory>
-#include <QSettings>
 #include <clocale>
 
 #include "mainwindow.h"
-#include "theme.h"
+#include "profiledialog.h"
 
 // Opens files that macOS hands over when one is double-clicked.
 class App : public QApplication {
@@ -26,7 +25,7 @@ int main(int argc, char** argv) {
     App::setDesktopFileName("org.cells.Cells");
     App::setAttribute(Qt::AA_DontShowIconsInMenus);
     QNetworkProxyFactory::setUseSystemConfiguration(true);
-    Theme::apply(QSettings().value("theme", 0).toInt());
+    MainWindow::applyTheme(Prefs::view().theme);
     MainWindow::restoreSession(App::arguments().mid(1));
     return app.exec();
 }

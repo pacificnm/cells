@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.17.
+kept in one SQLite file. Version 0.19.
 
 ## What works
 
@@ -28,17 +28,18 @@ kept in one SQLite file. Version 0.17.
 - Every change is saved as you make it
 - Importing Excel workbooks (.xlsx, .xlsm, .xltx, .xltm), with the names in the first row as column titles
 - Light and dark looks
+- A profile with your name, email address and picture, and a default folder of your choice
 
 Not here yet: attachments and other Airtable features, charts inside a sheet, merged cells, conditional formatting,
 saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.17.1_amd64.deb
+    sudo apt install ./cells_0.19.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
-leaves your workbooks alone. To make the package yourself, build Cells and then run
+leaves your workbooks and your profile alone. To make the package yourself, build Cells and then run
 `cpack -G DEB` in the build folder.
 
 ## Build and run
@@ -68,6 +69,19 @@ developer prompt:
     cmake --build build --config Release
 
 Run the tests with `ctest --test-dir build --output-on-failure`.
+
+## Your profile and preferences
+
+**Profile** in the File menu holds your name, email address and picture. They stay on your computer: Cells doesn't send
+them anywhere, and the assistant doesn't see them.
+
+**Preferences** (Ctrl+,) holds your default folder, which is `My Cells` in your documents until you choose another. New
+workbooks are saved there unless you pick another place. A workbook that has no name yet is kept among the drafts, as before.
+
+The folder also holds `profile.db`, a small SQLite file with your profile and how you like Cells to look: light or dark, the zoom,
+and the panel on the right. Those are remembered when you change them, and new windows start with them. If you choose
+another folder, `profile.db` is copied there and your workbooks stay where they are. Where the window was, recent files
+and the assistant's settings belong to the computer, and aren't in it.
 
 ## Your own functions
 
@@ -153,6 +167,13 @@ A single select or link always has to be one of its options or rows. A cell that
 red corner; point at it or select it to read why. A required cell counts as missing only in rows that hold something.
 Forms use the same rules and don't take an answer that breaks one. In a file from 0.14, limits that were set on a form's
 questions move to the columns.
+
+### Descriptions
+
+Every column can have a description: what belongs in it, or where it comes from. Right-click the header and choose **Add
+description**, or use the Format menu. The header gets a small **i**: point at it, or anywhere on the header, to read the
+description, and click the i to change it. Forms show it under the question unless the question has help text of its own,
+and pages in Interfaces that show a whole row have the same i beside the column's name. It can be 2,000 characters long.
 
 ## Borders
 

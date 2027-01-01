@@ -91,6 +91,8 @@ struct ColumnType {
     void tidy();  // no empty or repeated options
 };
 
+constexpr int kMaxAbout = 2000;  // characters in a column's description
+std::string cleanAbout(const std::string& text);  // no odd characters, no spaces around it, and not too long
 std::string tidyPhone(const std::string& text, const std::string& format);
 // The address to open for an email address or a web address; empty if it isn't one.
 std::string linkOf(Kind k, const std::string& text);

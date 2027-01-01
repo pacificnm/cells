@@ -55,6 +55,8 @@ struct Stmt {
 bool sql(sqlite3* db, const char* sql) { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; }
 // Files from before 0.4 have no column titles.
 bool hasTitles(sqlite3* db) { Stmt s(db, "SELECT title FROM axis LIMIT 0"); return s.s; }
+// Files from before 0.18 have no column descriptions. The place for them comes with the first one.
+bool hasAbouts(sqlite3* db) { Stmt s(db, "SELECT about FROM axis LIMIT 0"); return s.s; }
 // Files from before 0.5 have no filters or groups. The tables come with the first one.
 bool hasViews(sqlite3* db) { Stmt s(db, "SELECT sheet_id FROM view LIMIT 0"), r(db, "SELECT sheet_id FROM view_rule LIMIT 0"); return s.s && r.s; }
 const char* const kViews = R"(
@@ -243,7 +245,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
         if (s.step()) wb.nextSheet_ = std::max(wb.nextSheet_, std::clamp(std::atoi(s.text(0).c_str()), 1, 1000001));
     }
     {
-        Stmt s(db_, hasTitles(db_) ? "SELECT sheet_id, axis, idx, size, style_id, title FROM axis" : "SELECT sheet_id, axis, idx, size, style_id, NULL FROM axis");
+        Stmt s(db_, (std::string("SELECT sheet_id, axis, idx, size, style_id, ") + (hasTitles(db_) ? "title" : "NULL") + ", " + (hasAbouts(db_) ? "about" : "NULL") + " FROM axis").c_str());
         while (s.step()) {
             const auto i = wb.sheets_.find(int(s.num(0)));
             const bool row = s.text(1) == "row";
@@ -253,6 +255,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             if (!s.null(3)) (row ? sh.rowSize : sh.colSize)[int(k)] = int(std::clamp<int64_t>(s.num(3), 0, 2000));
             if (const int st = style(s, 4)) (row ? sh.rowStyle : sh.colStyle)[int(k)] = st;
             if (!row && !s.null(5)) if (const std::string t = s.text(5); !t.empty()) sh.colTitle[int(k)] = t.substr(0, 1000);
+            if (!row && !s.null(6)) if (const std::string t = cleanAbout(s.text(6)); !t.empty()) sh.colAbout[int(k)] = t;
         }
     }
     std::map<int, int> old;  // rows of names on top, in files from before 0.11
@@ -644,22 +647,26 @@ bool Storage::write(const Job& j, std::string& error) {
         }
     }
     if (!j.layouts.empty() && !hasTitles(db_) && !sql(db_, "ALTER TABLE axis ADD COLUMN title TEXT")) return fail();
+    bool abouts = hasAbouts(db_);
+    if (!abouts && std::any_of(j.layouts.begin(), j.layouts.end(), [](auto& sh) { return !sh->colAbout.empty(); })) { if (!sql(db_, "ALTER TABLE axis ADD COLUMN about TEXT")) return fail(); abouts = true; }
     for (auto& sh : j.layouts) {
         Stmt d(db_, "DELETE FROM axis WHERE sheet_id=?");
         d.bind(1, sh->id);
         if (!d.exec()) return fail();
-        Stmt s(db_, "INSERT INTO axis (sheet_id, axis, idx, size, style_id, title) VALUES (?, ?, ?, ?, ?, ?)");
+        Stmt s(db_, abouts ? "INSERT INTO axis (sheet_id, axis, idx, size, style_id, title, about) VALUES (?, ?, ?, ?, ?, ?, ?)" : "INSERT INTO axis (sheet_id, axis, idx, size, style_id, title) VALUES (?, ?, ?, ?, ?, ?)");
         for (int k = 0; k < 2; ++k) {
             const auto &sizes = k ? sh->colSize : sh->rowSize, &styles = k ? sh->colStyle : sh->rowStyle;
             std::map<int, std::pair<int, int>> m;
             for (auto [i, v] : sizes) m[i] = {v, 0};
             for (auto [i, v] : styles) { auto [it, fresh] = m.try_emplace(i, -1, 0); it->second.second = v; }
             if (k) for (auto& [i, t] : sh->colTitle) m.try_emplace(i, -1, 0);
+            if (k) for (auto& [i, t] : sh->colAbout) m.try_emplace(i, -1, 0);
             for (auto& [i, v] : m) {
                 s.bind(1, sh->id); s.bind(2, std::string(k ? "col" : "row")); s.bind(3, i);
                 if (v.first >= 0) s.bind(4, v.first);
                 if (v.second) s.bind(5, v.second);
                 if (k) if (const auto t = sh->colTitle.find(i); t != sh->colTitle.end()) s.bind(6, t->second);
+                if (k && abouts) if (const auto t = sh->colAbout.find(i); t != sh->colAbout.end()) s.bind(7, t->second);
                 if (!s.exec()) return fail();
             }
         }

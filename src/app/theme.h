@@ -17,3 +17,4 @@ QIcon appIcon();
 
 inline QString qs(const std::string& s) { return QString::fromUtf8(s.data(), int(s.size())); }
 inline std::string ss(const QString& s) { return s.toStdString(); }
+QString aboutTip(const std::string& about);  // a column's description, for a tooltip

@@ -10,6 +10,7 @@
 #include "arrange.h"
 #include "eval.h"
 #include "format.h"
+#include "profile.h"
 #include "workbook.h"
 #include "xlsx.h"
 
@@ -238,6 +239,39 @@ static void titles() {
     { Workbook v; OK(v.open(old, &err)); EQ(err, ""); OK(v.sheet(t.a)->colTitle.empty() && v.sheet(t.a)->colSize.at(1) == 150); v.setColumnTitle(t.a, 0, "New"); OK(v.flush(&err)); EQ(err, ""); }
     { Workbook v; OK(v.open(old, &err)); EQ(v.sheet(t.a)->colTitle.at(0), "New"); OK(v.sheet(t.a)->colSize.at(1) == 150); }
     fs::remove(old);
+}
+
+static void abouts() {
+    T t;
+    Workbook& w = t.wb;
+    auto all = [&](int s) { std::string o; for (auto& [c, n] : w.sheet(s)->colAbout) o += colName(c) + "=" + n + ";"; return o; };
+    t.set("B1", "5");
+    w.setColumnAbout(t.a, 1, "  In euros\r\nbefore\ttax\x01 "); w.setColumnAbout(t.a, 2, "Größe"); EQ(all(t.a), "B=In euros\nbefore tax;C=Größe;"); EQ(columnAbout(w, t.a, 2), "Größe"); EQ(columnAbout(w, t.a, 3), "");
+    w.undo(); EQ(all(t.a), "B=In euros\nbefore tax;"); w.redo(); w.setColumnAbout(t.a, 2, " Größe"); w.undo(); EQ(all(t.a), "B=In euros\nbefore tax;"); w.redo();  // the same again is no step
+    w.insertLines(t.a, false, 1, 1); EQ(all(t.a), "C=In euros\nbefore tax;D=Größe;"); w.deleteLines(t.a, false, 2, 1); EQ(all(t.a), "C=Größe;"); w.undo(); w.undo();
+    w.moveCells(t.a, {0, 1, kMaxRows - 1, 1}, t.b, 0, 0); EQ(all(t.b), "A=In euros\nbefore tax;"); EQ(all(t.a), "C=Größe;"); w.undo();
+    w.moveCells(t.a, {0, 1, 0, 1}, t.a, 0, 5); EQ(all(t.a), "B=In euros\nbefore tax;C=Größe;"); w.undo();
+    EQ(all(w.duplicateSheet(t.a)), "B=In euros\nbefore tax;C=Größe;"); w.undo();
+    std::string lots; for (int i = 0; i < kMaxAbout + 5; ++i) lots += "é";
+    EQ(std::to_string(toU32(cleanAbout(lots)).size()), std::to_string(kMaxAbout));
+    EQ(std::to_string(columnsInUse(w, t.a)), "3");
+    // Forms show it under the question, unless the question has its own words
+    const Form f = defaultForm(w, t.a); EQ(std::to_string(f.items.size()), "2"); EQ(questionHelp(w, t.a, f.items[1]), "Größe");
+    FormItem q = f.items[1]; q.help = "How big?"; EQ(questionHelp(w, t.a, q), "How big?");
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cells-tests";
+    fs::create_directories(dir);
+    const std::string p = (dir / "abouts.cells").string();
+    auto has = [&] { sqlite3* db = nullptr; bool y = false; if (sqlite3_open(p.c_str(), &db) == SQLITE_OK) y = sqlite3_exec(db, "SELECT about FROM axis LIMIT 0", nullptr, nullptr, nullptr) == SQLITE_OK; sqlite3_close(db); return y; };
+    std::string err;
+    fs::remove(p);
+    { Workbook v; const int s = v.order().empty() ? v.addSheet("One") : v.order()[0]; v.setColumnTitle(s, 0, "Name"); OK(v.create(p, &err)); EQ(err, ""); }
+    OK(!has());  // the place for descriptions comes with the first one, as in a file from an older version
+    { Workbook v; OK(v.open(p, &err)); const int s = v.order()[0]; EQ(v.sheet(s)->colTitle.at(0), "Name"); v.setColumnAbout(s, 0, "Who\nor what"); v.setColumnAbout(s, 4, "Later"); OK(v.flush(&err)); EQ(err, ""); }
+    OK(has());
+    { Workbook v; OK(v.open(p, &err)); const int s = v.order()[0]; EQ(v.sheet(s)->colAbout.at(0), "Who\nor what"); EQ(v.sheet(s)->colAbout.at(4), "Later"); EQ(v.sheet(s)->colTitle.at(0), "Name"); v.setColumnAbout(s, 0, ""); OK(v.flush(&err)); }
+    { Workbook v; OK(v.open(p, &err)); EQ(std::to_string(v.sheet(v.order()[0])->colAbout.size()), "1"); }
+    fs::remove(p);
 }
 
 static void views() {
@@ -1000,8 +1034,35 @@ static void charts() {
       Workbook v; OK(v.open(c, &err)); OK(v.interfaces() == w.interfaces()); }
 }
 
+// The person's own file
+static void profiles() {
+    namespace fs = std::filesystem;
+    const std::string dir = (fs::temp_directory_path() / "cells_profile_test").string(), p = dir + "/profile.db";
+    fs::remove_all(dir); fs::create_directories(dir);
+    Profile who; Settings s; std::string err;
+    OK(readProfile(p, who, s, &err)); OK(who.empty() && s.empty() && !fs::exists(p));
+    OK(saveProfile(p, nullptr, {{"view.zoom", "125"}, {"view.theme", "2"}}, &err)); EQ(err, "");
+    OK((fs::status(p).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+    Profile me; me.name = "Zo\xC3\xAB O'Hara"; me.email = "zoe@example.com"; me.avatar = std::make_shared<const std::string>(std::string("\x89PNG\0\1", 6));
+    OK(saveProfile(p, &me, {}, &err)); OK(saveProfile(p, nullptr, {{"view.zoom", "90"}}, &err));
+    OK(readProfile(p, who, s, &err)); EQ(who.name, me.name); EQ(who.email, me.email); OK(who.avatar && *who.avatar == *me.avatar); EQ(s["view.zoom"] + " " + s["view.theme"], "90 2");
+    me.avatar.reset(); OK(saveProfile(p, &me, {}, &err)); OK(readProfile(p, who, s, &err)); OK(!who.avatar); EQ(std::to_string(s.size()), "2");
+    { Workbook w; w.addSheet("A"); OK(!w.open(p, &err)); EQ(err, "This isn't a Cells workbook."); }
+    // Files that are something else are left alone
+    const std::string other = dir + "/other.db", text = dir + "/text.db";
+    { sqlite3* db = nullptr; sqlite3_open(other.c_str(), &db); sqlite3_exec(db, "CREATE TABLE x (a)", nullptr, nullptr, nullptr); sqlite3_close(db); }
+    if (FILE* f = std::fopen(text.c_str(), "w")) { for (int i = 0; i < 200; ++i) std::fputs("not a database ", f); std::fclose(f); }
+    for (auto& f : {other, text}) {
+        const auto size = fs::file_size(f);
+        OK(!readProfile(f, who, s, &err)); EQ(err, "The file profile.db in that folder isn't a Cells profile."); err.clear();
+        OK(!saveProfile(f, &me, {}, &err)); EQ(err, "The file profile.db in that folder isn't a Cells profile."); OK(fs::file_size(f) == size);
+    }
+    OK(!saveProfile(dir + "/none/profile.db", &me, {}, &err));
+    fs::remove_all(dir);
+}
+
 int main(int argc, char**) {
-    operators(); functions(); formats(); blocks(); workbook(); titles(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); scripts(); borders(); files(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
+    operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); scripts(); borders(); files(); profiles(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) speed();
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

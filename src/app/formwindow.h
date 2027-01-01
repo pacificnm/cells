@@ -137,7 +137,7 @@ private:
     int row_ = -1;             // the one that was added last
     uint64_t step_ = 0;        // the undo step that the design is saved in
     std::map<int, cells::ColumnType> types_;  // when the page was made
-    std::map<int, std::string> titles_;
+    std::map<int, std::string> titles_, abouts_;
     cells::Answers answers_, start_;
     std::vector<Field> fields_;
     std::vector<char> shown_;

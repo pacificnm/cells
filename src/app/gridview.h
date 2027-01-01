@@ -110,6 +110,7 @@ signals:
     void linesDrawn(const std::vector<cells::Range>& block, int side);
     void ticked(int row, int col);        // a check box was clicked
     void typeRequested(int col);
+    void aboutRequested(int col);  // its description
     void formRequested();
     void formMenuRequested(const QPoint& global);
     void zoomRequested(double z);
@@ -181,6 +182,7 @@ private:
     std::vector<Tag> tagsIn(const QFontMetrics& fm, const cells::ColumnType& t, int r, int c, const QRect& box) const;
     const Tag* linkedTag(const QPoint& p, Tag& out) const;
     QRect primaryIcon(int c) const;
+    QRect aboutIcon(int c) const;  // for a column with a description
     QFont fontFor(const cells::Style& s) const;
     int edge(int r, int c, int dr, int dc) const;  // where Ctrl+arrow goes
     int borderAt(const QPoint& p, bool rows) const;  // the line whose edge is under the mouse, or -1

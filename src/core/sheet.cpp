@@ -77,7 +77,7 @@ void Sheet::diff(const Sheet& a, const Sheet& b, const std::function<void(int, i
     }
 }
 bool Sheet::sameLayout(const Sheet& o) const {
-    return rowSize == o.rowSize && colSize == o.colSize && rowStyle == o.rowStyle && colStyle == o.colStyle && colTitle == o.colTitle && colType == o.colType && primary == o.primary &&
+    return rowSize == o.rowSize && colSize == o.colSize && rowStyle == o.rowStyle && colStyle == o.colStyle && colTitle == o.colTitle && colAbout == o.colAbout && colType == o.colType && primary == o.primary &&
            freezeRows == o.freezeRows && freezeCols == o.freezeCols && nameRows == o.nameRows && view == o.view && forms == o.forms;
 }
 template <class V> static void shiftMap(std::map<int, V>& m, int at, int count, int limit) {
@@ -117,13 +117,14 @@ void Sheet::shift(bool rows, int at, int count) {
         }
     } else {
         if (count > 0 && at <= primary) {  // an empty first column stays the primary one
-            bool used = primary > 0 || colTitle.count(0) || colType.count(0);
+            bool used = primary > 0 || colTitle.count(0) || colAbout.count(0) || colType.count(0);
             if (!used) each({0, 0, kMaxRows - 1, 0}, [&](int, int, const Cell& x) { used = used || !x.value.isBlank() || x.formula; });
             if (used) primary = std::min(primary + count, kMaxCols - 1);
         } else if (count < 0 && at <= primary) primary = primary < at - count ? 0 : primary + count;
         shiftMap(colSize, at, count, kMaxCols);
         shiftMap(colStyle, at, count, kMaxCols);
         shiftMap(colTitle, at, count, kMaxCols);
+        shiftMap(colAbout, at, count, kMaxCols);
         shiftMap(colType, at, count, kMaxCols);
         const auto to = [&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; };
         view.remap(to);

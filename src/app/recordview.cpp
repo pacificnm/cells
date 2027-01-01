@@ -5,6 +5,7 @@
 #include <QKeyEvent>
 #include <QPointer>
 #include <QToolButton>
+#include <QToolTip>
 
 #include "arrange.h"
 #include "celleditors.h"
@@ -91,7 +92,7 @@ void RecordView::sync() {
     const Sheet* s = wb_->sheet(sheet_);
     if (!s) { clear(); return; }
     bool same = primary_ == s->primary;
-    for (auto& f : fields_) same = same && f.type == formType(*wb_, sheet_, f.col) && f.edits == canChange(f.col) && f.title == columnTitle(*wb_, sheet_, f.col);
+    for (auto& f : fields_) same = same && f.type == formType(*wb_, sheet_, f.col) && f.edits == canChange(f.col) && f.title == columnTitle(*wb_, sheet_, f.col) && f.about == columnAbout(*wb_, sheet_, f.col);
     if (!same) { build(); return; }
     for (auto& f : fields_) {
         f.load();
@@ -124,6 +125,7 @@ void RecordView::build() {
         f.type = formType(*wb_, sheet_, col);
         f.edits = canChange(col);
         f.title = columnTitle(*wb_, sheet_, col);
+        f.about = columnAbout(*wb_, sheet_, col);
         f.error = words({}, "formError");
         const bool plain = f.type.kind == Kind::Any || f.type.kind == Kind::Text;
         auto* all = new QWidget;
@@ -140,7 +142,25 @@ void RecordView::build() {
             }
         } else {
             auto* l = words(f.title.empty() ? tr("Column %1").arg(qs(colName(col))) : qs(f.title), "recordLabel");
-            c->addWidget(l);
+            if (f.about.empty()) c->addWidget(l);
+            else {
+                auto* b = small("info", aboutTip(f.about));
+                b->setObjectName(QString("about%1").arg(col));
+                b->setAccessibleName(tr("Description"));
+                b->setAccessibleDescription(qs(f.about));
+                b->setFocusPolicy(Qt::NoFocus);
+                b->setIconSize({14, 14});
+                b->setStyleSheet("padding: 0; margin: 0;");
+                b->setFixedSize(18, l->sizeHint().height());
+                connect(b, &QToolButton::clicked, b, [b] { QToolTip::showText(QCursor::pos(), b->toolTip(), b); });
+                auto* h = new QHBoxLayout;
+                h->setContentsMargins(0, 0, 0, 0);
+                h->setSpacing(2);
+                h->addWidget(l);
+                h->addWidget(b);
+                h->addStretch();
+                c->addLayout(h);
+            }
             w = f.edits ? editor(f, false) : reader(f);
             if (edits_ && !f.edits) w->setToolTip(tr("A formula works this out"));
         }
@@ -232,7 +252,7 @@ QWidget* RecordView::editor(Field& f, bool heading) {
     const int col = f.col;
     const ColumnType t = f.type;
     const QString title = f.title.empty() ? tr("Column %1").arg(qs(colName(col))) : qs(f.title);
-    auto named = [&](QWidget* w) { w->setObjectName(QString("field%1").arg(col)); w->setAccessibleName(title); return w; };
+    auto named = [&](QWidget* w) { w->setObjectName(QString("field%1").arg(col)); w->setAccessibleName(title); w->setAccessibleDescription(qs(f.about)); return w; };
     if (t.kind == Kind::Checkbox) {
         auto* b = new QCheckBox(tr("Yes"));
         f.load = [this, b, col] { const Value& v = wb_->valueAt(sheet_, row_, col); const QSignalBlocker q(b); b->setChecked(v.isBool() && v.boolean()); };
