@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "interface.h"
+#include "report.h"
 #include "script.h"
 #include "sheet.h"
 
@@ -110,6 +111,8 @@ public:
     void setForms(int sheet, std::vector<Form> forms);
     const Interfaces& interfaces() const { return faces_; }
     void setInterfaces(Interfaces all);
+    const Reports& reports() const { return reports_; }
+    void setReports(Reports all);  // pages lose those that are gone
     void insertLines(int sheet, bool rows, int at, int count);
     void deleteLines(int sheet, bool rows, int at, int count);
     // Moves columns that are next to each other, with all that belongs to them, so that the first becomes column `to`. What
@@ -182,6 +185,7 @@ private:
         std::vector<int> orderBefore, orderAfter;
         std::vector<Script> scriptsBefore, scriptsAfter;
         Interfaces facesBefore, facesAfter;
+        Reports reportsBefore, reportsAfter;
         int focus = 0;
         uint64_t id = 0;
     };
@@ -232,6 +236,7 @@ private:
     std::unordered_map<std::string, int> styleIds_;
     std::vector<Script> scripts_, library_;
     Interfaces faces_;
+    Reports reports_;
     bool allowed_ = true;
 
     mutable std::unordered_map<int, std::shared_ptr<const Names>> names_;  // worked out when needed

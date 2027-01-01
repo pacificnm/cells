@@ -240,6 +240,7 @@ void Workbook::begin() {
     step_.orderBefore = order_;
     step_.scriptsBefore = scripts_;
     step_.facesBefore = faces_;
+    step_.reportsBefore = reports_;
 }
 Sheet* Workbook::touch(int id) {
     const auto i = sheets_.find(id);
@@ -258,7 +259,7 @@ void Workbook::commit() {
     bool layout = false;
     for (auto& [id, snap] : s.sheets) before[id] = snap.before;
     const bool structure = order_ != s.orderBefore;
-    const bool scripts = scripts_ != s.scriptsBefore, faces = !(faces_ == s.facesBefore);
+    const bool scripts = scripts_ != s.scriptsBefore, faces = !(faces_ == s.facesBefore) || !(reports_ == s.reportsBefore);
     bool renamed = false, cells = false;
     for (auto& [id, snap] : s.sheets) {
         const Sheet* now = sheet(id);
@@ -274,6 +275,7 @@ void Workbook::commit() {
     s.orderAfter = order_;
     s.scriptsAfter = scripts_;
     s.facesAfter = faces_;
+    s.reportsAfter = reports_;
     for (auto& [id, snap] : s.sheets) if (!s.focus || sheet(id)) s.focus = id;
     s.id = ++stepId_;
     undo_.push_back(std::move(s));
@@ -298,6 +300,7 @@ int Workbook::apply(const Step& s, bool forward) {
     order_ = forward ? s.orderAfter : s.orderBefore;
     if (s.scriptsBefore != s.scriptsAfter) { scripts_ = forward ? s.scriptsAfter : s.scriptsBefore; reloadScripts(); }
     faces_ = forward ? s.facesAfter : s.facesBefore;
+    reports_ = forward ? s.reportsAfter : s.reportsBefore;
     settle(before, structure);
     save();
     return s.focus && sheet(s.focus) ? s.focus : s.sheets.empty() && !structure ? 0 : order_.front();
@@ -320,6 +323,7 @@ void Workbook::joinLast() {
     s.orderAfter = std::move(last.orderAfter);
     s.scriptsAfter = std::move(last.scriptsAfter);
     s.facesAfter = std::move(last.facesAfter);
+    s.reportsAfter = std::move(last.reportsAfter);
     s.focus = last.focus;
     s.id = last.id;
 }
@@ -1169,6 +1173,7 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
     if (t.kind == Kind::Date || t.numeric()) restyle(id, {0, col, kMaxRows - 1, col}, [&](Style& x) { x.format = t.format; });
     if (!names.empty()) for (auto& c : s->view.colors) if (c.col == col) if (const auto n = names.find(c.value); n != names.end()) c.value = lower(n->second);
     if (!names.empty()) for (auto& f : s->forms) f.rename(col, names);
+    if (!names.empty()) reports_.renameOptions(id, col, names);
     if (!names.empty()) for (auto& f : faces_) for (auto& p : f.pages) {
         if (p.sheet == id) { renameOptions(p.filter, col, names); for (auto& x : p.items) renameOptions(x.when, col, names); }
         for (auto& x : p.items) if (x.type == PageItem::Plot && x.chart.sheet == id) renameOptions(x.chart.filter, col, names);
@@ -1194,13 +1199,24 @@ void Workbook::setForms(int id, std::vector<Form> forms) {
     if (Sheet* s = touch(id)) s->forms = std::move(forms);
     commit();
 }
+static void dropReports(Interfaces& all, const Reports& r) {
+    for (auto& f : all) for (auto& p : f.pages) std::erase_if(p.items, [&](const PageItem& x) { return x.type == PageItem::Show && !r.find(x.report); });
+}
+void Workbook::setReports(Reports all) {
+    all.tidy();
+    begin();
+    reports_ = std::move(all);
+    dropReports(faces_, reports_);
+    commit();
+}
 void Workbook::setInterfaces(Interfaces all) {
+    dropReports(all, reports_);
     tidyInterfaces(all);
     begin();
     faces_ = std::move(all);
     commit();
 }
-void Workbook::remapPages(int id, const std::function<int(int)>& fn) { for (auto& f : faces_) for (auto& p : f.pages) p.remap(id, fn); }
+void Workbook::remapPages(int id, const std::function<int(int)>& fn) { reports_.remap(id, fn); for (auto& f : faces_) for (auto& p : f.pages) p.remap(id, fn); }
 void Workbook::setView(int id, View v) {
     auto fix = [](std::vector<Condition>& l) { std::erase_if(l, [](auto& c) { return c.col < 0 || c.col >= kMaxCols; }); };
     fix(v.conditions);
@@ -1242,7 +1258,7 @@ bool Workbook::moveColumns(int id, int from, int count, int to, int* changed) {
     if (changed) *changed = 0;
     if (!sheet(id) || count < 1 || from < 0 || to < 0 || from == to || from + count > kMaxCols || to + count > kMaxCols) return false;
     // Answers can only be compared after a whole step, so an open one that is still empty waits
-    const bool open = depth_ == 1 && step_.sheets.empty() && order_ == step_.orderBefore && scripts_ == step_.scriptsBefore && faces_ == step_.facesBefore;
+    const bool open = depth_ == 1 && step_.sheets.empty() && order_ == step_.orderBefore && scripts_ == step_.scriptsBefore && faces_ == step_.facesBefore && reports_ == step_.reportsBefore;
     const bool compare = changed && (!depth_ || open);
     if (compare) depth_ = 0;
     struct Again { Workbook* w; ~Again() { if (w) w->begin(); } } again{compare && open ? this : nullptr};

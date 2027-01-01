@@ -24,8 +24,8 @@ constexpr int kSpans = 5;
 
 struct PageItem {
     // Field and Section are for pages with rows. Group, Words, PageLink and WebLink are for overviews; a group has the
-    // links after it. Dashboards have Words and Plot.
-    enum Type : uint8_t { Field, Section, Group, Words, PageLink, WebLink, Plot };
+    // links after it. Dashboards have Words, Show, which is a report sheet, and Plot, a chart from before there were any.
+    enum Type : uint8_t { Field, Section, Group, Words, PageLink, WebLink, Plot, Show };
     Type type = Field;
     int col = 0;         // of a field
     int page = 0;        // of a link to a page
@@ -34,6 +34,7 @@ struct PageItem {
     std::string url;
     bool side = false;   // groups: in the column at the right. Sections: names of fields to the left of the values
     Chart chart{};       // of a Plot
+    int report = 0, wide = 6, tall = 1;  // of a Show: its report sheet, twelfths of the page, and 0 small to 2 large
     int color = -1;      // sections, groups and words: 0xRRGGBB behind them and what follows, or none
     // On details pages, as in a form
     bool beside = false; // fields: on the same line as the one before
@@ -44,7 +45,7 @@ struct PageItem {
     bool heads() const { return type == Section || type == Group || type == Words; }  // starts a part of the page
     bool operator==(const PageItem&) const = default;
 };
-constexpr int kItemTypes = 7;
+constexpr int kItemTypes = 8;
 
 struct Page {
     int id = 0;

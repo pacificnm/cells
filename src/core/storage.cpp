@@ -131,11 +131,34 @@ CREATE TABLE IF NOT EXISTS interface_item_rule (
 )";
 // Files from before 0.17 have no charts, and so no filters for them.
 bool hasChartRules(sqlite3* db) { Stmt r(db, "SELECT op FROM interface_item_rule LIMIT 0"); return r.s; }
-const char* const kItemNames[kItemTypes] = {"field", "section", "group", "text", "page", "link", "chart"};
+const char* const kItemNames[kItemTypes] = {"field", "section", "group", "text", "page", "link", "chart", "report"};
+const char* const kReports = R"(
+CREATE TABLE IF NOT EXISTS report_field (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, sheet_id INTEGER NOT NULL, name TEXT NOT NULL, formula TEXT NOT NULL, format TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS report (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, sheet_id INTEGER NOT NULL, json TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS report_pill (
+  report_id INTEGER NOT NULL REFERENCES report(id) ON DELETE CASCADE, shelf TEXT NOT NULL, seq INTEGER NOT NULL,
+  col INTEGER, field INTEGER, json TEXT NOT NULL,
+  PRIMARY KEY (report_id, shelf, seq)) STRICT, WITHOUT ROWID;
+)";
+// Files from before 0.26 have no reports.
+bool hasReports(sqlite3* db) { Stmt f(db, "SELECT formula FROM report_field LIMIT 0"), r(db, "SELECT json FROM report LIMIT 0"), p(db, "SELECT json FROM report_pill LIMIT 0"); return f.s && r.s && p.s; }
+std::string reportJson(const Report& r) {
+    return "{\"name\":" + jsonString(r.name) + ",\"about\":" + jsonString(r.about) + ",\"mark\":\"" + markName(r.mark) + "\",\"stack\":" + std::to_string(int(r.stack)) + ",\"numbers\":" + (r.numbers ? "true" : "false") + ",\"tone\":" + std::to_string(r.tone) + ",\"target\":" + jsonString(r.target) + "}";
+}
+std::string pillJson(const Pill& p, const ReportFilter* f) {
+    std::string o = std::string("{\"total\":") + (p.total ? "true" : "false") + ",\"calc\":\"" + calcName(p.calc) + "\",\"step\":" + std::to_string(int(p.step)) + ",\"ranges\":" + (p.ranges ? "true" : "false") + ",\"order\":" + std::to_string(int(p.order)) + ",\"most\":" + std::to_string(p.most);
+    if (f) {
+        std::string v;
+        for (auto& x : f->values) v += x + "\n";
+        o += ",\"values\":" + jsonString(v) + ",\"exclude\":" + (f->exclude ? "true" : "false") + ",\"least\":" + jsonString(f->least) + ",\"largest\":" + jsonString(f->most) + ",\"shown\":" + (f->shown ? "true" : "false");
+    }
+    return o + "}";
+}
 std::string itemJson(const PageItem& x) {
     std::string o = "{\"title\":" + jsonString(x.title) + ",\"text\":" + jsonString(x.text);
     auto n = [&](const char* k, int v) { o += ",\"" + std::string(k) + "\":" + std::to_string(v); };
     auto b = [&](const char* k, bool v) { o += ",\"" + std::string(k) + "\":" + (v ? "true" : "false"); };
+    if (x.type == PageItem::Show) { n("wide", x.wide); n("tall", x.tall); return o + "}"; }
     if (x.type != PageItem::Plot) { o += ",\"url\":" + jsonString(x.url); b("side", x.side); if (x.color >= 0) n("color", x.color); if (x.beside) b("beside", true); if (x.size != 1) n("size", x.size); if (x.locked) b("locked", true); return o + "}"; }
     const Chart& c = x.chart;
     o += ",\"chart\":" + jsonString(chartKindName(c.kind)) + ",\"show\":" + jsonString(measuresText(c.measures)) + ",\"target\":" + jsonString(c.target);
@@ -358,6 +381,47 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             else if (const auto g = sets.find({int(r.num(0)), r.num(1), r.num(2), r.num(5)}); g != sets.end()) x.when.sets[g->second].conditions.push_back(c);
         }
     }
+    if (hasReports(db_)) {
+        Reports& all = wb.reports_;
+        auto id = [](int64_t n) { return n > 0 && n < 1000000000; };
+        Stmt f(db_, "SELECT id, sheet_id, name, formula, format FROM report_field ORDER BY seq, id");
+        while (f.step()) if (id(f.num(0)) && id(f.num(1)) && all.fields.size() < size_t(kMaxCalcFields)) all.fields.push_back({int(f.num(0)), int(f.num(1)), f.text(2).substr(0, 1000), f.text(3).substr(0, 20000), f.text(4).substr(0, 255)});
+        Stmt r(db_, "SELECT id, sheet_id, json FROM report ORDER BY seq, id");
+        std::map<int64_t, size_t> at;
+        while (r.step()) if (id(r.num(0)) && all.sheets.size() < size_t(kMaxReports)) {
+            auto m = parseFlatJson(r.text(2));
+            Report x;
+            x.id = int(r.num(0)); x.sheet = int(std::clamp<int64_t>(r.num(1), 0, 1000000000)); x.name = m["name"]; x.about = m["about"]; x.target = m["target"];
+            markFromName(m["mark"], x.mark);
+            x.stack = Stack(std::clamp(std::atoi(m["stack"].c_str()), 0, kStacks - 1));
+            x.numbers = m["numbers"] != "false"; x.tone = std::atoi(m["tone"].c_str());
+            at[r.num(0)] = all.sheets.size();
+            all.sheets.push_back(std::move(x));
+        }
+        Stmt p(db_, "SELECT report_id, shelf, col, field, json FROM report_pill ORDER BY report_id, shelf, seq");
+        while (p.step()) {
+            const auto i = at.find(p.num(0));
+            if (i == at.end()) continue;
+            Report& to = all.sheets[i->second];
+            auto m = parseFlatJson(p.text(4));
+            auto num = [&](const char* k, int most) { return std::clamp(std::atoi(m[k].c_str()), 0, most); };
+            Pill x;
+            x.col = p.null(2) ? -1 : int(std::clamp<int64_t>(p.num(2), -1, kMaxCols));
+            x.field = p.null(3) ? 0 : int(std::clamp<int64_t>(p.num(3), 0, 1000000000));
+            x.total = m["total"] == "true"; x.ranges = m["ranges"] == "true";
+            calcFromName(m["calc"], x.calc);
+            x.step = DateStep(num("step", kDateSteps - 1)); x.order = ChartOrder(num("order", kChartOrders - 1)); x.most = num("most", 1000);
+            for (int s = 0; s < kShelves; ++s) if (p.text(1) == shelfName(Shelf(s))) {
+                if (auto* l = to.pills(Shelf(s))) { l->push_back(x); break; }
+                ReportFilter f;
+                f.field = x; f.exclude = m["exclude"] == "true"; f.shown = m["shown"] == "true"; f.least = m["least"]; f.most = m["largest"];
+                const std::string v = m["values"];
+                for (size_t a = 0, e; (e = v.find('\n', a)) != v.npos; a = e + 1) f.values.push_back(v.substr(a, e - a));
+                to.filters.push_back(std::move(f));
+            }
+        }
+        all.tidy();
+    }
     std::map<int, int> columns;  // of fields, on pages that don't have lines yet
     if (hasFaces(db_)) {
         std::map<int64_t, size_t> places;
@@ -404,6 +468,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             i.page = i.type == PageItem::PageLink ? int(std::clamp<int64_t>(x.num(3), 0, 1000000000)) : 0;
             auto m = parseFlatJson(x.text(4));
             if (i.type == PageItem::Plot) { i.chart.sheet = int(std::clamp<int64_t>(x.num(3), 0, 1000001)); readChart(m, i.chart); plots[{x.num(0), x.num(5)}] = p->items.size(); }
+            if (i.type == PageItem::Show) { i.report = int(std::clamp<int64_t>(x.num(3), 0, 1000000000)); i.wide = std::atoi(m["wide"].c_str()); i.tall = std::atoi(m["tall"].c_str()); }
             i.title = m["title"]; i.text = m["text"]; i.url = m["url"]; i.side = m["side"] == "true";
             if (i.heads() && m.count("color")) i.color = std::clamp(std::atoi(m["color"].c_str()), -1, 0xFFFFFF);
             i.beside = m["beside"] == "true"; i.locked = m["locked"] == "true";
@@ -553,6 +618,7 @@ void Storage::remember(const Workbook& wb) {
     savedOrder_ = wb.order_;
     savedScripts_ = wb.scripts_;
     savedFaces_ = wb.faces_;
+    savedReports_ = wb.reports_;
     savedStyles_ = wb.styles_.size();
 }
 
@@ -591,7 +657,8 @@ void Storage::save(const Workbook& wb) {
         j.faces = wb.faces_;
         for (auto& f : wb.faces_) for (auto& p : f.pages) if (const Page* was = findPage(savedFaces_, p.id); !was || !(*was == p)) j.pages.push_back(p.id);
     }
-    if (!j.faces && j.cells.empty() && j.layouts.empty() && !tabs && j.removed.empty() && j.styles.empty() && !j.scripts && j.logs.empty()) return;
+    if (!(wb.reports_ == savedReports_)) j.reports = wb.reports_;
+    if (!j.faces && !j.reports && j.cells.empty() && j.layouts.empty() && !tabs && j.removed.empty() && j.styles.empty() && !j.scripts && j.logs.empty()) return;
     remember(wb);
     { std::lock_guard g(mu_); jobs_.push_back(std::move(j)); }
     wake_.notify_all();
@@ -827,6 +894,7 @@ bool Storage::write(const Job& j, std::string& error) {
                     if (x.type == PageItem::Field) q.bind(4, x.col);
                     if (x.type == PageItem::PageLink) q.bind(5, x.page);
                     if (x.type == PageItem::Plot) q.bind(5, x.chart.sheet);
+                    if (x.type == PageItem::Show) q.bind(5, x.report);
                     q.bind(6, itemJson(x));
                     if (!q.exec()) return fail();
                 }
@@ -852,6 +920,28 @@ bool Storage::write(const Job& j, std::string& error) {
                 if (!rules(p.filter, r, -1)) return fail();
                 for (int m = 0; m < int(p.items.size()); ++m) if (const PageItem& x = p.items[m]; !rules(x.type == PageItem::Plot ? x.chart.filter : x.when, h, m)) return fail();
             }
+        }
+    }
+    if (j.reports) {
+        if (!hasReports(db_) && !sql(db_, kReports)) return fail();
+        if (!sql(db_, "DELETE FROM report_field") || !sql(db_, "DELETE FROM report_pill") || !sql(db_, "DELETE FROM report")) return fail();
+        Stmt f(db_, "INSERT INTO report_field (id, seq, sheet_id, name, formula, format) VALUES (?, ?, ?, ?, ?, ?)");
+        Stmt r(db_, "INSERT INTO report (id, seq, sheet_id, json) VALUES (?, ?, ?, ?)");
+        Stmt p(db_, "INSERT INTO report_pill (report_id, shelf, seq, col, field, json) VALUES (?, ?, ?, ?, ?, ?)");
+        int n = 0;
+        for (auto& x : j.reports->fields) { f.bind(1, x.id); f.bind(2, n++); f.bind(3, x.sheet); f.bind(4, x.name); f.bind(5, x.formula); f.bind(6, x.format); if (!f.exec()) return fail(); }
+        for (auto& x : j.reports->sheets) {
+            r.bind(1, x.id); r.bind(2, n++); r.bind(3, x.sheet); r.bind(4, reportJson(x));
+            if (!r.exec()) return fail();
+            auto put = [&](Shelf s, int seq, const Pill& q, const ReportFilter* of) {
+                p.bind(1, x.id); p.bind(2, std::string(shelfName(s))); p.bind(3, seq);
+                if (q.col >= 0) p.bind(4, q.col);
+                if (q.field) p.bind(5, q.field);
+                p.bind(6, pillJson(q, of));
+                return p.exec();
+            };
+            for (int s = 0; s < int(Shelf::Filters); ++s) { const auto& l = *x.pills(Shelf(s)); for (size_t i = 0; i < l.size(); ++i) if (!put(Shelf(s), int(i), l[i], nullptr)) return fail(); }
+            for (size_t i = 0; i < x.filters.size(); ++i) if (!put(Shelf::Filters, int(i), x.filters[i].field, &x.filters[i])) return fail();
         }
     }
     if (j.names) {

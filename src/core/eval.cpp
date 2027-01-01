@@ -835,6 +835,29 @@ Value evaluate(Workbook& wb, int sheet, int row, int col, const ExprPtr& e, std:
         return v.isBlank() ? Value::number(0) : v;
     } catch (const Stop& s) { return s.v; }
 }
+std::vector<Value> evaluateRows(Workbook& wb, int sheet, const ExprPtr& e, const std::vector<std::string>& names, const std::vector<std::shared_ptr<Matrix>>& columns, int rows) {
+    Eval ev{&wb, sheet};
+    std::vector<Value> out(rows);
+    for (auto& n : names) ev.vars.emplace_back(n, Op());
+    const size_t own = names.size();
+    for (int r = 0; r < rows; ++r) {
+        for (size_t i = 0; i < own; ++i) ev.vars[i].second.v = columns[i]->v[r];
+        try { out[r] = ev.single(ev.eval(*e)); } catch (const Stop& s) { out[r] = s.v; }
+        ev.vars.resize(own);
+    }
+    return out;
+}
+Value evaluateTotal(Workbook& wb, int sheet, const ExprPtr& e, const std::vector<std::string>& names, const std::vector<std::shared_ptr<Matrix>>& columns) {
+    Eval ev{&wb, sheet};
+    for (size_t i = 0; i < names.size(); ++i) {
+        Op o;
+        o.kind = Op::Arr;
+        o.m = columns[i];
+        if (o.m->v.size() == 1 && o.m->cols == 1 && o.m->rows == 0) { o.kind = Op::Val; o.v = o.m->v[0]; }  // a single value
+        ev.vars.emplace_back(names[i], std::move(o));
+    }
+    try { return ev.single(ev.eval(*e)); } catch (const Stop& s) { return s.v; }
+}
 Value callBuiltin(const std::string& name, const std::vector<Matrix>& args) {
     const Entry* f = findEntry(upper(name));
     if (!f) return Value::error(Err::Name, "There's no built-in function called " + name);

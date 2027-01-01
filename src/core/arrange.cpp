@@ -382,6 +382,26 @@ const std::vector<Calc>& calcsFor(ColumnKind k) {
     static const std::vector<Calc> text = {Calc::Filled, Calc::Blank, Calc::Unique, Calc::PercentFilled, Calc::PercentBlank};
     return k == ColumnKind::Number ? number : k == ColumnKind::Date ? date : k == ColumnKind::Bool ? yes : text;
 }
+double statistic(std::vector<double>& x, Calc calc) {
+    const double sum = std::accumulate(x.begin(), x.end(), 0.0), mean = sum / double(x.size());
+    double r = 0;
+    switch (calc) {
+        case Calc::Sum: r = sum; break;
+        case Calc::Average: r = mean; break;
+        case Calc::Median: {
+            const size_t m = x.size() / 2;
+            std::nth_element(x.begin(), x.begin() + m, x.end());
+            r = x[m];
+            if (x.size() % 2 == 0) r = (r + *std::max_element(x.begin(), x.begin() + m)) / 2;
+            break;
+        }
+        case Calc::Min: r = *std::min_element(x.begin(), x.end()); break;
+        case Calc::Max: r = *std::max_element(x.begin(), x.end()); break;
+        case Calc::Spread: r = *std::max_element(x.begin(), x.end()) - *std::min_element(x.begin(), x.end()); break;
+        default: { double d = 0; for (double v : x) d += (v - mean) * (v - mean); r = std::sqrt(d / double(x.size() - 1)); }
+    }
+    return r;
+}
 CalcResult calculate(const Workbook& wb, int id, const int* rows, int count, int col, Calc calc) {
     CalcResult out;
     const Sheet* s = wb.sheet(id);
@@ -420,23 +440,7 @@ CalcResult calculate(const Workbook& wb, int id, const int* rows, int count, int
         x.push_back(v.num());
     }
     if (x.empty() || (calc == Calc::Deviation && x.size() < 2)) return out;
-    const double sum = std::accumulate(x.begin(), x.end(), 0.0), mean = sum / double(x.size());
-    double r = 0;
-    switch (calc) {
-        case Calc::Sum: r = sum; break;
-        case Calc::Average: r = mean; break;
-        case Calc::Median: {
-            const size_t m = x.size() / 2;
-            std::nth_element(x.begin(), x.begin() + m, x.end());
-            r = x[m];
-            if (x.size() % 2 == 0) r = (r + *std::max_element(x.begin(), x.begin() + m)) / 2;
-            break;
-        }
-        case Calc::Min: r = *std::min_element(x.begin(), x.end()); break;
-        case Calc::Max: r = *std::max_element(x.begin(), x.end()); break;
-        case Calc::Spread: r = *std::max_element(x.begin(), x.end()) - *std::min_element(x.begin(), x.end()); break;
-        default: { double d = 0; for (double v : x) d += (v - mean) * (v - mean); r = std::sqrt(d / double(x.size() - 1)); }
-    }
+    double r = statistic(x, calc);
     if (!std::isfinite(r)) { out.error = "#NUM!"; return out; }
     // It looks like the numbers it comes from, with decimals where whole numbers give a fraction
     std::string f = wb.formatAt(*s, first, col);

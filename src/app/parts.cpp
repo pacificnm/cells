@@ -7,12 +7,15 @@
 #include <QHBoxLayout>
 #include <QImageReader>
 #include <QInputDialog>
+#include <QLocale>
+#include <QMenu>
 #include <QPainter>
 #include <QTextDocument>
 #include <QToolButton>
 #include <QUrl>
 #include <algorithm>
 
+#include "interface.h"
 #include "richtext.h"
 #include "theme.h"
 
@@ -155,4 +158,19 @@ QComboBox* Maker::back(const char* name, int now, std::function<void(int)> set) 
     auto* b = pick(QObject::tr("Background color"), name, names, have == colors.end() ? 0 : int(have - colors.begin()), [colors, set](int i) { set(colors[i]); });
     for (int k = 1; k < b->count(); ++k) b->setItemIcon(k, dot(colors[k], b->devicePixelRatioF()));
     return b;
+}
+void showRowsMenu(QWidget* parent, const Workbook& wb, int sheet, const QString& about, const std::vector<int>& rows, const QPoint& at, const std::function<void(int, int)>& go) {
+    auto* m = new QMenu(parent);
+    m->setObjectName("chartRows");
+    m->setAttribute(Qt::WA_DeleteOnClose);
+    auto cut = [parent](const QString& t) { return parent->fontMetrics().elidedText(QString(t).replace('\n', ' '), Qt::ElideRight, 340).replace('&', "&&"); };
+    m->addAction(cut(about))->setEnabled(false);
+    m->addAction(rows.size() == 1 ? QObject::tr("1 row. Choose it to see it in the sheet") : QObject::tr("%1 rows. Choose one to see it in the sheet").arg(QLocale(QLocale::English).toString(int(rows.size()))))->setEnabled(false);
+    m->addSeparator();
+    for (size_t i = 0; i < rows.size() && i < 20; ++i) {
+        const std::string n = rowName(wb, sheet, rows[i]);
+        QObject::connect(m->addAction(n.empty() ? QObject::tr("Row %1").arg(rows[i] + 1) : cut(qs(n))), &QAction::triggered, parent, [go, sheet, r = rows[i]] { go(sheet, r); });
+    }
+    if (rows.size() > 20) m->addAction(QObject::tr("And %1 more").arg(QLocale(QLocale::English).toString(int(rows.size()) - 20)))->setEnabled(false);
+    m->popup(at);
 }

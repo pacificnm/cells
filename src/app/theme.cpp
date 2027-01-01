@@ -53,8 +53,8 @@ void Theme::apply(int mode) {
     for (auto r : {QPalette::Text, QPalette::WindowText, QPalette::ButtonText}) p.setColor(QPalette::Disabled, r, g.dark ? QColor("#66717d") : QColor("#9aa4ae"));
     qApp->setPalette(p);
     QString css = R"(
-QMenuBar { background: @chrome; padding: 2px 6px; }
-QMenuBar::item { padding: 5px 5px; border-radius: 5px; background: transparent; }
+QMenuBar { background: @chrome; padding: 2px 4px; spacing: 1px; }
+QMenuBar::item { padding: 5px 4px; border-radius: 5px; background: transparent; }
 QMenuBar::item:selected { background: @hover; }
 QMenu { background: @bar; border: 1px solid @line; padding: 5px; }
 QMenu::item { padding: 6px 26px 6px 26px; border-radius: 4px; }
@@ -128,11 +128,11 @@ QListWidget::item:selected { background: @tint; color: @acc; }
 #formDrop { background: @acc; }
 RichEdit[formText="true"] { background: @bg; border: 1px solid @line; border-radius: 5px; }
 RichEdit[formText="true"]:focus { border-color: @acc; }
-#formView QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator, #formView QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @mute; background: @bg; }
-#formView QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator { border-radius: 4px; }
-#formView QRadioButton::indicator { border-radius: 8px; }
-#formView QCheckBox::indicator:checked, #interfaceView QCheckBox::indicator:checked, #newPage QCheckBox::indicator:checked { background: @acc; border-color: @acc; image: url(:/check-@mode.png); }
-#formView QRadioButton::indicator:checked { border: 5px solid @acc; width: 6px; height: 6px; }
+#formView QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator, #reportView QCheckBox::indicator, #formView QRadioButton::indicator, #filterDialog QRadioButton::indicator { width: 14px; height: 14px; border: 1px solid @mute; background: @bg; }
+#formView QCheckBox::indicator, #interfaceView QCheckBox::indicator, #newPage QCheckBox::indicator, #reportView QCheckBox::indicator { border-radius: 4px; }
+#formView QRadioButton::indicator, #filterDialog QRadioButton::indicator { border-radius: 8px; }
+#formView QCheckBox::indicator:checked, #interfaceView QCheckBox::indicator:checked, #newPage QCheckBox::indicator:checked, #reportView QCheckBox::indicator:checked { background: @acc; border-color: @acc; image: url(:/check-@mode.png); }
+#formView QRadioButton::indicator:checked, #filterDialog QRadioButton::indicator:checked { border: 5px solid @acc; width: 6px; height: 6px; }
 QListWidget::indicator { width: 14px; height: 14px; border: 1px solid @mute; border-radius: 4px; background: @bg; }
 QListWidget::indicator:checked { background: @acc; border-color: @acc; image: url(:/check-@mode.png); }
 QListWidget::indicator:disabled { border-color: @line; }
@@ -168,7 +168,32 @@ QLineEdit#recordTitle:focus { border-color: @acc; background: @bg; }
 #faceTray { background: transparent; border-top: 1px solid @line; }
 #faceItems, #faceColumns { background: transparent; border: 0; }
 #faceItems::item, #faceColumns::item { padding: 5px 6px; }
-#itemWords { background: @bg; border: 1px solid @line; border-radius: 5px; }
+#reportView { background: @bg; }
+#reportList, #reportFields { background: transparent; border: 0; outline: 0; }
+#reportList::item { padding: 5px 4px; border-radius: 5px; }
+#reportFields::item { padding: 3px 4px; border-radius: 5px; }
+#reportList::item:hover, #reportFields::item:hover { background: @hover; }
+#reportList::item:selected, #reportFields::item:selected { background: @tint; color: @acc; }
+#reportMarks { background: @bar; border-right: 1px solid @line; }
+#reportMarksIn { background: @bar; }
+QToolButton[tile="true"] { background: @bg; border: 1px solid @line; border-radius: 6px; padding: 6px 1px 4px 1px; }
+QToolButton[tile="true"]:hover { background: @hover; }
+QToolButton[tile="true"]:focus, QToolButton[tile="true"][over="true"] { border: 1px solid @acc; background: @tint; }
+#shelfRow { background: @bar; border: 1px solid @line; border-radius: 6px; }
+#reportFrame { background: @bar; border: 1px solid @line; border-radius: 6px; }
+#reportChart { background: transparent; border: 0; }
+#reportChart QScrollBar, #reportChart::corner { background: transparent; }
+#reportChart QScrollBar:vertical { width: 13px; margin: 8px 2px 8px 0; }
+#reportChart QScrollBar:horizontal { height: 13px; margin: 0 8px 2px 8px; }
+#reportTitle { font-size: 18px; font-weight: 700; background: transparent; border: 1px solid transparent; padding: 2px 4px; }
+#reportAbout { background: transparent; border: 1px solid transparent; padding: 1px 4px; }
+#reportTitle:hover, #reportAbout:hover { border-color: @line; }
+#reportTitle:focus, #reportAbout:focus { border-color: @acc; background: @bg; }
+#toDashboard::menu-indicator { image: none; }
+QToolButton[boardFilter="true"] { background: @bar; border: 1px solid @line; border-radius: 6px; padding: 5px 9px; }
+QToolButton[boardFilter="true"]:hover { background: @hover; }
+QToolButton[boardFilter="true"][on="true"] { border-color: @acc; color: @acc; }
+#itemWords, #calcFormula { background: @bg; border: 1px solid @line; border-radius: 5px; }
 #optionRows { background: transparent; }
 #columnNote { color: @neg; }
 #columnRules { font-weight: 600; }
