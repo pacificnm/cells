@@ -30,6 +30,18 @@ struct Script {
 class Workbook {
 public:
     Workbook();
+
+    // ---- columns that Cells fills in: when a row was added and last changed, and by whom ----
+    // Every sheet starts with these four. They stay to the right of everything else: writing into the first of them or past
+    // them moves them along. Rows are always recorded, also in a sheet without the columns.
+    static inline bool rowColumnsByDefault = true;
+    static inline std::string person;                 // whose name goes on a change
+    static inline int64_t (*clock)() = nullptr;       // for tests
+    bool rowColumns = rowColumnsByDefault;            // whether new sheets, and sheets from before 0.20, get them
+    int rowColumnsAt(int sheet) const;                // the first of those at the end, with nothing after them; or -1
+    void makeRoom(int sheet, int col);                // moves them past this column
+    int openColumn(int sheet, int col);               // where a new column goes when somebody asks for one after them
+    void addRowColumns(int sheet);                    // those that the sheet doesn't have
     ~Workbook();
     Workbook(const Workbook&) = delete;
     Workbook& operator=(const Workbook&) = delete;
@@ -150,7 +162,7 @@ public:
 
 private:
     friend class Storage;
-    struct Snap { std::shared_ptr<const Sheet> before, after; };
+    struct Snap { std::shared_ptr<const Sheet> before, after, base; };  // base: rows are recorded up to here
     struct Step {
         std::unordered_map<int, Snap> sheets;
         std::vector<int> orderBefore, orderAfter;
@@ -168,6 +180,12 @@ private:
 
     void remapPages(int sheet, const std::function<int(int)>& fn);  // columns of the sheet got new numbers
     Sheet* touch(int id);  // the live sheet, remembered for undo
+    struct Quiet { Workbook& w; explicit Quiet(Workbook& w); ~Quiet(); };  // what happens meanwhile isn't a change to the rows
+    void noteRows();   // records rows that changed
+    void fillRowColumns();
+    bool holdsRows(const Sheet& s, const Range& g) const;  // whether those columns have all that the rows hold
+    int lastNeeded(const Sheet& from, const Range& g, int sheet, int at) const;
+    void roomForSpills(const std::vector<int>& sheets);
     void fitTypes();  // changed cells follow the type of their column
     void followNames();  // links follow a row whose name changed
     Value linkValue(const ColumnType& t, const Value& v, const std::string& shown) const;
@@ -199,6 +217,8 @@ private:
 
     mutable std::unordered_map<int, std::shared_ptr<const Names>> names_;  // worked out when needed
 
+    bool noLogs_ = false;  // the file is from before 0.20
+    RowLog::Name person_;
     int depth_ = 0;
     Step step_;
     std::vector<Step> undo_, redo_;

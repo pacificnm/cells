@@ -124,6 +124,7 @@ MainWindow* MainWindow::importWorkbook(const QString& file) {
 void MainWindow::restoreSession(const QStringList& files) {
     QString why;
     const bool ok = Prefs::start(&why);
+    Workbook::rowColumnsByDefault = Prefs::view().rowColumns;
     QStringList l = files;
     if (l.isEmpty()) for (auto& f : QSettings().value("session").toStringList()) if (QFile::exists(f)) l << f;
     for (auto& f : l) openWorkbook(f, files.isEmpty());  // a second Cells may already have it
@@ -160,7 +161,7 @@ void MainWindow::startView() {
     if (v.side == "functions") showPanel(true); else if (v.side == "assistant") showAssistant(true);
     grid_->setFocus();
 }
-AppView MainWindow::viewNow() const { return {theme_, grid_->zoom(), panelAct_->isChecked() ? "functions" : aiAct_->isChecked() ? "assistant" : ""}; }
+AppView MainWindow::viewNow() const { return {theme_, grid_->zoom(), panelAct_->isChecked() ? "functions" : aiAct_->isChecked() ? "assistant" : "", Workbook::rowColumnsByDefault}; }
 void MainWindow::saveView() {
     viewTimer_->stop();
     if (QString why; !Prefs::setView(viewNow(), &why)) say(tr("Your view settings aren't saved. %1").arg(why));
@@ -173,7 +174,8 @@ void MainWindow::preferences() {
     if (d.exec() != QDialog::Accepted) return;
     const AppView v = d.view();
     if (v.theme != theme_) applyTheme(v.theme);
-    for (auto* w : windows) w->setZoom(v.zoom, false);
+    Workbook::rowColumnsByDefault = v.rowColumns;
+    for (auto* w : windows) { w->setZoom(v.zoom, false); if (w->wb_) w->wb_->rowColumns = v.rowColumns; }
     if (v.side != viewNow().side) {
         if (v.side == "functions") showPanel(true); else if (v.side == "assistant") showAssistant(true);
         else if (panelAct_->isChecked()) showPanel(false); else showAssistant(false);
@@ -432,7 +434,11 @@ MainWindow::MainWindow() {
             else wb_->setSize(grid_->sheet(), rows, a, b, px);
         });
     });
-    connect(grid_, &GridView::titleRequested, this, [this](int c, const QString& t) { change([&] { wb_->setColumnTitle(grid_->sheet(), c, ss(t)); }); });
+    connect(grid_, &GridView::titleRequested, this, [this](int c, const QString& t) {
+        int at = c;
+        change([&] { if (!t.trimmed().isEmpty()) at = wb_->openColumn(grid_->sheet(), c); wb_->setColumnTitle(grid_->sheet(), at, ss(t)); });
+        if (at != c) grid_->select(grid_->row(), at);
+    });
     connect(grid_, &GridView::autoFitRequested, this, [this](bool rows, int a, int b) {
         const Range g = grid_->selection();
         if (rows && grid_->arranged() && g.c1 == kMaxCols - 1) {
@@ -895,6 +901,14 @@ void MainWindow::buildMenus() {
     ins->addAction(act("", tr("&Rows above"), {}, [this] { lines(true, true); }));
     ins->addAction(act("", tr("Rows &below"), {}, [this] { lines(true, true, true); }));
     ins->addAction(act("", tr("&Columns to the left"), {}, [this] { lines(false, true); }));
+    ins->addAction(act("", tr("Row &history columns"), {}, [this] {
+        if (!commitEdit()) return;
+        const int id = grid_->sheet(), n = int(wb_->sheet(id)->colType.size());
+        change([&] { wb_->addRowColumns(id); });
+        if (int(wb_->sheet(id)->colType.size()) == n) { say(tr("This sheet already has Created, Created By, Last Modified and Modified By")); return; }
+        grid_->select(grid_->row(), wb_->sheet(id)->colType.rbegin()->first);
+        say(tr("Added the columns that Cells fills in, after the others"));
+    }));
     ins->addAction(act("", tr("&Sheet"), QKeySequence("Shift+F11"), [this] { int id = 0; change([&] { id = wb_->addSheet(); }); goToSheet(id); }));
     ins->addSeparator();
     ins->addAction(act("", tr("&Function..."), QKeySequence("Shift+F3"), [this] { functionList(); }));
@@ -1250,7 +1264,7 @@ FormWindow* MainWindow::openForm(bool design, int which) { return openFormOf(gri
 FormWindow* MainWindow::openFormOf(int id, const Answers& start, bool design, int which) {
     if (!commitEdit()) return nullptr;
     if (auto* f = findChild<FormWindow*>()) return f;
-    if (!columnsInUse(*wb_, id)) { say(tr("Give this sheet a column first: double-click a column header to name it")); return nullptr; }
+    if (!anyColumns(*wb_, id)) { say(tr("Give this sheet a column first: double-click a column header to name it")); return nullptr; }
     viewPanel_->shut();
     auto* f = new FormWindow(this, wb_.get(), id, [this](const std::function<void()>& fn) { return change(fn); });
     connect(f, &FormWindow::submitted, this, [this, id](int row) {
@@ -1401,7 +1415,7 @@ void MainWindow::lines(bool rows, bool insert, bool below) {
             const auto groups = s->view.groupBy;
             for (auto& by : groups) {
                 const Cell from = s->at(beside, by.col);
-                if (std::min(row, beside) < s->nameRows || from.formula || from.value.isBlank()) continue;
+                if (std::min(row, beside) < s->nameRows || from.formula || from.value.isBlank() || s->filledCol(by.col)) continue;
                 Cell x;
                 x.value = from.value;
                 x.style = from.style;
@@ -1699,7 +1713,7 @@ void MainWindow::editColumn(int c, bool about) {
     const int id = grid_->sheet();
     auto* d = new ColumnDialog(this, *wb_, id, c);
     d->setAttribute(Qt::WA_DeleteOnClose);
-    connect(d, &QDialog::accepted, this, [this, d, id, c] {
+    connect(d, &QDialog::accepted, this, [this, d, id, c]() mutable {
         const ColumnType t = d->type();
         const Sheet* s = wb_->sheet(id);
         if (!s) return;
@@ -1707,12 +1721,15 @@ void MainWindow::editColumn(int c, bool about) {
         const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
         const std::string had = columnAbout(*wb_, id, c);
         int left = 0;
+        const int was = c;
         change([&] {
+            if (!same || !d->title().trimmed().isEmpty() || !d->about().isEmpty()) c = wb_->openColumn(id, c);
             wb_->setColumnTitle(id, c, ss(d->title()));
             wb_->setColumnAbout(id, c, ss(d->about()));
             if (!same) left = wb_->setColumnType(id, c, t, d->renamed());
             if (d->primary()) wb_->setPrimary(id, c);
         });
+        if (c != was && grid_->sheet() == id) grid_->select(grid_->row(), c);
         if (!same) say(left ? (left == 1 ? tr("1 cell doesn't fit or breaks a rule and was left as it is") : tr("%1 cells don't fit or break a rule and were left as they are").arg(left))
                             : t.kind == Kind::Any ? tr("Column %1 can hold anything again").arg(qs(columnLabel(*wb_, id, c))) : tr("Column %1 is now: %2").arg(qs(columnLabel(*wb_, id, c)), kindTitle(t.kind)));
         else if (const std::string now = columnAbout(*wb_, id, c); now != had) say((now.empty() ? tr("Took away the description of column %1") : tr("Saved the description of column %1")).arg(qs(columnLabel(*wb_, id, c))));
@@ -1736,6 +1753,8 @@ bool MainWindow::openCell(const QString& typed, bool typing) {
     const ColumnType* t = wb_->typeAt(id, r, c);
     if (!t) return false;
     const Cell& x = wb_->sheet(id)->at(r, c);
+    // In the first of the columns at the end, and where the row is empty, typing moves them along
+    if (t->filled() && !x.value.isBlank() && (!typing || c != wb_->rowColumnsAt(id))) { say(tr("Cells fills in this column by itself")); return true; }
     if (x.formula || x.spilled || (typing && typed.startsWith('='))) return false;
     auto put = [this, id, r, c](Value v, const std::string& rich = {}) {
         setHere(id, r, c, [&] {
@@ -2080,8 +2099,10 @@ void MainWindow::paste(bool valuesOnly) {
         const bool single = rows.size() == 1 && w == 1;
         const auto dest = single ? grid_->pickedRows() : grid_->rowsFrom(firstPicked(), int(rows.size()));
         if (dest.empty() || (!single && dest.size() < rows.size())) { say(tr("There isn't enough room to paste here")); return; }
-        const int right = single ? grid_->trimmed().c1 : to.c0 + w - 1;
+        int right = single ? grid_->trimmed().c1 : to.c0 + w - 1;
+        if (const int own = wb_->rowColumnsAt(id); single && own > to.c0) right = std::min(right, own - 1);
         change([&] {
+            wb_->makeRoom(id, right);
             for (size_t i = 0; i < dest.size(); ++i) for (int c = to.c0; c <= right; ++c) {
                 const QStringList& line = rows[single ? 0 : i];
                 if (const int at = single ? 0 : c - to.c0; at < line.size()) putText(id, dest[i], c, line[at]);
@@ -2091,8 +2112,10 @@ void MainWindow::paste(bool valuesOnly) {
         return;
     }
     const bool one = rows.size() == 1 && w == 1;  // one value fills the whole selection
-    const Range area = one ? Range{to.r0, to.c0, std::min(to.r1, std::max(to.r0, grid_->trimmed().r1)), std::min(to.c1, std::max(to.c0, grid_->trimmed().c1))} : Range{to.r0, to.c0, to.r0 + int(rows.size()) - 1, to.c0 + w - 1};
+    Range area = one ? Range{to.r0, to.c0, std::min(to.r1, std::max(to.r0, grid_->trimmed().r1)), std::min(to.c1, std::max(to.c0, grid_->trimmed().c1))} : Range{to.r0, to.c0, to.r0 + int(rows.size()) - 1, to.c0 + w - 1};
+    if (const int own = wb_->rowColumnsAt(id); one && own > area.c0) area.c1 = std::min(area.c1, own - 1);
     change([&] {
+        if (std::any_of(rows.begin(), rows.end(), [](auto& l) { return std::any_of(l.begin(), l.end(), [](auto& x) { return !x.isEmpty(); }); })) wb_->makeRoom(id, area.c1);
         auto put = [&](int r, int c, const QString& x) { putText(id, r, c, x); };
         if (one) { for (int r = area.r0; r <= area.r1; ++r) for (int c = area.c0; c <= area.c1; ++c) put(r, c, rows[0][0]); }
         else for (int r = 0; r < int(rows.size()); ++r) for (int c = 0; c < rows[r].size(); ++c) put(to.r0 + r, to.c0 + c, rows[r][c]);

@@ -136,7 +136,7 @@ void GridView::layoutAxes() {
         rows_.set(sizes, kRowHeight, arr_.lineCount(), zoom_);
     }
     cols_.set(s ? s->colSize : none, kColWidth, kMaxCols, zoom_);
-    formRow_ = s && cells::columnsInUse(*wb_, sheet_) ? cells::nextRow(*s) : -1;
+    formRow_ = s && cells::anyColumns(*wb_, sheet_) ? cells::nextRow(*s) : -1;
     if (formRow_ >= kMaxRows) formRow_ = -1;
 }
 QRect GridView::formButton() const {
@@ -577,7 +577,7 @@ void GridView::drawCell(QPainter& p, const Cell& x, int r, int c, const QRect& b
     if (t.isEmpty() || box.width() <= 0 || box.height() <= 0) return;  // a hidden row or column
     const Theme& th = Theme::current();
     p.setFont(fontFor(st));
-    p.setPen(st.color >= 0 ? QColor(QRgb(st.color)) : red || x.value.isError() ? th.neg : th.ink);
+    p.setPen(st.color >= 0 ? QColor(QRgb(st.color)) : red || x.value.isError() ? th.neg : sh()->filledCol(c) ? th.mute : th.ink);
     int h = st.align;
     if (!h) h = x.value.isNumber() ? 3 : x.value.isBool() || x.value.isError() ? 2 : 1;
     const int v = st.valign == 1 ? Qt::AlignTop : st.valign == 2 ? Qt::AlignBottom : Qt::AlignVCenter;
@@ -688,6 +688,7 @@ bool GridView::drawTyped(QPainter& p, const Cell& x, const cells::ColumnType& t,
     p.save();
     p.setClipRect(inside, Qt::IntersectClip);
     struct Restore { QPainter& p; ~Restore() { p.restore(); } } restore{p};
+    if (t.filled()) return false;
     if (t.kind == Kind::Checkbox) {
         QRect q = tickRect(r, c);
         if (q.isEmpty()) return x.value.isBlank() || x.value.isBool();

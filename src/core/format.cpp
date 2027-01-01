@@ -41,8 +41,9 @@ Ymd dateFromSerial(double serial) {
     return {int(yoe + era * 400 + (m <= 2)), m, d};
 }
 int weekdayOf(double serial) { return int((long(std::floor(serial)) + 6) % 7) + 1; }
-double nowSerial() {
-    const std::time_t t = std::time(nullptr);
+double nowSerial() { return serialOf(std::time(nullptr)); }
+double serialOf(int64_t unixSeconds) {
+    const std::time_t t = std::time_t(unixSeconds);
     std::tm tm{};
 #ifdef _WIN32
     localtime_s(&tm, &t);

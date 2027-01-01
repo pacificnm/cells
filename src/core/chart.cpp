@@ -409,6 +409,7 @@ Columns sorted(const Workbook& wb, int id) {
     const int rows = int(matchingRows(wb, id, {}).size());
     for (int c : all) {
         const ColumnType* t = typeOf(*s, c);
+        if (t && t->filled()) continue;  // there to choose, but not what a sheet is about
         switch (columnKind(wb, id, c)) {
             case ColumnKind::Number: out.numbers.push_back(c); continue;
             case ColumnKind::Date: out.dates.push_back(c); continue;

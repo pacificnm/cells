@@ -191,6 +191,7 @@ class UiTests : public QObject {
 private slots:
     void init() {
         QFile::remove(Prefs::file(Prefs::folder()));  // the test's own, see main
+        Workbook::rowColumnsByDefault = false;  // a test before this one may have read preferences
         w = MainWindow::newWorkbook();
         QVERIFY(w);
         w->resize(1360, 820);
@@ -1839,6 +1840,64 @@ private slots:
         QTRY_VERIFY(!label("stats")->isVisible());
         QVERIFY(!label("message")->isVisible());
     }
+    void rowColumns() {
+        struct Back { ~Back() { Workbook::rowColumnsByDefault = false; Workbook::clock = nullptr; } } back;
+        static int64_t now; now = 1798800000;
+        Workbook::clock = [] { return now; };
+        Workbook& b = w->workbook();
+        QVERIFY(b.rowColumnsAt(sheet()) < 0);  // turned off for the other tests
+        inDialog<PreferencesDialog>("Pr&eferences...", [&](PreferencesDialog* d) { auto* c = d->findChild<QCheckBox*>("rowColumns"); QVERIFY(!c->isChecked()); c->setChecked(true); d->findChild<QPushButton*>("save")->click(); });
+        QVERIFY(Workbook::rowColumnsByDefault && Prefs::view().rowColumns);
+        Profile me; me.name = "Sam Rivera"; me.email = "sam@example.com"; QVERIFY(Prefs::setProfile(me, nullptr));
+        w->activateWindow(); QTest::qWait(20);
+        int s = 0;
+        b.begin(); s = b.addSheet("Jobs"); b.commit(); g()->refresh(); w->goTo("Jobs!A1"); g()->setFocus();
+        QCOMPARE(b.rowColumnsAt(s), 4);
+        for (int c = 0; c < 4; ++c) b.setColumnTitle(s, c, std::array{"Job", "Status", "Owner", "Hours"}[c]);
+        // Somebody types, pastes and changes
+        put("A1", "Paint fence"); QCOMPARE(shown(0, 5), QString("Sam Rivera")); QVERIFY(shown(0, 4).contains("2026") || shown(0, 4).contains("2027"));
+        QApplication::clipboard()->setText("Sand deck\tDone\tBo\t1.5\nBuy paint\tOpen\tBo\t10\nClean gutters\tWaiting\tAnn\t2");
+        now += 3600; w->goTo("A2"); w->paste(false); QCOMPARE(shown(3, 7), QString("Sam Rivera")); QCOMPARE(b.rowColumnsAt(s), 4);
+        me.name = "Kim Park"; QVERIFY(Prefs::setProfile(me, nullptr)); now += 90000;
+        const QString was = shown(1, 4);
+        put("B2", "Open"); QCOMPARE(shown(1, 7), QString("Kim Park")); QCOMPARE(shown(1, 5), QString("Sam Rivera")); QCOMPARE(shown(1, 4), was); QVERIFY(shown(1, 6) != was);
+        put("B1", "Done"); put("D1", "3"); put("C1", "Ann");
+        w->goTo("B2"); g()->refresh(); shot("row-columns");
+        // Dates fit their column
+        { QFont f = QApplication::font(); f.setPixelSize(13); QVERIFY(QFontMetrics(f).horizontalAdvance("12/28/2026 12:58 PM") < g()->cellRect(0, 4).width()); }
+        // They can't be typed over
+        w->goTo("F2"); QTest::keyClick(g(), Qt::Key_X); QVERIFY(!g()->editing()); QCOMPARE(shown(1, 5), QString("Sam Rivera"));
+        w->goTo("E2"); QTest::keyClick(g(), Qt::Key_F2); QVERIFY(!g()->editing());
+        QTest::keyClick(g(), Qt::Key_Delete); QCOMPARE(shown(1, 4), was);
+        // A new column goes before them, where it is asked for
+        put("E1", "note"); QCOMPARE(shown(0, 4), QString("note")); QCOMPARE(b.rowColumnsAt(s), 5); QCOMPARE(shown(0, 6), QString("Sam Rivera"));
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(b.rowColumnsAt(s), 4);
+        QApplication::clipboard()->setText("x\ty\tz"); w->goTo("D6"); w->paste(false); QCOMPARE(shown(5, 5), QString("z")); QCOMPARE(b.rowColumnsAt(s), 6);
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(b.rowColumnsAt(s), 4);
+        emit g()->titleRequested(8, "Size"); QCOMPARE(qs(b.sheet(s)->colTitle.at(4)), QString("Size")); QCOMPARE(b.rowColumnsAt(s), 5); QCOMPARE(g()->col(), 4);
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier);
+        // Column type
+        w->editColumn(4);
+        auto* d = w->findChild<QDialog*>("columnDialog");
+        QCOMPARE(d->findChild<QComboBox*>("columnKind")->currentIndex(), int(Kind::Created));
+        QVERIFY(!d->findChild<QWidget*>("columnRequired")->isVisible()); QVERIFY(d->findChild<QComboBox*>("dateFormat")->isVisible()); QVERIFY(d->findChild<QCheckBox*>("includeTime")->isChecked());
+        QTest::qWait(30);
+        if (const auto at = qEnvironmentVariable("CELLS_SHOTS"); !at.isEmpty()) d->grab().save(at + "/row-column-type.png");
+        d->findChild<QCheckBox*>("includeTime")->setChecked(false); d->findChild<QPushButton*>("columnSave")->click();
+        QVERIFY(!shown(0, 4).contains(":")); QVERIFY(shown(0, 6).contains(":"));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); w->editColumn(1); d = w->findChild<QDialog*>("columnDialog"); d->findChild<QComboBox*>("columnKind")->setCurrentIndex(int(Kind::ModifiedBy));
+        QCOMPARE(d->findChild<QLabel*>("columnNote")->text(), QString("4 cells in this column hold something. Saving replaces them.")); d->reject();
+        // Taken away and back
+        w->activateWindow(); QTest::qWait(20); g()->setFocus();
+        b.deleteLines(s, false, 4, 4); g()->refresh(); action("Row &history columns")->trigger(); QCOMPARE(b.rowColumnsAt(s), 4); QCOMPARE(shown(1, 5), QString("Sam Rivera")); QCOMPARE(shown(1, 7), QString("Kim Park"));
+        // The assistant
+        AiTools t; t.wb = &b; t.sheet = [s] { return s; }; t.change = [&](const std::function<void()>& fn) { b.begin(); fn(); b.commit(); return true; };
+        bool ok = false;
+        QVERIFY(t.run("set_column", {{"column", "I"}, {"title", "Cost"}, {"type", "currency"}}, &ok).contains("column E"));
+        QCOMPARE(qs(b.sheet(s)->colTitle.at(4)), QString("Cost")); QCOMPARE(b.rowColumnsAt(s), 5);
+        // A chart page and a form leave them out
+        for (auto& q : defaultForm(b, s).items) QVERIFY(!b.sheet(s)->filledCol(q.col));
+    }
     void columnRules() {
         QApplication::clipboard()->setText("Bolt\t5\tann@example.com\nNut\t\tbob@other.org\nSaw\t700\t");
         w->goTo("A1"); w->paste(false);
@@ -3274,6 +3333,7 @@ int main(int argc, char** argv) {
     app.setApplicationName("CellsTest");
     app.setAttribute(Qt::AA_DontShowIconsInMenus);  // as the app does, or pictures show icons that nobody sees
     AiKeys::memoryOnly = true;
+    Workbook::rowColumnsByDefault = false;  // on in one test; the others count their own columns
     Theme::apply(1);
     QTemporaryDir own;  // never the real one in Documents
     Prefs::setFolder(own.path());
