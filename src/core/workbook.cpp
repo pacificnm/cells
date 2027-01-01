@@ -1170,7 +1170,7 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
     if (!names.empty()) for (auto& c : s->view.colors) if (c.col == col) if (const auto n = names.find(c.value); n != names.end()) c.value = lower(n->second);
     if (!names.empty()) for (auto& f : s->forms) f.rename(col, names);
     if (!names.empty()) for (auto& f : faces_) for (auto& p : f.pages) {
-        if (p.sheet == id) renameOptions(p.filter, col, names);
+        if (p.sheet == id) { renameOptions(p.filter, col, names); for (auto& x : p.items) renameOptions(x.when, col, names); }
         for (auto& x : p.items) if (x.type == PageItem::Plot && x.chart.sheet == id) renameOptions(x.chart.filter, col, names);
     }
     quiet.reset();

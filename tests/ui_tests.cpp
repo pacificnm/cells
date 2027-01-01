@@ -145,7 +145,24 @@ class UiTests : public QObject {
     }
     InterfaceView* faces() { return w->interfaces(); }
     ViewPanel* faceRules() { return faces()->findChild<ViewPanel*>(); }
-    template <class T> T* onPage(const QString& name) { settle(); for (auto* x : faces()->findChildren<T*>(name)) if (x->isVisible()) return x; return nullptr; }
+    template <class T> T* seenOn(const QString& name) { settle(); for (auto* x : faces()->findChildren<T*>(name)) if (x->isVisible()) return x; return nullptr; }
+    template <class T> T* onPage(const QString& name) {  // while editing it may be in another tab of the settings
+        if (T* x = seenOn<T>(name)) return x;
+        auto* t = faces()->findChild<QTabBar*>("faceTabs");
+        const int was = t->currentIndex();
+        for (int i = 0; faces()->editing() && i < t->count(); ++i) { t->setCurrentIndex(i); if (T* x = seenOn<T>(name)) return x; }
+        if (faces()->editing()) { t->setCurrentIndex(was); settle(); }
+        return nullptr;
+    }
+    QString tabNow() { settle(); auto* t = faces()->findChild<QTabBar*>("faceTabs"); return t->tabText(t->currentIndex()); }
+    QWidget* faceCard(int i) { settle(); return faces()->record()->cardOf(i); }
+    void dragOn(QWidget* from, QPoint at, QWidget* to, QPoint there) {  // places in the two, pressed, moved and let go
+        const QPoint a = from->mapToGlobal(at), b = to->mapToGlobal(there);
+        QTest::mousePress(from, Qt::LeftButton, {}, at);
+        for (const QPoint p : {(a + b) / 2, b}) QTest::mouseMove(from, from->mapFromGlobal(p));
+        QTest::mouseRelease(from, Qt::LeftButton, {}, from->mapFromGlobal(b));
+        settle();
+    }
     const Page* pageNow() { return findPage(w->workbook().interfaces(), faces()->page()); }
     void pressOn(const char* name) { auto* b = onPage<QAbstractButton>(name); QVERIFY2(b, name); QTest::mouseClick(b, Qt::LeftButton); settle(); }
     void pickOn(const char* name, const QString& text) { auto* b = onPage<QComboBox>(name); QVERIFY2(b, name); const int i = b->findText(text); QVERIFY2(i >= 0, qPrintable(text)); b->setCurrentIndex(i); emit b->activated(i); settle(); }
@@ -3131,17 +3148,17 @@ private slots:
         w->showInterfaces(true);
         const int id = faces()->addPage(-1, "Home", PageKind::Details, s, "One order", false);
         settle();
-        auto* n = onPage<NameList>("nameList");
-        QCOMPARE(n->count(), 3);
         QCOMPARE(faces()->row(), 0);
-        QCOMPARE(pageNow()->columns, 2);
+        QVERIFY(pageNow()->items.size() == 8 && pageNow()->items[1].beside && !pageNow()->items[7].beside);  // two on a line, and the notes below
+        QCOMPARE(tabNow(), QString("Page"));
         pickOn("faceUnder", "Kind");
         // A section: added, named, moved
         pressOn("faceAddSection");
         writeOn("itemTitle", "Money");
-        QCOMPARE(qs(pageNow()->items[0].title), QString("Money"));
-        pressOn("itemDown");
-        QCOMPARE(int(pageNow()->items[1].type), int(PageItem::Section));
+        QCOMPARE(qs(pageNow()->items[8].title), QString("Money"));
+        for (int i = 0; i < 4; ++i) pressOn("itemUp");  // a whole line each time
+        QCOMPARE(int(pageNow()->items[2].type), int(PageItem::Section));
+        QVERIFY(pageNow()->items[1].beside && pageNow()->items[4].beside);
         QCOMPARE(onPage<QLabel>("formSectionTitle")->text(), QString("Money"));
         shot("face-details-edit");
         // People who may only look
@@ -3153,7 +3170,8 @@ private slots:
         settle();
         faces()->edit(false);
         settle();
-        n = onPage<NameList>("nameList");
+        auto* n = onPage<NameList>("nameList");
+        QCOMPARE(n->count(), 3);
         QTest::mouseClick(n->viewport(), Qt::LeftButton, {}, n->visualRect(n->model()->index(1, 0)).center());
         QCOMPARE(faces()->row(), 1);
         QCOMPARE(onPage<QLineEdit>("recordTitle")->text(), QString("White paint"));
@@ -3183,6 +3201,135 @@ private slots:
         shot("face-dark");
         MainWindow::applyTheme(1);
     }
+    void interfaceDesign() {  // a details page is arranged as a form is
+        orders();
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        Spy spy;
+        qApp->installEventFilter(&spy);
+        w->showInterfaces(true);
+        faces()->addPage(-1, "Home", PageKind::Details, s, "One order", false);
+        w->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(w));
+        auto order = [&] { QString o; for (auto& q : pageNow()->items) o += (o.isEmpty() ? "" : q.beside ? "+" : " ") + (q.isSection() ? QString("#") : QString::number(q.col)); return o; };
+        QCOMPARE(order(), QString("1+2 3+4 5+6 7 8"));
+        QCOMPARE(faceCard(0)->mapTo(faces(), QPoint()).y(), faceCard(1)->mapTo(faces(), QPoint()).y());
+        // The tabs stay, and each has its own part
+        auto* tabs = faces()->findChild<QTabBar*>("faceTabs");
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabNow(), QString("Page"));
+        QVERIFY(seenOn<QLineEdit>("faceName") && !seenOn<QComboBox>("faceSheet") && !seenOn<QListWidget>("faceItems"));
+        const int wide = faces()->findChild<QWidget*>("faceSideBox")->width();
+        for (int i = 0; i < 3; ++i) { QTest::mouseClick(tabs, Qt::LeftButton, {}, tabs->tabRect(i).center()); settle(); QCOMPARE(tabs->currentIndex(), i); auto* a = seenOn<QScrollArea>("faceSide"); QVERIFY2(a->verticalScrollBar()->maximum() == 0, qPrintable(tabs->tabText(i))); }
+        QCOMPARE(faces()->findChild<QWidget*>("faceSideBox")->width(), wide);
+        // A click picks a field
+        QTest::mouseClick(faceCard(2), Qt::LeftButton, {}, {20, 10}); settle();
+        QCOMPARE(tabNow(), QString("Field"));
+        QVERIFY(faceCard(2)->property("picked").toBool() && !faceCard(1)->property("picked").toBool());
+        writeOn("itemTitle", "How many");
+        writeOn("itemText", "Whole boxes");
+        QCOMPARE(qs(pageNow()->items[2].title), QString("How many"));
+        QVERIFY(faceCard(2)->findChild<QLabel*>("recordLabel")->text() == "How many");
+        QVERIFY(seenOn<QLineEdit>("itemText")->hasFocus());
+        b.undo(); faces()->refresh(); settle();
+        QCOMPARE(seenOn<QLineEdit>("itemText")->text(), QString());
+        b.undo(); faces()->refresh(); settle();
+        QVERIFY(pageNow()->items[2].title.empty() && seenOn<QLineEdit>("itemTitle")->text().isEmpty());
+        writeOn("itemTitle", "How many");
+        // Dragging: under another, beside another, and onto a line of its own
+        dragOn(faceCard(7), {20, 10}, faceCard(0), {30, 4});
+        QCOMPARE(order(), QString("8 1+2 3+4 5+6 7"));
+        dragOn(faceCard(7), {20, 10}, faceCard(0), {faceCard(0)->width() - 20, 30});
+        QCOMPARE(order(), QString("8+7 1+2 3+4 5+6"));
+        QVERIFY(faceCard(1)->property("picked").toBool());
+        pickOn("itemSize", "Small");
+        QVERIFY(faceCard(1)->width() < faceCard(0)->width() * 2 / 3);
+        shot("face-field");
+        dragOn(faceCard(1), {10, 10}, faceCard(6), {20, faceCard(6)->height() - 3});
+        QCOMPARE(order(), QString("8 1+2 3+4 5+6 7").replace("5+6 7", "5 7+6").replace("5 7+6", order().mid(10)));
+        QVERIFY(!order().contains("+7"));
+        onPage<QCheckBox>("itemBeside")->click(); settle();
+        QVERIFY(order().contains("+7"));
+        // Off the page, and back from the list
+        const int seven = int(order().remove('+').remove(' ').indexOf("7"));
+        QTest::mouseClick(faceCard(seven), Qt::LeftButton, {}, {10, 10}); settle();
+        pressOn("itemRemove");
+        QVERIFY(!order().contains("7"));
+        auto* l = seenOn<QListWidget>("faceColumns");
+        QCOMPARE(l->count(), 1);
+        dragOn(l->viewport(), l->visualItemRect(l->item(0)).center(), faceCard(0), {40, 4});
+        QCOMPARE(order().left(3), QString("7 8"));
+        QCOMPARE(seenOn<QListWidget>("faceColumns")->count(), 0);
+        QTest::keyClick(faceCard(0), Qt::Key_Delete); settle();
+        l = seenOn<QListWidget>("faceColumns");
+        QTest::mouseClick(l->viewport(), Qt::LeftButton, {}, l->visualItemRect(l->item(0)).center()); settle();
+        QVERIFY(order().endsWith("7"));
+        // Nobody changes this one; a click beside everything goes back to the page
+        { int i = 0; while (pageNow()->items[i].col != 2) ++i; QTest::mouseClick(faceCard(i), Qt::LeftButton, {}, {10, 10}); settle(); }
+        QCOMPARE(tabNow(), QString("Field"));
+        onPage<QCheckBox>("itemLocked")->click(); settle();
+        QTest::mouseClick(faces()->record()->parentWidget(), Qt::LeftButton, {}, {4, 4}); settle();
+        QCOMPARE(tabNow(), QString("Page"));
+        // A section for paint only, and a field in it for dear things
+        { Interfaces all = b.interfaces(); auto& i = all[0].pages[0].items; i.clear(); for (int c : {1, 2, 3, 6, 8}) { PageItem n; n.col = c; i.push_back(n); } i[1].locked = true; i[1].beside = true; b.setInterfaces(all); faces()->refresh(); settle(); }
+        QTest::mouseClick(faceCard(1), Qt::LeftButton, {}, {10, 10}); settle();
+        pressOn("faceAddSection");
+        QCOMPARE(order(), QString("1+2 # 3 6 8"));
+        QCOMPARE(tabNow(), QString("Section"));
+        writeOn("itemTitle", "For painters");
+        pickOn("itemNames", "To the left of the values");
+        QVERIFY(onPage<PickBox>("field6")->mapTo(faces(), QPoint()).x() > faceCard(4)->mapTo(faces(), QPoint()).x() + 100);
+        auto pickIn = [&](const char* n, const QString& t) { auto* c = seenOn<QComboBox>(n); QVERIFY2(c, n); const int i = c->findText(t); QVERIFY2(i >= 0, n); c->setCurrentIndex(i); emit c->activated(i); };
+        pressOn("itemWhen");
+        QVERIFY(faceRules()->isVisible());
+        faceRules()->addCondition(); settle();
+        pickIn("column-1.0", "Kind"); settle(); pickIn("op-1.0", "is"); settle(); pickIn("value-1.0", "Paint");
+        QTest::qWait(150);
+        shot("face-conditions");
+        faceRules()->shut(); settle();
+        QCOMPARE(pageNow()->items[2].when.conditions.size(), size_t(1));
+        QVERIFY(!pageNow()->filter.filters());
+        QVERIFY(seenOn<QLabel>("formBadge"));
+        { Interfaces all = b.interfaces(); all[0].pages[0].items[5].when.conditions = {{2, Match::Greater, "20"}}; b.setInterfaces(all); faces()->refresh(); settle(); }
+        shot("face-design");
+        // In use
+        faces()->edit(false); settle();
+        auto fields = [&] { settle(); QString o; for (int c = 1; c < 9; ++c) for (auto* x : faces()->record()->findChildren<QWidget*>()) if ((x->objectName() == QString("field%1").arg(c) || x->objectName() == QString("read%1").arg(c)) && x->isVisible()) { o += QString::number(c); break; } return o; };
+        QCOMPARE(faces()->row(), 0);
+        QCOMPARE(fields(), QString("12"));  // a tool
+        QVERIFY(seenOn<QLabel>("read2") && !seenOn<QLabel>("formSectionTitle") && !seenOn<QLabel>("formBadge"));
+        pressOn("recordNext");
+        QCOMPARE(fields(), QString("12368"));
+        QCOMPARE(seenOn<QLabel>("formSectionTitle")->text(), QString("For painters"));
+        shot("face-shown");
+        pressOn("recordNext");
+        QCOMPARE(fields(), QString("1236"));  // $6.25
+        // It follows what is chosen, without making the page again
+        QTest::mouseClick(onPage<PickBox>("field1"), Qt::LeftButton);
+        QPointer<PickBox> kept = onPage<PickBox>("field1");
+        QTest::keyClicks(boxed<QLineEdit>("findOption"), "Tool");
+        QTest::keyClick(boxed<QLineEdit>("findOption"), Qt::Key_Return);
+        QCOMPARE(fields(), QString("12"));
+        QVERIFY(kept && kept->isVisible());
+        b.undo(); faces()->refresh();
+        QCOMPARE(fields(), QString("1236"));
+        // The side of a cards page too
+        faces()->addPage(0, {}, PageKind::Cards, s, "Cards", false);
+        QCOMPARE(tabNow(), QString("Cards"));
+        pickOn("faceDetails", "As on One order");
+        faces()->edit(false); faces()->openRow(0);
+        QCOMPARE(fields(), QString("12"));
+        faces()->openRow(1);
+        QCOMPARE(fields(), QString("12368"));
+        // A sheet without rows can be designed too
+        const int none = b.addSheet("None");
+        b.setColumnTitle(none, 0, "Name"); b.setColumnTitle(none, 1, "Size");
+        faces()->addPage(0, {}, PageKind::Details, none, "Empty", false);
+        QVERIFY(faceCard(0) && faceCard(0)->isVisible());
+        faces()->edit(false); settle();
+        QVERIFY(!seenOn<QWidget>("recordPage"));
+        QCOMPARE(spy.seen, QStringList());
+    }
     void interfaceLooks() {  // dark, a big font, and a small window: nothing is cut off
         orders();
         Spy spy;
@@ -3203,6 +3350,7 @@ private slots:
         auto fits = [&] {
             for (auto* l : faces()->findChildren<QLabel*>()) if (l->isVisible() && l->wordWrap()) QVERIFY2(l->height() >= l->heightForWidth(l->width()), qPrintable(l->text()));
             for (auto* t : faces()->findChildren<QToolButton*>()) if (t->isVisible()) QVERIFY2(t->width() >= t->minimumSizeHint().width() && t->mapTo(faces(), QPoint(t->width(), 0)).x() <= faces()->width(), qPrintable(t->objectName()));
+            for (auto* t : faces()->findChildren<QPushButton*>()) if (t->isVisible()) QVERIFY2(t->width() >= t->sizeHint().width() - 1, qPrintable(t->objectName()));
         };
         for (const QSize z : {QSize(1360, 820), QSize(960, 640)}) for (bool edit : {false, true}) for (int i = 0; i < 5; ++i) {
             w->resize(z);
@@ -3459,6 +3607,7 @@ private slots:
         const int det = faces()->addPage(-1, "Workshop", PageKind::Details, s, "One order", false);
         settle();
         pressOn("faceAddSection");
+        while (!pageNow()->items[0].isSection()) pressOn("itemUp");
         writeOn("itemTitle", "The order");
         QVERIFY(!onPage<QWidget>("faceSection"));
         QCOMPARE(onPage<QComboBox>("itemColor")->count(), 13);
@@ -3507,7 +3656,6 @@ private slots:
         const int plain = grid->height();
         onPage<QListWidget>("faceItems")->setCurrentRow(0); settle();
         pickOn("itemColor", "Teal");
-        onPage<QScrollArea>("faceSide")->ensureWidgetVisible(onPage<QPushButton>("itemRemove"));
         shot("color-edit");
         grid = onPage<ChartGrid>("chartGrid");
         QVERIFY(grid->height() > plain);

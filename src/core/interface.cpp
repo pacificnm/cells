@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 
 #include "arrange.h"
@@ -21,7 +22,7 @@ bool pageKindFromName(const std::string& s, PageKind& out) {
 bool Page::operator==(const Page& o) const {
     auto same = [](const Picture& a, const Picture& b) { return a == b || (a && b && *a == *b); };
     return id == o.id && kind == o.kind && name == o.name && about == o.about && hidden == o.hidden && sheet == o.sheet && filter == o.filter && sortCol == o.sortCol && descending == o.descending &&
-           dateCol == o.dateCol && endCol == o.endCol && span == o.span && colorCol == o.colorCol && size == o.size && columns == o.columns && underCol == o.underCol && opens == o.opens &&
+           dateCol == o.dateCol && endCol == o.endCol && span == o.span && colorCol == o.colorCol && size == o.size && underCol == o.underCol && opens == o.opens &&
            details == o.details && edits == o.edits && adds == o.adds && searches == o.searches && items == o.items && same(cover, o.cover) && same(logo, o.logo);
 }
 void Page::remap(int id, const std::function<int(int)>& fn) {
@@ -29,7 +30,8 @@ void Page::remap(int id, const std::function<int(int)>& fn) {
     if (sheet != id) return;
     filter.remap(fn);
     for (int* c : {&sortCol, &dateCol, &endCol, &colorCol, &underCol}) if (*c >= 0) *c = fn(*c);
-    std::erase_if(items, [&](PageItem& x) { return x.type == PageItem::Field && (x.col = fn(x.col)) < 0; });
+    for (auto& x : items) x.when.remap(fn);
+    for (int i = int(items.size()) - 1; i >= 0; --i) if (auto& x = items[i]; x.type == PageItem::Field && (x.col = fn(x.col)) < 0) takeItem(items, i);
 }
 
 const Page* findPage(const Interfaces& all, int id, int* place) {
@@ -51,7 +53,6 @@ void tidyInterfaces(Interfaces& all) {
         if (trim(p.name).empty()) p.name = "Page";
         for (int* c : {&p.sortCol, &p.dateCol, &p.endCol, &p.colorCol, &p.underCol}) if (*c < -1 || *c >= kMaxCols) *c = -1;
         p.size = std::clamp(p.size, 0, 2);
-        p.columns = std::clamp(p.columns, 1, kMaxPageColumns);
         p.filter.groupBy.clear(); p.filter.colors.clear(); p.filter.summaries.clear();
         if (p.filter.empty()) p.filter.all = true;
         const bool over = p.kind == PageKind::Overview, board = p.kind == PageKind::Dashboard;
@@ -66,6 +67,16 @@ void tidyInterfaces(Interfaces& all) {
         if (p.items.size() > size_t(kMaxPageItems)) p.items.resize(kMaxPageItems);
         for (auto& x : p.items) if (x.type == PageItem::Plot) x.chart.tidy(); else x.chart = {};
         for (auto& x : p.items) if (!x.heads() || x.color < 0 || x.color > 0xFFFFFF) x.color = -1;
+        for (size_t i = 0; i < p.items.size(); ++i) {
+            PageItem& x = p.items[i];
+            const bool field = x.type == PageItem::Field, details = p.kind == PageKind::Details;
+            x.size = std::clamp(x.size, 0, 2);
+            if (!details || !field || !i || p.items[i - 1].isSection()) x.beside = false;
+            if (!details || !field) { x.size = 1; x.locked = false; }
+            if (!details || !(field || x.isSection())) x.when = {};
+            x.when.groupBy.clear(); x.when.colors.clear(); x.when.summaries.clear();
+            if (x.when.empty()) x.when.all = true;
+        }
         const Page* d = p.details ? findPage(all, p.details) : nullptr;
         if (!d || d->kind != PageKind::Details || d->sheet != p.sheet) p.details = 0;
     }
@@ -101,6 +112,31 @@ std::vector<int> pageColumns(const Workbook& wb, int id) {
     }
     return out;
 }
+std::vector<char> shownFields(const Workbook& wb, int id, int row, const std::vector<PageItem>& items) {
+    std::vector<char> out(items.size(), 1);
+    const Sheet* s = wb.sheet(id);
+    if (!s) return out;
+    std::map<int, Value> cells;
+    for (auto& x : items) for (int c : x.when.filterCols()) cells.emplace(c, heldAt(*s, row, c));
+    bool section = true;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const bool on = !items[i].when.filters() || meets(wb, id, items[i].when, cells);
+        if (items[i].isSection()) section = on;
+        out[i] = section && on;
+    }
+    return out;
+}
+void pairFields(const Workbook& wb, Page& p, int across) {
+    const Sheet* s = wb.sheet(p.sheet);
+    int on = 0;
+    for (auto& x : p.items) {
+        if (x.type != PageItem::Field) { on = 0; continue; }
+        const auto t = s ? s->colType.find(x.col) : std::map<int, ColumnType>::const_iterator();
+        if (s && t != s->colType.end() && t->second.kind == Kind::LongText) { x.beside = false; on = 0; continue; }
+        x.beside = on > 0;
+        on = (on + 1) % across;
+    }
+}
 Page newPage(const Workbook& wb, PageKind kind, int id) {
     Page p;
     p.kind = kind;
@@ -120,7 +156,7 @@ Page newPage(const Workbook& wb, PageKind kind, int id) {
         if (p.items.size() < most && !(kind == PageKind::Cards && t.kind == Kind::LongText)) { PageItem i; i.col = c; p.items.push_back(i); }
     }
     if (kind == PageKind::Calendar && p.dateCol < 0 && formType(wb, id, s->primary).kind == Kind::Date) p.dateCol = s->primary;
-    if (kind == PageKind::Details && p.items.size() > 7) p.columns = 2;
+    if (kind == PageKind::Details && p.items.size() > 7) pairFields(wb, p, 2);
     return p;
 }
 std::string rowName(const Workbook& wb, int id, int row) {

@@ -136,7 +136,7 @@ std::string itemJson(const PageItem& x) {
     std::string o = "{\"title\":" + jsonString(x.title) + ",\"text\":" + jsonString(x.text);
     auto n = [&](const char* k, int v) { o += ",\"" + std::string(k) + "\":" + std::to_string(v); };
     auto b = [&](const char* k, bool v) { o += ",\"" + std::string(k) + "\":" + (v ? "true" : "false"); };
-    if (x.type != PageItem::Plot) { o += ",\"url\":" + jsonString(x.url); b("side", x.side); if (x.color >= 0) n("color", x.color); return o + "}"; }
+    if (x.type != PageItem::Plot) { o += ",\"url\":" + jsonString(x.url); b("side", x.side); if (x.color >= 0) n("color", x.color); if (x.beside) b("beside", true); if (x.size != 1) n("size", x.size); if (x.locked) b("locked", true); return o + "}"; }
     const Chart& c = x.chart;
     o += ",\"chart\":" + jsonString(chartKindName(c.kind)) + ",\"show\":" + jsonString(measuresText(c.measures)) + ",\"target\":" + jsonString(c.target);
     n("by", c.by); n("step", int(c.step)); n("split", c.split); n("stack", int(c.stack)); n("order", int(c.order)); n("most", c.most); b("tint", c.tint); b("numbers", c.numbers); n("color", c.color); n("wide", c.wide); n("tall", c.tall);
@@ -154,7 +154,7 @@ std::string pageJson(const Page& p) {
     auto n = [&](const char* k, int v) { o += ",\"" + std::string(k) + "\":" + std::to_string(v); };
     auto b = [&](const char* k, bool v) { o += ",\"" + std::string(k) + "\":" + (v ? "true" : "false"); };
     b("hidden", p.hidden); n("sort", p.sortCol); b("descending", p.descending); n("date", p.dateCol); n("end", p.endCol); n("span", int(p.span)); n("color", p.colorCol); n("size", p.size);
-    n("columns", p.columns); n("under", p.underCol); b("opens", p.opens); n("details", p.details); b("edits", p.edits); b("adds", p.adds); b("searches", p.searches);
+    b("lines", true); n("under", p.underCol); b("opens", p.opens); n("details", p.details); b("edits", p.edits); b("adds", p.adds); b("searches", p.searches);
     return o + "}";
 }
 std::string formJson(const Form& f) {
@@ -358,6 +358,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             else if (const auto g = sets.find({int(r.num(0)), r.num(1), r.num(2), r.num(5)}); g != sets.end()) x.when.sets[g->second].conditions.push_back(c);
         }
     }
+    std::map<int, int> columns;  // of fields, on pages that don't have lines yet
     if (hasFaces(db_)) {
         std::map<int64_t, size_t> places;
         Stmt s(db_, "SELECT id, name FROM interface ORDER BY seq, id");
@@ -378,7 +379,8 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             p.name = m["name"].substr(0, 1000); p.about = m["about"];
             int span = 0;
             flag("hidden", p.hidden); num("sort", p.sortCol); flag("descending", p.descending); num("date", p.dateCol); num("end", p.endCol); num("span", span); num("color", p.colorCol); num("size", p.size);
-            num("columns", p.columns); num("under", p.underCol); flag("opens", p.opens); num("details", p.details); flag("edits", p.edits); flag("adds", p.adds); flag("searches", p.searches);
+            if (int n = 1; !m.count("lines")) { num("columns", n); if (n > 1 && p.kind == PageKind::Details) columns[p.id] = std::min(n, 3); }  // from before 0.25
+            num("under", p.underCol); flag("opens", p.opens); num("details", p.details); flag("edits", p.edits); flag("adds", p.adds); flag("searches", p.searches);
             p.span = Span(std::clamp(span, 0, kSpans - 1));
             auto picture = [&](int c) -> Picture {
                 const int n = sqlite3_column_bytes(q.s, c);
@@ -390,7 +392,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             to.push_back(std::move(p));
         }
         auto pageAt = [&](int64_t id) -> Page* { const auto i = at.find(id); return i == at.end() ? nullptr : &wb.faces_[i->second.first].pages[i->second.second]; };
-        std::map<std::pair<int64_t, int64_t>, size_t> plots;  // by page and seq
+        std::map<std::pair<int64_t, int64_t>, size_t> plots;  // items with conditions, by page and seq
         Stmt x(db_, "SELECT page_id, kind, col, link, json, seq FROM interface_item ORDER BY page_id, seq");
         while (x.step()) {
             Page* p = pageAt(x.num(0));
@@ -404,6 +406,9 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             if (i.type == PageItem::Plot) { i.chart.sheet = int(std::clamp<int64_t>(x.num(3), 0, 1000001)); readChart(m, i.chart); plots[{x.num(0), x.num(5)}] = p->items.size(); }
             i.title = m["title"]; i.text = m["text"]; i.url = m["url"]; i.side = m["side"] == "true";
             if (i.heads() && m.count("color")) i.color = std::clamp(std::atoi(m["color"].c_str()), -1, 0xFFFFFF);
+            i.beside = m["beside"] == "true"; i.locked = m["locked"] == "true";
+            if (m.count("size")) i.size = std::atoi(m["size"].c_str());
+            if (i.type == PageItem::Field || i.type == PageItem::Section) plots[{x.num(0), x.num(5)}] = p->items.size();
             p->items.push_back(std::move(i));
         }
         std::map<std::pair<View*, int64_t>, size_t> sets;
@@ -420,7 +425,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
         while (r.step()) if (Page* p = pageAt(r.num(0))) rule(p->filter, r);
         if (hasChartRules(db_)) {
             Stmt q2(db_, "SELECT page_id, item, seq, kind, parent, col, op, value FROM interface_item_rule ORDER BY page_id, item, seq");
-            while (q2.step()) if (const auto i = plots.find({q2.num(0), q2.num(1)}); i != plots.end()) rule(pageAt(q2.num(0))->items[i->second].chart.filter, q2);
+            while (q2.step()) if (const auto i = plots.find({q2.num(0), q2.num(1)}); i != plots.end()) { PageItem& x = pageAt(q2.num(0))->items[i->second]; rule(x.type == PageItem::Plot ? x.chart.filter : x.when, q2); }
         }
         tidyInterfaces(wb.faces_);
     }
@@ -446,6 +451,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             if (const auto t = i->second->colType.find(int(o.num(1))); t != i->second->colType.end() && t->second.options.size() < 1000) t->second.options.push_back({o.text(2), int(o.num(3) & 0xFFFFFF)});
         for (auto& [id, sh] : wb.sheets_) for (auto& [c, t] : sh->colType) t.tidy();
     }
+    for (auto& f : wb.faces_) for (auto& p : f.pages) if (const auto n = columns.find(p.id); n != columns.end()) pairFields(wb, p, n->second);
     {
         Stmt s(db_, hasRich(db_) ? "SELECT sheet_id, row, col, type, value, formula, style_id, rich FROM cell ORDER BY sheet_id, row, col"
                                  : "SELECT sheet_id, row, col, type, value, formula, style_id, NULL FROM cell ORDER BY sheet_id, row, col");
@@ -844,7 +850,7 @@ bool Storage::write(const Job& j, std::string& error) {
                     return true;
                 };
                 if (!rules(p.filter, r, -1)) return fail();
-                for (int m = 0; m < int(p.items.size()); ++m) if (p.items[m].type == PageItem::Plot && !rules(p.items[m].chart.filter, h, m)) return fail();
+                for (int m = 0; m < int(p.items.size()); ++m) if (const PageItem& x = p.items[m]; !rules(x.type == PageItem::Plot ? x.chart.filter : x.when, h, m)) return fail();
             }
         }
     }

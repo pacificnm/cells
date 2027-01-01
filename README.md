@@ -38,7 +38,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.24.0_amd64.deb
+    sudo apt install ./cells_0.25.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -332,8 +332,14 @@ rename, move, copy or delete it. There are five kinds of page:
 - **Calendar**: rows on the days in a date column, for a month, two weeks, a week, three days or a day. With a second date
   column a row covers several days. Drag a row to another day, or use the + on a day to add one there.
 - **Cards**: each row is a card with the columns you choose, colored by a single select column.
-- **Details**: a list of rows, with everything about the one you pick beside it, in sections and up to three columns.
+- **Details**: a list of rows, with everything about the one you pick beside it, in sections and up to four fields on a line.
 - **Dashboard**: charts and numbers; see below.
+
+While you edit, what is on the page is listed at the left and the settings are at the right, in tabs: one for what you clicked,
+one for the rows it shows and one for the page itself. A details page is arranged like a form. Click a field at the left to add
+it, or drag it to its place; drop a field at the right of another to put them on one line. Each field can have its own label,
+help text and width, and can be locked. **Conditions** show a field or a whole section only for the rows that match, by any
+column of the sheet.
 
 A section of a details page and a group or text on an overview or dashboard can have a background color, under **Edit**. It is the
 same choice as for the sections of a form, and covers everything up to the next section.

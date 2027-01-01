@@ -1,6 +1,7 @@
 // Chooses what a column holds, with the options, colors and formats that go with it.
 #pragma once
 #include <QDialog>
+#include <functional>
 #include <map>
 #include <string>
 
@@ -75,4 +76,6 @@ private:
     QListWidget* picks_;
 };
 
+// The window for a column, which puts what was chosen in the sheet with `change` and then calls `done`
+void openColumn(QWidget* parent, cells::Workbook* wb, int sheet, int col, bool add, const std::function<bool(const std::function<void()>&)>& change, const std::function<void(int)>& done);
 int makeColumn(cells::Workbook& wb, int sheet, int col, cells::ColumnType& t, std::vector<int>& lookups);  // where it is

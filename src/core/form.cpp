@@ -35,21 +35,8 @@ void Form::rename(int col, const std::map<std::string, std::string>& names) {
         for (auto& s : q.when.sets) for (auto& c : s.conditions) if (c.col == col) lines(c.value);
     }
 }
-void Form::take(int i) {
-    // What stood beside it starts the line now
-    if (i + 1 < int(items.size()) && !items[i].beside) items[i + 1].beside = false;
-    items.erase(items.begin() + i);
-}
-int Form::move(int i, int to, bool beside) {
-    FormItem q = items[i];
-    take(i);
-    if (to > i) --to;
-    to = std::clamp(to, 0, int(items.size()));
-    q.beside = beside && !q.section && to > 0 && !items[to - 1].section;
-    if (to < int(items.size()) && !q.beside) items[to].beside = false;
-    items.insert(items.begin() + to, q);
-    return to;
-}
+void Form::take(int i) { takeItem(items, i); }
+int Form::move(int i, int to, bool beside) { return moveItem(items, i, to, beside); }
 
 int nextRow(const Sheet& s) {
     int top = s.nameRows;

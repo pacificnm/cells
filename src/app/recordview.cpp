@@ -1,9 +1,10 @@
 #include "recordview.h"
 
 #include <QFocusEvent>
-#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QPointer>
+#include <QStyle>
 #include <QToolButton>
 #include <QToolTip>
 
@@ -59,14 +60,32 @@ RecordView::RecordView(Change change, QWidget* parent) : QWidget(parent), change
     v_ = new QVBoxLayout(this);
     v_->setContentsMargins(0, 0, 0, 0);
 }
-void RecordView::open(Workbook* wb, int sheet, int row, const std::vector<PageItem>& items, int columns, bool edits) {
-    if (wb == wb_ && sheet == sheet_ && row == row_ && items == items_ && columns == columns_ && edits == edits_) { sync(); return; }
+void RecordView::open(Workbook* wb, int sheet, int row, const std::vector<PageItem>& items, bool edits) {
+    if (wb == wb_ && sheet == sheet_ && row == row_ && items == items_ && edits == edits_ && body_) { sync(); return; }
     if (wb == wb_) flush();
-    wb_ = wb; sheet_ = sheet; row_ = row; items_ = items; columns_ = columns; edits_ = edits;
+    wb_ = wb; sheet_ = sheet; row_ = row; items_ = items; edits_ = edits;
     build();
+}
+void RecordView::design(Arranger* a, int picked) {
+    arranger_ = a;
+    picked_ = picked;
+}
+void RecordView::pick(int item) {
+    picked_ = item;
+    for (auto& b : blocks_) { b.card->setProperty("picked", b.item == item); b.card->style()->unpolish(b.card); b.card->style()->polish(b.card); }
+}
+QWidget* RecordView::cardOf(int item) const {
+    for (auto& b : blocks_) if (b.item == item) return b.card;
+    return nullptr;
+}
+std::vector<Arranger::Card> RecordView::cards() const {
+    std::vector<Arranger::Card> l;
+    for (auto& b : blocks_) l.push_back({b.item, b.card, items_[b.item].isSection(), items_[b.item].beside});
+    return l;
 }
 void RecordView::clear() {
     fields_.clear();
+    blocks_.clear();
     if (body_) { body_->hide(); body_->deleteLater(); body_ = nullptr; }
     wb_ = nullptr;
     row_ = -1;
@@ -83,7 +102,7 @@ void RecordView::put(int col, const Answer& a) {
     change_([&] { setField(*wb_, sheet_, row_, col, a); });
 }
 void RecordView::showError(const Field& f) {
-    const auto why = wb_->wrongAt(sheet_, row_, f.col);
+    const auto why = arranger_ ? std::nullopt : wb_->wrongAt(sheet_, row_, f.col);
     f.error->setText(why ? qs(*why) : QString());
     f.error->setVisible(bool(why));
 }
@@ -92,12 +111,24 @@ void RecordView::sync() {
     const Sheet* s = wb_->sheet(sheet_);
     if (!s) { clear(); return; }
     bool same = primary_ == s->primary;
-    for (auto& f : fields_) same = same && f.type == formType(*wb_, sheet_, f.col) && f.edits == canChange(f.col) && f.title == columnTitle(*wb_, sheet_, f.col) && f.about == columnAbout(*wb_, sheet_, f.col);
+    for (auto& f : fields_) same = same && f.type == formType(*wb_, sheet_, f.col) && f.edits == changes(f) && f.title == titleOf(f) && f.about == columnAbout(*wb_, sheet_, f.col);
     if (!same) { build(); return; }
     for (auto& f : fields_) {
         f.load();
         showError(f);
     }
+    showShown();
+}
+std::string RecordView::titleOf(const Field& f) const {
+    if (f.item >= 0 && !items_[f.item].title.empty()) return items_[f.item].title;
+    return columnTitle(*wb_, sheet_, f.col);
+}
+void RecordView::showShown() {
+    if (arranger_) return;  // all of it, to work on
+    const auto shown = shownFields(*wb_, sheet_, row_, items_);
+    std::map<QWidget*, bool> lines;
+    for (auto& b : blocks_) { b.card->setVisible(shown[b.item]); bool& any = lines[b.line]; any = any || shown[b.item]; }
+    for (auto& [w, any] : lines) w->setVisible(any);
 }
 void RecordView::fit(int width) {
     room_ = width;
@@ -105,109 +136,158 @@ void RecordView::fit(int width) {
     flush();
     if (wb_) build();
 }
-int RecordView::acrossNow() const { return std::clamp(room_ / (fontMetrics().averageCharWidth() * 18), 1, std::max(1, columns_)); }
+int RecordView::acrossNow() const { return arranger_ ? kMaxBeside : std::clamp(room_ / (fontMetrics().averageCharWidth() * 18), 1, kMaxBeside); }
+// One field with its name, or the name of the row as a heading
+QWidget* RecordView::field(int col, int item, bool heading, bool side) {
+    Field f;
+    f.col = col;
+    f.item = item;
+    f.type = formType(*wb_, sheet_, col);
+    f.edits = changes(f);
+    f.title = titleOf(f);
+    f.about = columnAbout(*wb_, sheet_, col);
+    f.error = words({}, "formError");
+    const bool plain = f.type.kind == Kind::Any || f.type.kind == Kind::Text, designing = arranger_ && item >= 0;
+    auto* all = new QFrame;
+    if (designing) { all->setObjectName("formCard"); all->setProperty("picked", item == picked_); }
+    auto* c = new QVBoxLayout(all);
+    c->setContentsMargins(designing ? 10 : 0, designing ? 8 : 0, designing ? 10 : 0, designing ? 8 : 0);
+    c->setSpacing(4);
+    QWidget* w;
+    if (heading) {
+        if (f.edits && plain) w = editor(f, true);
+        else {
+            auto* l = words({}, "recordTitle");
+            f.load = [this, l, col] { const std::string n = trim(wb_->display(sheet_, row_, col)); l->setText(n.empty() ? tr("No name") : qs(n)); };
+            w = l;
+        }
+        c->addWidget(w);
+        c->addWidget(f.error);
+    } else {
+        auto* name = new QVBoxLayout;
+        name->setSpacing(2);
+        auto* l = words(f.title.empty() ? tr("Column %1").arg(qs(colName(col))) : qs(f.title), "recordLabel");
+        if (f.about.empty()) name->addWidget(l);
+        else {
+            auto* b = small("info", aboutTip(f.about));
+            b->setObjectName(QString("about%1").arg(col));
+            b->setAccessibleName(tr("Description"));
+            b->setAccessibleDescription(qs(f.about));
+            b->setFocusPolicy(Qt::NoFocus);
+            b->setIconSize({14, 14});
+            b->setStyleSheet("padding: 0; margin: 0;");
+            b->setFixedSize(18, l->sizeHint().height());
+            if (designing) b->setAttribute(Qt::WA_TransparentForMouseEvents);
+            connect(b, &QToolButton::clicked, b, [b] { QToolTip::showText(QCursor::pos(), b->toolTip(), b); });
+            auto* h = new QHBoxLayout;
+            h->setContentsMargins(0, 0, 0, 0);
+            h->setSpacing(2);
+            h->addWidget(l);
+            h->addWidget(b);
+            h->addStretch();
+            name->addLayout(h);
+        }
+        if (item >= 0 && !items_[item].text.empty()) name->addWidget(words(qs(items_[item].text), "muted"));
+        w = f.edits ? editor(f, false) : reader(f);
+        if (!canEdit(*wb_, sheet_, row_, col)) w->setToolTip(tr("A formula works this out"));
+        if (side) {
+            auto* row = new QHBoxLayout;
+            row->setSpacing(12);
+            auto* b = new QVBoxLayout;
+            b->setSpacing(4);
+            name->setContentsMargins(0, f.edits ? 7 : 0, 0, 0);
+            name->addStretch();
+            b->addWidget(w);
+            b->addWidget(f.error);
+            b->addStretch();
+            row->addLayout(name, 2);
+            row->addLayout(b, 5);
+            c->addLayout(row);
+        } else {
+            c->addLayout(name);
+            c->addWidget(w);
+            c->addWidget(f.error);
+        }
+    }
+    if (arranger_) inert(w);
+    if (designing) {
+        if (items_[item].when.filters()) c->addWidget(words(tr("Shows only for some rows"), "formBadge"));
+        arranger_->card(all, item);
+        all->setAccessibleName(f.title.empty() ? tr("Column %1").arg(qs(colName(col))) : qs(f.title));
+    }
+    c->addStretch();
+    f.load();
+    showError(f);
+    fields_.push_back(std::move(f));
+    return all;
+}
 void RecordView::build() {
     across_ = acrossNow();
     fields_.clear();
+    blocks_.clear();
     if (body_) { body_->hide(); body_->deleteLater(); }  // one of its controls may be busy
     body_ = new QWidget;
     auto* v = new QVBoxLayout(body_);
     v->setContentsMargins(0, 0, 0, 0);
-    v->setSpacing(12);
+    v->setSpacing(arranger_ ? 6 : 12);
     v_->addWidget(body_);
     const Sheet* s = wb_->sheet(sheet_);
     if (!s) return;
     primary_ = s->primary;
-    fields_.reserve(items_.size() + 1);
-    auto add = [&](int col, bool heading) {
-        Field f;
-        f.col = col;
-        f.type = formType(*wb_, sheet_, col);
-        f.edits = canChange(col);
-        f.title = columnTitle(*wb_, sheet_, col);
-        f.about = columnAbout(*wb_, sheet_, col);
-        f.error = words({}, "formError");
-        const bool plain = f.type.kind == Kind::Any || f.type.kind == Kind::Text;
-        auto* all = new QWidget;
-        auto* c = new QVBoxLayout(all);
-        c->setContentsMargins(0, 0, 0, 0);
-        c->setSpacing(4);
-        QWidget* w;
-        if (heading) {
-            if (f.edits && plain) w = editor(f, true);
-            else {
-                auto* l = words({}, "recordTitle");
-                f.load = [this, l, col] { const std::string n = trim(wb_->display(sheet_, row_, col)); l->setText(n.empty() ? tr("No name") : qs(n)); };
-                w = l;
-            }
-        } else {
-            auto* l = words(f.title.empty() ? tr("Column %1").arg(qs(colName(col))) : qs(f.title), "recordLabel");
-            if (f.about.empty()) c->addWidget(l);
-            else {
-                auto* b = small("info", aboutTip(f.about));
-                b->setObjectName(QString("about%1").arg(col));
-                b->setAccessibleName(tr("Description"));
-                b->setAccessibleDescription(qs(f.about));
-                b->setFocusPolicy(Qt::NoFocus);
-                b->setIconSize({14, 14});
-                b->setStyleSheet("padding: 0; margin: 0;");
-                b->setFixedSize(18, l->sizeHint().height());
-                connect(b, &QToolButton::clicked, b, [b] { QToolTip::showText(QCursor::pos(), b->toolTip(), b); });
-                auto* h = new QHBoxLayout;
-                h->setContentsMargins(0, 0, 0, 0);
-                h->setSpacing(2);
-                h->addWidget(l);
-                h->addWidget(b);
-                h->addStretch();
-                c->addLayout(h);
-            }
-            w = f.edits ? editor(f, false) : reader(f);
-            if (edits_ && !f.edits) w->setToolTip(tr("A formula works this out"));
-        }
-        c->addWidget(w);
-        c->addWidget(f.error);
-        c->addStretch();
-        f.load();
-        showError(f);
-        fields_.push_back(std::move(f));
-        return all;
-    };
-    v->addWidget(add(primary_, true));
+    fields_.reserve(items_.size() + 2);
+    v->addWidget(field(primary_, -1, true, false));
     // A name that isn't plain text is changed below the heading, as any other field
-    std::vector<PageItem> items = items_;
     const Kind k = fields_[0].type.kind;
-    if (canChange(primary_) && k != Kind::Any && k != Kind::Text) { PageItem p; p.col = primary_; items.insert(items.begin(), p); }
-    QGridLayout* grid = nullptr;
-    QVBoxLayout* to = v;  // the page, or the colored box of a section
-    int at = 0;
-    for (auto& i : items) {
-        if (i.type == PageItem::Section) {
-            auto* t = words(i.title.empty() ? tr("Section") : qs(i.title), "formSectionTitle");
-            to = v;
-            if (i.color >= 0) { v->addWidget(sectionBox(i.color, &to)); to->setSpacing(12); }
-            else t->setContentsMargins(0, 8, 0, 0);
-            to->addWidget(t);
-            if (!i.text.empty()) to->addWidget(words(qs(i.text), "muted"));
-            grid = nullptr;
+    if (canChange(primary_) && k != Kind::Any && k != Kind::Text && std::none_of(items_.begin(), items_.end(), [&](auto& x) { return x.type == PageItem::Field && x.col == primary_; })) v->addWidget(field(primary_, -1, false, false));
+    QVBoxLayout* to = v;  // the page, or the box of a section
+    QWidget* line = nullptr;
+    int on = 0;
+    bool side = false;
+    for (int i = 0; i < int(items_.size()); ++i) {
+        const PageItem& x = items_[i];
+        if (x.isSection()) {
+            QWidget* box;
+            if (x.color >= 0) box = sectionBox(x.color, &to);
+            else { box = new QWidget; to = new QVBoxLayout(box); to->setContentsMargins(0, 8, 0, 0); }
+            to->setSpacing(arranger_ ? 6 : 12);
+            v->addWidget(box);
+            auto* c = new QFrame;
+            auto* cv = new QVBoxLayout(c);
+            cv->setContentsMargins(0, 0, 0, 0);
+            cv->setSpacing(4);
+            const QString title = x.title.empty() ? arranger_ ? tr("Section without a title") : QString() : qs(x.title);
+            if (!title.isEmpty()) cv->addWidget(words(title, x.title.empty() ? "muted" : "formSectionTitle"));
+            if (!x.text.empty()) cv->addWidget(words(qs(x.text), "muted"));
+            if (arranger_) {
+                c->setObjectName("formCard");
+                c->setProperty("picked", i == picked_);
+                cv->setContentsMargins(10, 8, 10, 8);
+                if (x.when.filters()) cv->addWidget(words(tr("Shows only for some rows"), "formBadge"));
+                arranger_->card(c, i);
+                c->setAccessibleName(title);
+            }
+            to->addWidget(c);
+            blocks_.push_back({i, c, box});
+            line = nullptr;
+            side = x.side;
             continue;
         }
-        if (i.type != PageItem::Field) continue;
-        if (!grid) {
-            auto* w = new QWidget;
-            grid = new QGridLayout(w);
-            grid->setContentsMargins(0, 0, 0, 0);
-            grid->setHorizontalSpacing(18);
-            grid->setVerticalSpacing(12);
-            for (int c = 0; c < across_; ++c) grid->setColumnStretch(c, 1);
-            to->addWidget(w);
-            at = 0;
+        if (x.type != PageItem::Field) continue;
+        if (!line || !x.beside || on >= across_) {
+            line = new QWidget;
+            auto* row = new QHBoxLayout(line);
+            row->setContentsMargins(0, 0, 0, 0);
+            row->setSpacing(arranger_ ? 6 : 18);
+            to->addWidget(line);
+            on = 0;
         }
-        const bool wide = formType(*wb_, sheet_, i.col).kind == Kind::LongText;
-        if (wide && at % across_) at += across_ - at % across_;
-        grid->addWidget(add(i.col, false), at / across_, at % across_, 1, wide ? across_ : 1);
-        at += wide ? across_ : 1;
+        ++on;
+        auto* c = field(x.col, i, false, side);
+        static_cast<QHBoxLayout*>(line->layout())->addWidget(c, kBesideStretch[std::clamp(x.size, 0, 2)]);
+        blocks_.push_back({i, c, line});
     }
     v->addStretch(1);
+    showShown();
 }
 
 QWidget* RecordView::reader(Field& f) {
