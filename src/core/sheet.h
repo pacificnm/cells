@@ -66,6 +66,7 @@ struct Axis {
     struct Run { int64_t id = 0, count = 0; bool operator==(const Run&) const = default; };
     std::vector<Run> runs{{0, int64_t(1) << 40}};  // the last goes on past the end of the sheet
     int64_t idAt(int pos) const;
+    int64_t find(int64_t id) const { int64_t p = 0; for (auto& r : runs) { if (id >= r.id && id < r.id + r.count) return p + id - r.id; p += r.count; } return -1; }  // -1: it isn't there any more
     std::vector<Run> cut(int at, int count) const;  // what is there
     void insert(int at, const std::vector<Run>& add);
     void erase(int at, int count);

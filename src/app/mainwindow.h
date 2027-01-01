@@ -10,6 +10,11 @@
 #include "xlsx.h"
 
 class AiPanel;
+class Faces;
+class JoinDialog;
+class ShareClient;
+class ShareDialog;
+class ShareSession;
 class FormulaEdit;
 class QVBoxLayout;
 class FunctionsPanel;
@@ -82,6 +87,13 @@ public:
     bool inSheets() const { return sheetsOn() && !form_; }
     void clearRules(bool filters, bool groups);
     void allowScripts();
+#ifdef CELLS_SHARING
+    ShareSession* sharing() const { return share_.get(); }
+    bool startSharing(QString* why = nullptr);
+    void stopSharing();  // also leaves somebody else's
+    ShareDialog* shareDialog();
+    JoinDialog* joinDialog();
+#endif
     QString showFor(const QString& kind, int sheet, int id);  // for the assistant: goes there, or says why not
 
 protected:
@@ -169,7 +181,30 @@ private:
     void linesDrawn(const std::vector<cells::Range>& block, int side);
     void borderDialog();
 
+#ifdef CELLS_SHARING
+    void setSession(std::unique_ptr<ShareSession> s);
+    void resumeSharing();
+    void showShare();   // who is here, and whether this person can change things
+    bool holdBack() const;
+    void beforeOthers();
+    void afterOthers(bool functions);
+    cells::Workbook* joined(ShareClient* c, const QByteArray& file);
+    cells::Workbook* replaceWorkbook(const QByteArray& file);
+#endif
+    bool mayEdit();  // says so if not
+    QString whyNot() const;
+
     std::unique_ptr<cells::Workbook> wb_;
+#ifdef CELLS_SHARING
+    std::unique_ptr<ShareSession> share_;  // ends before the workbook does
+    QPointer<ShareDialog> shareDialog_;
+    Faces* others_;
+    StripLabel* shareState_;
+    QAction* viewForAll_;
+    QTimer* placeTimer_;
+    std::map<int, std::pair<cells::AxisPtr, cells::AxisPtr>> axes_;  // before others changed something
+#endif
+    bool refused_ = false;
     QString path_;
     bool draft_ = false;
     GridView* grid_;

@@ -1,5 +1,6 @@
 #include "gridview.h"
 
+#include <QDateTime>
 #include <QApplication>
 #include <QHelpEvent>
 #include <QKeyEvent>
@@ -147,6 +148,100 @@ QRect GridView::formButton() const {
     if (formRow_ < 0 || !sh() || (arr_.on && lineOf(formRow_) < 0)) return {};
     const QRect q(0, yOf(formRow_), headW(), rows_.size(nearLine(formRow_)));
     return q.height() < 8 || (formRow_ >= sh()->freezeRows && q.top() < headH() + frozenH()) ? QRect() : q;
+}
+
+// ---- other people ----
+
+bool GridView::follow(const Now& now) {
+    bool there = true;
+    const int old = sheet_, last = kMaxRows - 1, right = kMaxCols - 1;
+    // Where things are on screen
+    const int top = rowAt(headH() + frozenH() + 1), left = colAt(headW() + frozenW() + 1);
+    const qint64 y = rows_.pos(nearLine(std::max(0, top))), x = cols_.pos(std::max(0, left));
+    const int vs = verticalScrollBar()->value(), hs = horizontalScrollBar()->value();
+    auto corner = [&](int sheet, QPoint& p, bool all, bool wide) {  // whether it is still there
+        const int r = all ? p.y() : now(sheet, true, p.y()), c = wide ? p.x() : now(sheet, false, p.x());
+        if (r >= 0) p.setY(r);
+        if (c >= 0) p.setX(c);
+        return r >= 0 && c >= 0;
+    };
+    auto block = [&](int sheet, QPoint& a, QPoint& b) {
+        const bool all = std::min(a.y(), b.y()) == 0 && std::max(a.y(), b.y()) == last, wide = std::min(a.x(), b.x()) == 0 && std::max(a.x(), b.x()) == right;
+        const bool one = corner(sheet, a, all, wide), two = corner(sheet, b, all, wide);
+        return one && two;
+    };
+    if (sh()) {
+        corner(old, cur_, false, false);
+        if (!block(old, anchor_, end_)) anchor_ = end_ = cur_;
+        if (selection().r0 > cur_.y() || selection().r1 < cur_.y() || selection().c0 > cur_.x() || selection().c1 < cur_.x()) anchor_ = end_ = cur_;
+        std::set<int> keep;
+        for (int r : keep_) if (const int n = now(old, true, r); n >= 0) keep.insert(n);
+        keep_ = std::move(keep);
+        if (held_ >= 0) held_ = now(old, true, held_);
+        if (titleCol_ >= 0) { const int c = now(old, false, titleCol_); if (c < 0) finishTitle(false); else titleCol_ = c; }
+    }
+    for (auto& [id, m] : memory_) if (id != old) {
+        QPoint a = m.first.topLeft(), b = m.first.bottomRight();
+        if (!block(id, a, b)) b = a;
+        m.first = QRect(a, b);
+    }
+    if (editing_) {
+        const int r = now(editSheet_, true, editRow_), c = now(editSheet_, false, editCol_);
+        there = r >= 0 && c >= 0;
+        if (there) { editRow_ = r; editCol_ = c; if (editSheet_ == old) cur_ = anchor_ = end_ = QPoint(c, r); }
+    }
+    for (auto& m : march_) { QPoint a(m.c0, m.r0), b(m.c1, m.r1); if (block(marchSheet_, a, b)) m = {a.y(), a.x(), b.y(), b.x()}; }
+    if (!sh()) return there;
+    const int t = arr_.on || top < 0 ? top : now(old, true, top), l = now(old, false, std::max(0, left));
+    refresh();
+    if (!arr_.on && t >= 0 && vs) verticalScrollBar()->setValue(int(vs + rows_.pos(t) - y));
+    if (l >= 0 && hs) horizontalScrollBar()->setValue(int(hs + cols_.pos(l) - x));
+    return there;
+}
+static constexpr int kNameTime = 4000;
+void GridView::setPeople(const std::vector<cells::Person>& all) {
+    if (all == people_) return;
+    const qint64 t = QDateTime::currentMSecsSinceEpoch();
+    for (auto& p : all) {
+        const auto was = std::find_if(people_.begin(), people_.end(), [&](auto& x) { return x.id == p.id; });
+        if (was == people_.end() || was->sheet != p.sheet || was->row != p.row || was->col != p.col) arrived_[p.id] = t;
+    }
+    people_ = all;
+    std::erase_if(arrived_, [&](auto& a) { return std::none_of(people_.begin(), people_.end(), [&](auto& p) { return p.id == a.first; }); });
+    if (nameTimer_) killTimer(nameTimer_);
+    nameTimer_ = people_.empty() ? 0 : startTimer(kNameTime + 50);
+    viewport()->update();
+}
+void GridView::drawPeople(QPainter& p) {
+    const auto* s = sh();
+    const qint64 t = QDateTime::currentMSecsSinceEpoch();
+    for (auto& who : people_) {
+        if (who.sheet != sheet_ || who.row < 0 || who.col < 0 || (arr_.on && lineOf(who.row) < 0)) continue;
+        const bool fr = who.row < s->freezeRows, fc = who.col < s->freezeCols;
+        const QRect room(headW() + (fc ? 0 : frozenW()), headH() + (fr ? 0 : frozenH()), viewport()->width(), viewport()->height());
+        const QRect q = cellRect(who.row, who.col);
+        if (q.width() < 2 || q.height() < 2 || !q.intersects(room)) continue;
+        const QColor color = Theme::person(who.color);
+        p.save();
+        p.setClipRect(room);
+        p.setPen(QPen(color, 2, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(q.adjusted(0, 0, -1, -1));
+        const auto a = arrived_.find(who.id);
+        if ((a != arrived_.end() && t - a->second < kNameTime) || overPerson_ == who.id) {
+            QFont f = font();
+            f.setPixelSize(11);
+            f.setWeight(QFont::DemiBold);
+            p.setFont(f);
+            const QString name = p.fontMetrics().elidedText(who.name.empty() ? tr("Somebody") : qs(who.name), Qt::ElideRight, 160);
+            const int h = p.fontMetrics().height() + 2, w = p.fontMetrics().horizontalAdvance(name) + 10;
+            const QRect tag(q.left() - 1, q.top() - h >= room.top() ? q.top() - h : q.bottom() + 1, w, h);
+            p.fillRect(tag, color);
+            p.setPen(Qt::white);
+            p.drawText(tag, Qt::AlignCenter, name);
+        }
+        p.restore();
+    }
 }
 
 // ---- filters and groups ----
@@ -951,6 +1046,7 @@ void GridView::paintEvent(QPaintEvent*) {
     if (fh) drawPane(p, QRect(hw + fw, hh, W - hw - fw, fh), 0, std::max(c, s->freezeCols));
     if (fw) drawPane(p, QRect(hw, hh + fh, fw, H - hh - fh), std::max(r, s->freezeRows), 0);
     if (fw && fh) drawPane(p, QRect(hw, hh, fw, fh), 0, 0);
+    drawPeople(p);
     // Headers
     const Range sel = selection(), lines = selLines();
     QFont f = font();
@@ -1282,6 +1378,9 @@ void GridView::dragTo(const QPoint& pt) {
 void GridView::mouseMoveEvent(QMouseEvent* e) {
     const QPoint pt = e->pos();
     if (drag_ == None) {
+        int over = -1;
+        for (auto& w : people_) if (w.sheet == sheet_ && w.row >= 0 && w.col >= 0 && (!arr_.on || lineOf(w.row) >= 0) && cellRect(w.row, w.col).contains(pt) && pt.x() > headW() && pt.y() > headH()) over = w.id;
+        if (over != overPerson_) { overPerson_ = over; viewport()->update(); }
         const bool form = borderAt(pt, true) < 0 && formButton().contains(pt);
         if (form != overForm_) { overForm_ = form; viewport()->update(); }
         if (form) { viewport()->setCursor(Qt::PointingHandCursor); return; }
@@ -1313,6 +1412,7 @@ QRect GridView::scrollArea() const {
 }
 void GridView::timerEvent(QTimerEvent* e) {
     if (e->timerId() == holdTimer_) { lift(); return; }
+    if (e->timerId() == nameTimer_) { killTimer(nameTimer_); nameTimer_ = 0; viewport()->update(); return; }
     if (e->timerId() != scrollTimer_) return QAbstractScrollArea::timerEvent(e);
     const QRect in = scrollArea();
     auto far = [](int v, int lo, int hi) { return v < lo ? v - lo : v > hi ? v - hi : 0; };

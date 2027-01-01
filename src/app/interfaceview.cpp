@@ -814,6 +814,14 @@ void InterfaceView::openRow(int row) {
     if (other && recordBox_) if (auto* s = recordBox_->findChild<QScrollArea*>("recordScroll")) s->verticalScrollBar()->setValue(0);
     if (row < 0) { if (cards_) cards_->setFocus(); if (calendar_) calendar_->setFocus(); }
 }
+void InterfaceView::follow(const std::function<int(int, bool, int)>& now) {
+    const Page* p = this->now();
+    if (!p || row_ < 0) return;
+    const int r = now(p->sheet, true, row_);
+    if (r == row_) return;
+    row_ = r;
+    if (record_) { if (r < 0) record_->clear(); else record_->moved(r); }
+}
 void InterfaceView::findText() { if (search_) { search_->setFocus(); search_->selectAll(); } }
 void InterfaceView::keyPressEvent(QKeyEvent* e) {
     if (e->key() == Qt::Key_Escape && row_ >= 0 && !names_) { openRow(-1); return; }

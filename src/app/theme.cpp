@@ -23,6 +23,10 @@ static Theme dark() {
     return {true, "#171c22", "#20262d", "#1b2127", "#39424c", "#2a323a", "#e8ecf0", "#a3aeba", "#5cc0d6", "#0d1a1f",
             "#1d3a43", "#2b333c", "#1e242b", "#ff9a92", "#7fd3a0", "#1e3a2a", "#d3a0e8", "#7fd3a0"};
 }
+QColor Theme::person(int i) {
+    static const QRgb all[] = {0xB3401F, 0x7B3FB5, 0xB0245E, 0x2F6F3E, 0x8A5A00, 0x3D5AC9, 0x5B6B12, 0x8C3B3B, 0x4A5568, 0x006D5B};
+    return QColor::fromRgb(all[size_t(std::max(0, i)) % std::size(all)]);
+}
 QColor Theme::ref(int i) {
     static const char* const l[] = {"#1f5fc4", "#a8500a", "#1c6b3f", "#8a3fa8", "#b3261e", "#0b6a80"};
     static const char* const d[] = {"#8ab4f8", "#f0a566", "#7fd3a0", "#d3a0e8", "#ff9a92", "#5cc0d6"};
