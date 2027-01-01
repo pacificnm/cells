@@ -121,6 +121,7 @@ QPixmap avatarPicture(const Profile& p, int size, qreal dpr) {
 }
 
 bool FitDialog::event(QEvent* e) {
+    if (e->type() == QEvent::DeferredDelete) return QDialog::event(e);  // nothing is left after that
     const bool r = QDialog::event(e);
     if (layout() && (e->type() == QEvent::Show || e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest)) {
         if (const int w = layout()->totalMinimumSize().width(); w > minimumWidth()) setMinimumWidth(w);
