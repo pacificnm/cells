@@ -14,6 +14,8 @@
 
 namespace cells {
 
+struct Expr;
+
 class Workbook;
 class Sheet;
 
@@ -92,6 +94,7 @@ struct Answer {
 };
 using Answers = std::map<int, Answer>;  // by column
 
+std::shared_ptr<const Expr> continuedFormula(const Workbook& wb, const Sheet& s, int col, int row);  // that of the rows above, for a new row; null if they have none
 int nextRow(const Sheet& s);  // the first one after everything in the sheet
 ColumnType formType(const Workbook& wb, int sheet, int col);  // the column's type, or what its cells look like
 bool worksItOut(const Workbook& wb, int sheet, int col);      // a formula does, so a form doesn't ask

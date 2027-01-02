@@ -70,6 +70,7 @@ public:
     int addPage(int place, const QString& interfaceName, cells::PageKind k, int sheet, const QString& name, bool linked);
     void openRow(int row);      // its details; -1 closes them
     int row() const { return row_; }
+    void follow(const std::function<int(int sheet, bool rows, int at)>& now);  // somebody else moved rows
     void flush();
     void findText();
     RecordView* record() const { return record_; }

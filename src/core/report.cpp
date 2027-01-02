@@ -34,8 +34,8 @@ std::vector<Pill>* Report::pills(Shelf s) {
 
 // ---- keeping reports tidy ----
 
-int Reports::freeId() const { int n = 0; for (auto& r : sheets) n = std::max(n, r.id); return n + 1; }
-int Reports::freeFieldId() const { int n = 0; for (auto& f : fields) n = std::max(n, f.id); return n + 1; }
+int Reports::freeId() const { int n = 0; for (auto& r : sheets) n = std::max(n, r.id); return newId(n); }
+int Reports::freeFieldId() const { int n = 0; for (auto& f : fields) n = std::max(n, f.id); return newId(n); }
 void Reports::tidy() {
     if (fields.size() > size_t(kMaxCalcFields)) fields.resize(kMaxCalcFields);
     if (sheets.size() > size_t(kMaxReports)) sheets.resize(kMaxReports);

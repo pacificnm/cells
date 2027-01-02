@@ -74,8 +74,9 @@ void Workbook::addRowColumns(int id) {
     commit();
 }
 Workbook::Quiet::Quiet(Workbook& w) : w(w) { w.noteRows(); }
-Workbook::Quiet::~Quiet() { for (auto& [id, snap] : w.step_.sheets) if (const Sheet* now = w.sheet(id)) snap.base = std::make_shared<Sheet>(*now); }
+Workbook::Quiet::~Quiet() { if (!w.replaying_) for (auto& [id, snap] : w.step_.sheets) if (const Sheet* now = w.sheet(id)) snap.base = std::make_shared<Sheet>(*now); }
 void Workbook::noteRows() {
+    if (replaying_) return;
     static const Sheet none;
     int64_t t = 0;
     for (auto& [id, snap] : step_.sheets) {
@@ -96,7 +97,7 @@ void Workbook::noteRows() {
             hit[r] = true;
         });
         for (size_t r = 0; r < hit.size(); ++r) if (hit[r]) {
-            if (!t) { t = clock ? clock() : int64_t(std::time(nullptr)); if (person.empty()) person_ = nullptr; else if (!person_ || *person_ != person) person_ = std::make_shared<const std::string>(person); }
+            if (!t) { t = (clock ? clock() : int64_t(std::time(nullptr))) + clockOffset; const std::string& who = signer ? *signer : person; if (who.empty()) person_ = nullptr; else if (!person_ || *person_ != who) person_ = std::make_shared<const std::string>(who); }
             RowLog l = now.logAt(int(r));
             if (!now.rowHeld(int(r))) l = {};
             else if (!was.rowHeld(int(r))) l = {t, t, person_, person_};
@@ -122,7 +123,7 @@ void Workbook::fillRowColumns() {
         }
         for (size_t k = s.nameRows; k < hit.size(); ++k) if (hit[k]) {
             const int r = int(k);
-            if (!s.logAt(r).empty() && !s.rowHeld(r)) s.setLog(r, {});
+            if (!exact_ && !s.logAt(r).empty() && !s.rowHeld(r)) s.setLog(r, {});  // or else whoever made the change did that
             const RowLog l = s.logAt(r);
             for (auto [c, kind] : cols) {
                 const bool made = kind == Kind::Created || kind == Kind::CreatedBy;
@@ -241,6 +242,7 @@ void Workbook::begin() {
     step_.scriptsBefore = scripts_;
     step_.facesBefore = faces_;
     step_.reportsBefore = reports_;
+    step_.axesBefore = axes();
 }
 Sheet* Workbook::touch(int id) {
     const auto i = sheets_.find(id);
@@ -268,7 +270,10 @@ void Workbook::commit() {
         renamed = renamed || now->name != snap.before->name;
         if (!cells) Sheet::diff(*snap.before, *now, [&](int, int, const Cell&, const Cell&) { cells = true; });
     }
-    if (!structure && !scripts && !faces && !layout && !renamed && !cells) return;
+    if (!structure && !scripts && !faces && !layout && !renamed && !cells) {
+        for (auto& [id, snap] : s.sheets) if (const auto i = sheets_.find(id); i != sheets_.end() && snap.before) *i->second = *snap.before;  // such as rows that moved below everything
+        return;
+    }
     if (scripts) reloadScripts();
     settle(before, structure);
     for (auto& [id, snap] : s.sheets) if (const Sheet* now = sheet(id)) snap.after = std::make_shared<Sheet>(*now);
@@ -277,11 +282,14 @@ void Workbook::commit() {
     s.facesAfter = faces_;
     s.reportsAfter = reports_;
     for (auto& [id, snap] : s.sheets) if (!s.focus || sheet(id)) s.focus = id;
+    s.axesAfter = axes();
     s.id = ++stepId_;
+    if (readOnly && !onlyViews(s)) { apply(s, false); if (refused) refused(); return; }
     undo_.push_back(std::move(s));
     if (undo_.size() > 200) undo_.erase(undo_.begin());
     redo_.clear();
     save();
+    if (onChange) tell(undo_.back());
     std::vector<int> touched;
     for (auto& [id, old] : before) touched.push_back(id);
     roomForSpills(touched);
@@ -305,8 +313,27 @@ int Workbook::apply(const Step& s, bool forward) {
     save();
     return s.focus && sheet(s.focus) ? s.focus : s.sheets.empty() && !structure ? 0 : order_.front();
 }
+bool Workbook::onlyViews(const Step& s) const {
+    if (s.orderBefore != s.orderAfter || s.scriptsBefore != s.scriptsAfter || !(s.facesBefore == s.facesAfter) || !(s.reportsBefore == s.reportsAfter)) return false;
+    for (auto& [id, snap] : s.sheets) {
+        if (!snap.before || !snap.after) return false;
+        Sheet was = *snap.before;
+        was.view = snap.after->view;
+        bool same = was.sameLayout(*snap.after) && was.name == snap.after->name;
+        if (same) Sheet::diff(was, *snap.after, [&](int, int, const Cell&, const Cell&) { same = false; });
+        if (!same) return false;
+    }
+    return true;
+}
+// Whether the next step to take back may not be
+bool Workbook::refuse(std::vector<Step>& from) {
+    if (!readOnly || onlyViews(from.back())) return false;
+    if (refused) refused();
+    return true;
+}
 int Workbook::undo() {
-    if (undo_.empty()) return 0;
+    if (undo_.empty() || refuse(undo_)) return 0;
+    if (shared_) return takeBack(undo_, redo_);
     redo_.push_back(std::move(undo_.back()));
     undo_.pop_back();
     return apply(redo_.back(), false);
@@ -324,11 +351,14 @@ void Workbook::joinLast() {
     s.scriptsAfter = std::move(last.scriptsAfter);
     s.facesAfter = std::move(last.facesAfter);
     s.reportsAfter = std::move(last.reportsAfter);
+    s.ops.insert(s.ops.end(), last.ops.begin(), last.ops.end());
+    s.axesAfter = std::move(last.axesAfter);
     s.focus = last.focus;
     s.id = last.id;
 }
 int Workbook::redo() {
-    if (redo_.empty()) return 0;
+    if (redo_.empty() || refuse(redo_)) return 0;
+    if (shared_) return takeBack(redo_, undo_);
     undo_.push_back(std::move(redo_.back()));
     redo_.pop_back();
     return apply(undo_.back(), true);
@@ -377,7 +407,7 @@ void Workbook::settle(const std::unordered_map<int, std::shared_ptr<const Sheet>
 int Workbook::addSheet(const std::string& name) {
     begin();
     auto s = std::make_shared<Sheet>();
-    s->id = nextSheet_++;
+    s->id = newSheetId();
     s->name = name.empty() || sheetByName(name) ? uniqueName("Sheet") : name;
     step_.sheets[s->id];
     if (rowColumns) putRowColumns(*this, *s);
@@ -391,8 +421,9 @@ int Workbook::duplicateSheet(int id) {
     if (!src) return 0;
     begin();
     auto s = std::make_shared<Sheet>(*src);
-    s->id = nextSheet_++;
+    s->id = newSheetId();
     s->name = src->name + " copy";
+    s->sync = {};  // only one of them follows the file
     for (int i = 2; sheetByName(s->name); ++i) s->name = src->name + " copy " + std::to_string(i);
     for (auto& [c, t] : s->colType) if ((t.kind == Kind::Link || t.kind == Kind::Lookup) && t.target == id) t.target = s->id;  // rows that link to each other
     step_.sheets[s->id].base = std::make_shared<Sheet>(*s);  // its rows keep their history
@@ -445,7 +476,7 @@ std::optional<std::string> Workbook::setInput(int id, int r, int c, const std::s
         return from.empty() ? "This column is a lookup, so nothing can be typed in it." : "This shows " + from + ". Change it there.";
     }
     if (!text.empty() && (filled || (own >= 0 && c >= own))) {
-        if (filled && (own < 0 || (c > own && !s->at(r, c).value.isBlank()) || s->colType.rbegin()->first + c - own + 1 >= kMaxCols)) return "Cells fills in this column by itself.";
+        if (filled && (own < 0 || c < own || (c > own && !s->at(r, c).value.isBlank()) || s->colType.rbegin()->first + c - own + 1 >= kMaxCols)) return "Cells fills in this column by itself.";
         if (s->colType.rbegin()->first + c - own + 1 < kMaxCols) {
             if (text.size() > 1 && text[0] == '=') if (auto p = parseFormula(std::string_view(text).substr(1), [this](const std::string& n) { return sheetByName(n); }); !p.expr) return p.error;
             begin();
@@ -1231,13 +1262,19 @@ void Workbook::setView(int id, View v) {
     commit();
 }
 
-void Workbook::insertLines(int id, bool rows, int at, int count) {
+void Workbook::insertLines(int id, bool rows, int at, int count) { insertLines(id, rows, at, count, nullptr); }
+void Workbook::insertLines(int id, bool rows, int at, int count, const std::vector<Axis::Run>* ids) {
     if (count == 0 || !sheet(id)) return;
     begin();
     {
     Quiet quiet(*this);
     unspill(id);
-    touch(id)->shift(rows, at, count);
+    LineOp op;
+    op.kind = count > 0 ? LineOp::Insert : LineOp::Delete; op.sheet = id; op.rows = rows; op.at = at; op.count = std::abs(count);
+    op.before = rows ? sheet(id)->rowIds : sheet(id)->colIds;
+    touch(id)->shift(rows, at, count, ids);
+    op.after = rows ? sheet(id)->rowIds : sheet(id)->colIds;
+    step_.ops.push_back(std::move(op));
     if (!rows) remapLookups([&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; }, id);
     if (!rows) remapPages(id, [&](int c) { return c < at ? c : count < 0 && c < at - count ? -1 : c + count < kMaxCols ? c + count : -1; });
     // Every formula that points past the change has to follow it.
@@ -1281,7 +1318,12 @@ bool Workbook::moveColumns(int id, int from, int count, int to, int* changed) {
     {
     Quiet quiet(*this);
     unspill(id);
+    LineOp op;
+    op.kind = LineOp::Move; op.sheet = id; op.rows = false; op.at = from; op.count = count; op.to = to;
+    op.before = sheet(id)->colIds;
     touch(id)->moveCols(from, count, to);
+    op.after = sheet(id)->colIds;
+    step_.ops.push_back(std::move(op));
     remapLookups(at, id);
     remapPages(id, at);
     for (int sid : order_) {
@@ -1371,6 +1413,39 @@ bool Workbook::rowToTitles(int id, int row, std::string* why, int* kept) {
     if (kept) *kept = other;
     return true;
 }
+void Workbook::deleteRows(int id, const std::vector<std::pair<int, int>>& blocks) {
+    if (blocks.empty() || !sheet(id)) return;
+    begin();
+    {
+    Quiet quiet(*this);
+    unspill(id);
+    AxisPtr axis = sheet(id)->rowIds;
+    for (auto b = blocks.rbegin(); b != blocks.rend(); ++b) {
+        LineOp op;
+        op.kind = LineOp::Delete; op.sheet = id; op.rows = true; op.at = b->first; op.count = b->second;
+        op.before = axis;
+        auto a = std::make_shared<Axis>(*axis);
+        a->erase(b->first, b->second);
+        op.after = axis = std::move(a);
+        step_.ops.push_back(std::move(op));
+    }
+    touch(id)->dropRows(blocks);
+    sheets_[id]->rowIds = axis;
+    for (int sid : order_) {
+        std::vector<std::tuple<int, int, ExprPtr>> hit;
+        sheets_[sid]->each({0, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int c, const Cell& x) {
+            if (!x.formula) return;
+            ExprPtr n = x.formula;
+            for (auto b = blocks.rbegin(); b != blocks.rend(); ++b) n = shiftRefs(n, id, sid, true, b->first, -b->second);
+            if (n != x.formula) hit.emplace_back(r, c, n);
+        });
+        if (hit.empty()) continue;
+        Sheet* s = touch(sid);
+        for (auto& [r, c, n] : hit) s->edit(r, c).formula = n;
+    }
+    }
+    commit();
+}
 void Workbook::deleteLines(int id, bool rows, int at, int count) { insertLines(id, rows, at, -count); }
 
 void Workbook::sortRange(int id, const Range& g0, int byCol, bool asc) {
@@ -1395,16 +1470,27 @@ void Workbook::sortRange(int id, const Range& g0, int byCol, bool asc) {
             by.push_back(any ? t->order(v) : v);
         } else by.push_back(v);
     }
-    std::optional<Quiet> quiet;
-    if (holdsRows(*cur, g)) quiet.emplace(*this);  // whole rows: each keeps its history
     std::stable_sort(rows.begin(), rows.end(), [&](int a, int b) {
         const Value &x = by[a - g.r0], &y = by[b - g.r0];
         if (x.isBlank() || y.isBlank()) return !x.isBlank() && y.isBlank();  // blanks last, either way
         const int c = compareValues(x, y);
         return asc ? c < 0 : c > 0;
     });
+    reorder(id, g, rows, holdsRows(*cur, g));
+    commit();
+}
+// Puts the rows `rows` in the block, from its top down
+void Workbook::reorder(int id, const Range& g, const std::vector<int>& rows, bool whole) {
+    std::optional<Quiet> quiet;
+    if (whole) quiet.emplace(*this);  // whole rows: each keeps its history
     Sheet* s = touch(id);
     const Sheet old = *s;
+    LineOp op;
+    op.kind = LineOp::Reorder; op.sheet = id; op.at = g.r0; op.count = int(rows.size()); op.from = rows; op.c0 = g.c0; op.c1 = g.c1; op.whole = whole;
+    op.before = s->rowIds;
+    if (whole && !rows.empty()) { auto a = std::make_shared<Axis>(*s->rowIds); a->reorder(g.r0, rows); s->rowIds = std::move(a); }
+    op.after = s->rowIds;
+    step_.ops.push_back(std::move(op));
     // Borders stay where they are, as in Excel, so a line under the header or around a table isn't scattered
     std::map<std::pair<int, int>, int> mixed;
     auto withLines = [&](int look, int lines) {
@@ -1424,8 +1510,6 @@ void Workbook::sortRange(int id, const Range& g0, int byCol, bool asc) {
         }
         if (quiet) s->setLog(to, old.logAt(from));
     }
-    quiet.reset();
-    commit();
 }
 
 void Workbook::copyCells(int from, const Range& g, int to, int r0, int c0) {
@@ -1545,6 +1629,7 @@ void Workbook::moveCells(int from, const Range& g0, int to, int r0, int c0) {
         }
         if (a != b) for (auto& [c, t] : a->colType) if (t.kind == Kind::Lookup && t.via >= g.c0 && t.via <= g.c1) t.via = -1;
         const auto to = [&](int c) { return c >= g.c0 && c <= g.c1 ? (a == b ? c + dc : -1) : a == b && c >= dest.c0 && c <= dest.c1 ? -1 : c; };
+        if (a == b) { const auto cut = a->sync.skipped; a->sync.remap(to); a->sync.skipped = cut; } else a->sync.remap(to);
         a->view.remap(to);
         remapForms(a->forms, to);
         remapPages(from, to);
@@ -1900,7 +1985,7 @@ void Workbook::reloadScripts() {
 }
 void Workbook::setScripts(std::vector<Script> s) {
     begin();
-    for (auto& x : s) if (!x.id) x.id = nextScript_++;
+    for (auto& x : s) if (!x.id) x.id = shared_ ? newId(0) : nextScript_++;
     scripts_ = std::move(s);
     commit();
 }

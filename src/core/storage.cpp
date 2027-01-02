@@ -197,10 +197,50 @@ std::string itemJson(const FormItem& q) {
     o += "\"size\":" + std::to_string(q.size) + ",\"color\":" + std::to_string(q.color) + "}";
     return o;
 }
+// Files from before 0.29 have no sheets that follow a file.
+bool hasSyncs(sqlite3* db) { Stmt s(db, "SELECT json FROM sheet_source LIMIT 0"), c(db, "SELECT name FROM source_column LIMIT 0"); return s.s && c.s; }
+const char* const kSyncs = R"(
+CREATE TABLE IF NOT EXISTS sheet_source (
+  sheet_id INTEGER PRIMARY KEY REFERENCES tab(id) ON DELETE CASCADE, kind TEXT NOT NULL, json TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS source_column (
+  sheet_id INTEGER NOT NULL REFERENCES tab(id) ON DELETE CASCADE, col INTEGER NOT NULL, name TEXT NOT NULL,
+  PRIMARY KEY (sheet_id, col)) STRICT, WITHOUT ROWID;
+)";
 int pragma(sqlite3* db, const char* sql) { Stmt s(db, sql); return s.step() ? int(s.num(0)) : 0; }
 }  // namespace
 
-std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, std::string* error) {
+std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, std::string* error) { return open(path, create, nullptr, error); }
+std::unique_ptr<Storage> Storage::fromBytes(const std::string& bytes, std::string* error) { return open(":memory:", false, &bytes, error); }
+std::string Storage::bytes() {
+    if (!flush(nullptr)) return {};
+    std::lock_guard g(mu_);
+    sqlite3_int64 n = 0;
+    unsigned char* p = sqlite3_serialize(db_, "main", &n, 0);
+    std::string o = p ? std::string(reinterpret_cast<const char*>(p), size_t(n)) : std::string();
+    sqlite3_free(p);
+    return o;
+}
+uint64_t Storage::hash() {
+    flush(nullptr);
+    std::lock_guard g(mu_);
+    uint64_t h = 1469598103934665603ull;
+    auto add = [&](const void* d, size_t n) { const auto* p = static_cast<const unsigned char*>(d); for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull; h = (h ^ n) * 1099511628211ull; };
+    std::vector<std::string> tables;
+    { Stmt t(db_, "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"); while (t.step()) tables.push_back(t.text(0)); }
+    for (auto& t : tables) {
+        Stmt s(db_, ("SELECT * FROM " + t).c_str());  // the names are ours
+        for (bool first = true; s.step(); first = false) {
+            if (first) add(t.data(), t.size());
+            for (int c = 0; c < sqlite3_column_count(s.s); ++c) {
+                const int type = sqlite3_column_type(s.s, c);
+                if (type == SQLITE_BLOB) add(sqlite3_column_blob(s.s, c), sqlite3_column_bytes(s.s, c));
+                else { const std::string x = type == SQLITE_NULL ? "" : s.text(c); add(x.data(), x.size()); }
+            }
+        }
+    }
+    return h;
+}
+std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, const std::string* bytes, std::string* error) {
     if (error) error->clear();
     auto fail = [&](const std::string& m) { if (error) *error = m; return nullptr; };
     auto st = std::make_unique<Storage>();
@@ -208,6 +248,12 @@ std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, std
     if (sqlite3_open_v2(path.c_str(), &st->db_, flags | SQLITE_OPEN_FULLMUTEX, nullptr) != SQLITE_OK)
         return fail(std::string("Cells couldn't open this file: ") + (st->db_ ? sqlite3_errmsg(st->db_) : "out of memory"));
     sqlite3* db = st->db_;
+    if (bytes) {
+        auto* p = static_cast<unsigned char*>(sqlite3_malloc64(bytes->size()));
+        if (!p) return fail("out of memory");
+        std::copy(bytes->begin(), bytes->end(), p);
+        if (sqlite3_deserialize(db, "main", p, sqlite3_int64(bytes->size()), sqlite3_int64(bytes->size()), SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE) != SQLITE_OK) return fail("This isn't a Cells workbook.");
+    } else if (path == ":memory:") sql(db, "PRAGMA page_size=512");
     // Files can come from anyone, so nothing stored in the database's structure gets to run.
     sqlite3_db_config(db, SQLITE_DBCONFIG_DEFENSIVE, 1, nullptr);
     sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr);
@@ -317,6 +363,11 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             else if (const auto p = sets.find({i->first, q.num(3)}); p != sets.end()) v.sets[p->second].conditions.push_back(c);
         }
         for (auto& [id, sh] : wb.sheets_) if (sh->view.empty()) sh->view.all = true;
+    }
+    if (hasSyncs(db_)) {
+        Stmt s(db_, "SELECT sheet_id, json FROM sheet_source WHERE kind='excel'"), c(db_, "SELECT sheet_id, col, name FROM source_column");
+        while (s.step()) if (const auto i = wb.sheets_.find(int(s.num(0))); i != wb.sheets_.end()) i->second->sync.setSettings(s.text(1));
+        while (c.step()) if (const auto i = wb.sheets_.find(int(c.num(0))); i != wb.sheets_.end() && i->second->sync.on() && c.num(1) >= 0 && c.num(1) < kMaxCols) i->second->sync.cols[int(c.num(1))] = c.text(2);
     }
     std::map<std::pair<int, int>, Rules> formRules;  // by sheet and column
     if (hasForms(db_)) {
@@ -767,6 +818,16 @@ bool Storage::write(const Job& j, std::string& error) {
                 if (!s.exec()) return fail();
             }
         }
+    }
+    bool syncs = hasSyncs(db_);
+    for (auto& sh : j.layouts) {
+        if (!syncs) { if (!sh->sync.on()) continue; if (!sql(db_, kSyncs)) return fail(); syncs = true; }
+        for (const char* t : {"DELETE FROM sheet_source WHERE sheet_id=?", "DELETE FROM source_column WHERE sheet_id=?"}) { Stmt d(db_, t); d.bind(1, sh->id); if (!d.exec()) return fail(); }
+        if (!sh->sync.on()) continue;
+        Stmt s(db_, "INSERT INTO sheet_source (sheet_id, kind, json) VALUES (?, 'excel', ?)"), c(db_, "INSERT INTO source_column (sheet_id, col, name) VALUES (?, ?, ?)");
+        s.bind(1, sh->id); s.bind(2, sh->sync.settings());
+        if (!s.exec()) return fail();
+        for (auto& [col, name] : sh->sync.cols) { c.bind(1, sh->id); c.bind(2, col); c.bind(3, name); if (!c.exec()) return fail(); }
     }
     bool primary = hasPrimary(db_);
     for (auto& sh : j.layouts) {

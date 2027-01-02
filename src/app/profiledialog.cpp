@@ -121,6 +121,7 @@ QPixmap avatarPicture(const Profile& p, int size, qreal dpr) {
 }
 
 bool FitDialog::event(QEvent* e) {
+    if (e->type() == QEvent::DeferredDelete) return QDialog::event(e);  // nothing is left after that
     const bool r = QDialog::event(e);
     if (layout() && (e->type() == QEvent::Show || e->type() == QEvent::Resize || e->type() == QEvent::LayoutRequest)) {
         if (const int w = layout()->totalMinimumSize().width(); w > minimumWidth()) setMinimumWidth(w);
@@ -190,7 +191,7 @@ ProfileDialog::ProfileDialog(QWidget* parent, bool first) : FitDialog(parent), f
     email_->setMaxLength(254);
     v->addWidget(label(tr("&Email address"), email_));
     v->addWidget(email_);
-    v->addWidget(words(tr("Kept in your default folder. Cells doesn't send it anywhere."), "muted"));
+    v->addWidget(words(tr("Kept in your default folder. People you share a workbook with see your name. Your email address isn't sent anywhere."), "muted"));
     note_ = words({}, "problem");
     v->addWidget(note_);
     v->addStretch();

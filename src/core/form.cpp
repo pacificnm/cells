@@ -55,7 +55,7 @@ ColumnType formType(const Workbook& wb, int id, int col) {
     return t;
 }
 // The formula that continues this column in a new row, if the rows above have one.
-static ExprPtr nextFormula(const Workbook& wb, const Sheet& s, int col, int row) {
+ExprPtr continuedFormula(const Workbook& wb, const Sheet& s, int col, int row) {
     if (row - 1 < s.nameRows) return nullptr;
     const ExprPtr& f = s.at(row - 1, col).formula;
     if (!f) return nullptr;
@@ -79,7 +79,7 @@ bool worksItOut(const Workbook& wb, int id, int col) {
     if (!s) return false;
     if (s->filledCol(col)) return true;
     const int row = nextRow(*s);
-    return nextFormula(wb, *s, col, row) || (row > s->nameRows && s->at(row - 1, col).spilled);
+    return continuedFormula(wb, *s, col, row) || (row > s->nameRows && s->at(row - 1, col).spilled);
 }
 Form defaultForm(const Workbook& wb, int id) {
     Form f;
@@ -166,7 +166,7 @@ int submitForm(Workbook& wb, int id, const Form& f, const Answers& answers) {
     for (size_t i = 0; i < f.items.size(); ++i) if (const auto a = answers.find(f.items[i].col); shown[i] && !f.items[i].section && a != answers.end())
         if (Value v = answerValue(wb, id, a->first, a->second); !v.isBlank()) puts.push_back({a->first, a->second, formType(wb, id, a->first), std::move(v)});
     std::vector<std::pair<int, ExprPtr>> formulas;
-    for (int c = 0; c < s->colCount(); ++c) if (ExprPtr e = nextFormula(wb, *s, c, row); e && std::none_of(puts.begin(), puts.end(), [c](auto& p) { return p.col == c; })) formulas.emplace_back(c, std::move(e));
+    for (int c = 0; c < s->colCount(); ++c) if (ExprPtr e = continuedFormula(wb, *s, c, row); e && std::none_of(puts.begin(), puts.end(), [c](auto& p) { return p.col == c; })) formulas.emplace_back(c, std::move(e));
     wb.begin();
     // Numbers look as they do in the row above
     if (row > s->nameRows) for (int c = 0, n = s->colCount(); c < n; ++c)

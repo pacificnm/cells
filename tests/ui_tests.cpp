@@ -16,6 +16,7 @@
 #include <QAbstractItemView>
 #include <QListWidget>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QStatusBar>
@@ -46,6 +47,9 @@
 #include "parts.h"
 #include "profiledialog.h"
 #include "richtext.h"
+#include "sheetsync.h"
+#include "syncdialog.h"
+#include "tinyxlsx.h"
 #include "theme.h"
 #include "viewpanel.h"
 
@@ -4254,6 +4258,95 @@ private slots:
         QCOMPARE(pageNow()->items.size(), size_t(8));
         shot("report-dash-big");
         QApplication::setFont(was);
+    }
+    // A sheet that follows an Excel file
+    void syncedSheet() {
+        QTemporaryDir folder;
+        const auto put = [&](const QString& name, const Table& t, int age = 0) { const QString p = folder.filePath(name); writeXlsx(ss(p), {{"Sheet1", t}}); QFile f(p); QVERIFY(f.open(QIODevice::ReadWrite)); f.setFileTime(QDateTime::currentDateTime().addSecs(-age), QFileDevice::FileModificationTime); };
+        const auto shots = [&](QWidget* x, const char* n) { if (const auto d = qEnvironmentVariable("CELLS_SHOTS"); !d.isEmpty()) { settle(); QTest::qWait(60); x->grab().save(d + "/" + n + ".png"); } };
+        SheetSync::every = 60; SheetSync::patience = 20;
+        struct Back { ~Back() { SheetSync::every = 10000; SheetSync::patience = 1000; } } back;
+        w->close(); settle(); w = MainWindow::newWorkbook();
+        Workbook* b = &w->workbook();
+        const Table one = {{"Order ID", "Customer", "Status", "Amount", "Order date"}, {"SO-1041", "Northwind Traders", "Open", "#1240.5", "@46387"}, {"SO-1042", "Blue Yonder", "Shipped", "#310", "@46387"}, {"SO-1043", "Fabrikam", "Open", "#89.99", "@46388"}, {"SO-1044", "Contoso", "Waiting", "#4500", "@46389"}};
+        put("orders-2026-12-31.xlsx", one, 100);
+        // The window for it
+        auto* d = w->syncDialog(folder.filePath("orders-2026-12-31.xlsx"));
+        QVERIFY(d);
+        settle();
+        QCOMPARE(d->findChild<QComboBox*>("syncWhich")->currentIndex(), 1);
+        QCOMPARE(d->findChild<QLineEdit*>("syncPattern")->text(), QString("orders-*.xlsx"));
+        auto* t = d->findChild<QTableWidget*>("syncColumns");
+        QCOMPARE(t->rowCount(), 5);
+        QCOMPARE(t->item(0, 3)->checkState(), Qt::Checked); QCOMPARE(t->item(1, 3)->checkState(), Qt::Unchecked);
+        QVERIFY(d->findChild<QLabel*>("syncNote")->text().startsWith("4 rows. Cells finds each one again by its Order ID"));
+        auto* ok = d->findChild<QPushButton*>("syncOk");
+        t->item(0, 0)->setCheckState(Qt::Unchecked); QVERIFY(!ok->isEnabled()); t->item(0, 0)->setCheckState(Qt::Checked); QVERIFY(ok->isEnabled());
+        t->item(0, 3)->setCheckState(Qt::Unchecked); QVERIFY(d->findChild<QLabel*>("syncNote")->text().contains("No column tells them apart")); QVERIFY(!d->findChild<QComboBox*>("syncGone")->isEnabled()); t->item(0, 3)->setCheckState(Qt::Checked);
+        QCOMPARE(d->findChild<QComboBox*>("syncInto")->currentData().toInt(), 1);  // the open sheet is empty
+        d->findChild<QComboBox*>("syncInto")->setCurrentIndex(0);
+        d->findChild<QComboBox*>("syncGone")->setCurrentIndex(1);
+        shots(d, "sync-dialog");
+        {
+            const QFont was = QApplication::font();
+            for (int more : {3, 6}) { QFont f = was; f.setPointSize(f.pointSize() + more); QApplication::setFont(f); settle(); for (auto* l : d->findChildren<QLabel*>()) if (l->isVisible() && l->wordWrap()) QVERIFY2(l->height() >= l->heightForWidth(l->width()), qPrintable(l->text())); }
+            QApplication::setFont(was); settle();
+        }
+        QTest::mouseClick(ok, Qt::LeftButton);
+        settle();
+        const int s = sheet();
+        QCOMPARE(qs(b->sheetName(s)), QString("orders"));
+        QCOMPARE(shown(0, 0) + shown(3, 1) + shown(0, 4), QString("SO-1041Contoso12/31/2026"));
+        QCOMPARE(qs(b->sheet(s)->colTitle.at(3)), QString("Amount"));
+        auto* bar = w->findChild<QFrame*>("syncBar"); auto* text = w->findChild<QLabel*>("syncText");
+        QVERIFY(bar->isVisible()); QVERIFY2(text->text().contains("4 rows added"), qPrintable(text->text()));
+        QTest::qWait(300); const auto quiet = b->lastChange(); QTest::qWait(300); QCOMPARE(b->lastChange(), quiet);  // nothing happens while the file stays as it is
+        // Notes beside the rows, and a formula
+        w->goTo("F2"); type("Call before delivery"); b->setColumnTitle(s, 5, "My notes"); b->setColumnTitle(s, 6, "With tax"); for (int r = 0; r < 4; ++r) b->setInput(s, r, 6, "=ROUND(D" + std::to_string(r + 1) + "*1.08,2)"); g()->refresh();
+        // The next day another file comes: one order left, one changed, one is new, in another order
+        Table two = one; two.erase(two.begin() + 1); two[1][2] = "Delivered"; std::swap(two[1], two[3]); two.push_back({"SO-1045", "Adventure Works", "Open", "#760", "@46390"});
+        w->goTo("B2");
+        put("orders-2027-01-01.xlsx", two);
+        QTRY_COMPARE(shown(0, 0), QString("SO-1042"));
+        QCOMPARE(shown(0, 2) + "|" + shown(0, 5) + "|" + shown(3, 0) + "|" + shown(3, 6), QString("Delivered|Call before delivery|SO-1045|820.8"));
+        QCOMPARE(g()->row(), 0);  // still on the same order
+        QTRY_VERIFY2(text->text().contains("1 row added, 1 changed, 1 removed"), qPrintable(text->text()));
+        shots(w, "sync-sheet");
+        // Undo isn't undone by the next look at the file
+        b->undo(); g()->refresh(); QCOMPARE(shown(0, 0), QString("SO-1041")); QTest::qWait(300); QCOMPARE(shown(0, 0), QString("SO-1041")); b->redo(); g()->refresh();
+        // Not while somebody types
+        w->goTo("F1"); type("half", 0); QVERIFY(g()->editing());
+        two[2][1] = "Fabrikam Inc"; put("orders-2027-01-02.xlsx", two, -5); QTest::qWait(400); QCOMPARE(shown(1, 1), QString("Fabrikam"));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return); QTRY_COMPARE(shown(1, 1), QString("Fabrikam Inc")); QCOMPARE(shown(0, 5), QString("half"));
+        w->goTo("B1"); type("x"); QVERIFY(w->findChild<QLabel*>("message")->text().contains("comes from the file")); b->undo(); g()->refresh();
+        // A file that can't be used changes nothing, and says so
+        { QFile f(folder.filePath("orders-2027-01-03.xlsx")); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("PK half a file"); f.close(); QVERIFY(f.open(QIODevice::ReadWrite)); f.setFileTime(QDateTime::currentDateTime().addSecs(20), QFileDevice::FileModificationTime); }
+        QTRY_VERIFY2(text->text().startsWith("Not synced with orders-*.xlsx."), qPrintable(text->text())); QCOMPARE(shown(1, 1), QString("Fabrikam Inc")); QCOMPARE(bar->property("bad").toBool(), true);
+        shots(w, "sync-problem");
+        QFile::remove(folder.filePath("orders-2027-01-03.xlsx")); QTRY_VERIFY(text->text().startsWith("Synced with"));
+        // The settings again: a column less, and nothing by itself
+        d = w->syncDialog(); QVERIFY(d); settle(); t = d->findChild<QTableWidget*>("syncColumns"); QCOMPARE(t->rowCount(), 5); QCOMPARE(d->findChild<QComboBox*>("syncGone")->currentIndex(), 1);
+        t->item(2, 0)->setCheckState(Qt::Unchecked); d->findChild<QCheckBox*>("syncAuto")->setChecked(false); QTest::mouseClick(d->findChild<QPushButton*>("syncOk"), Qt::LeftButton); settle();
+        QVERIFY(!b->sheet(s)->sync.cols.count(2)); QVERIFY(b->sheet(s)->sync.skipped.count("Status")); QCOMPARE(qs(b->sheet(s)->colTitle.at(2)), QString("Status"));
+        two[2][1] = "Fabrikam Ltd"; two[2][2] = "Lost"; put("orders-2027-01-02.xlsx", two, -50); QTest::qWait(300); QCOMPARE(shown(1, 1), QString("Fabrikam Inc"));
+        QTest::mouseClick(w->findChild<QPushButton*>("syncNow"), Qt::LeftButton); QTRY_COMPARE(shown(1, 1), QString("Fabrikam Ltd")); QCOMPARE(shown(1, 2), QString("Open"));
+        // Opened at another computer it waits for a yes
+        { Sync y = b->sheet(s)->sync; y.automatic = true; b->setSync(s, y); }
+        const QString f = dir.filePath("synced.cells"); QVERIFY(w->saveTo(f)); w->close(); settle();
+        QSettings().remove("syncFiles"); two[2][1] = "Fabrikam GmbH"; put("orders-2027-01-02.xlsx", two, -90);
+        w = MainWindow::openWorkbook(f); QVERIFY(w); b = &w->workbook(); w->goTo("orders!A1"); settle(); QTest::qWait(300);
+        text = w->findChild<QLabel*>("syncText"); QCOMPARE(shown(1, 1), QString("Fabrikam Ltd")); QVERIFY(text->text().contains("until you turn it on")); QCOMPARE(w->findChild<QPushButton*>("syncNow")->text(), QString("Turn on"));
+        QTest::mouseClick(w->findChild<QPushButton*>("syncNow"), Qt::LeftButton); QTRY_COMPARE(shown(1, 1), QString("Fabrikam GmbH"));
+        // And it ends
+        d = w->syncDialog(); QVERIFY(d); settle(); QTest::mouseClick(d->findChild<QPushButton*>("syncStop"), Qt::LeftButton); settle();
+        QVERIFY(!b->sheet(s)->sync.on()); QVERIFY(!w->findChild<QFrame*>("syncBar")->isVisible()); QCOMPARE(shown(1, 1), QString("Fabrikam GmbH"));
+        // Into a sheet that has the columns already, such as one that was imported
+        put("orders.xlsx", two); d = w->syncDialog(folder.filePath("orders.xlsx")); QVERIFY(d); settle(); QCOMPARE(d->findChild<QComboBox*>("syncWhich")->currentIndex(), 0);
+        d->findChild<QComboBox*>("syncInto")->setCurrentIndex(1); settle(); t = d->findChild<QTableWidget*>("syncColumns"); for (int i = 0; i < 5; ++i) QCOMPARE(static_cast<QComboBox*>(t->cellWidget(i, 2))->currentText(), t->item(i, 0)->text());
+        shots(d, "sync-into");
+        QTest::mouseClick(d->findChild<QPushButton*>("syncOk"), Qt::LeftButton); settle(); QCOMPARE(int(b->sheet(s)->sync.cols.size()), 5); QCOMPARE(shown(1, 2), QString("Lost")); QCOMPARE(b->sheet(s)->used().r1, 3);
+        // Closing while a file is being read
+        SheetSync::patience = 3000; put("orders.xlsx", one, -200); QTest::qWait(200); QElapsedTimer clock; clock.start(); w->close(); settle(); QVERIFY(clock.elapsed() < 1500);
     }
     void chartLooks() {  // a page with every kind, to look at
         const int s = manyOrders();

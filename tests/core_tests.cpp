@@ -11,6 +11,7 @@
 #include "eval.h"
 #include "format.h"
 #include "profile.h"
+#include "tinyxlsx.h"
 #include "workbook.h"
 #include "xlsx.h"
 
@@ -1430,11 +1431,95 @@ static void movedColumns() {
       Workbook::rowColumnsByDefault = false; Workbook::clock = nullptr; Workbook::person.clear(); }
 }
 
-int main(int argc, char**) {
+// Sheets that follow an Excel file
+static void syncs() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path();
+    const std::string file = (dir / "cells_sync.xlsx").string();
+    std::string err;
+    auto read = [&](const Sync& s, SourceTable& t) { Workbook b; return readSource(file, b, &err) && findTable(b, s, t, &err); };
+    auto row = [](const Workbook& w, int s, int r, int n = 5) { std::string o; for (int c = 0; c < n; ++c) o += (c ? "|" : "") + w.display(s, r, c); return o; };
+    const Table one = {{"Order ID", "Customer", "Amount", "Due"}, {"A-1", "North", "#10.5", "@46401"}, {"A-2", "South", "#20", "@46402"}, {"A-3", "East", "=10*3|30", "@46403"}};
+    writeXlsx(file, {{"Orders", one}, {"Other", {{"x"}, {"#1"}}}});
+    Workbook w; const int s = w.addSheet("Orders"), other = w.addSheet("Sums"); SyncResult n; SourceTable t;
+    Sync y; y.path = file; y.tab = "Orders"; y.keys = {"Order ID"};
+    OK(read(y, t)); EQ(err, ""); EQ(std::to_string(t.names.size()) + " " + std::to_string(t.rows.size()), "4 3"); EQ(guessKey(t), "Order ID");
+    // The first time: into an empty sheet, in one step with its settings
+    for (int c = 0; c < 4; ++c) { y.cols[c] = t.names[c]; }
+    w.begin(); w.setSync(s, y); for (int c = 0; c < 4; ++c) w.setColumnTitle(s, c, t.names[c]); OK(w.syncRows(s, t, "orders.xlsx", "v1", n, &err)); w.commit();
+    EQ(n.text(), "3 rows added"); EQ(row(w, s, 0), "A-1|North|10.5|1/14/2027|"); EQ(row(w, s, 2), "A-3|East|30|1/16/2027|"); OK(!w.sheet(s)->at(2, 2).formula); EQ(w.sheet(s)->sync.stamp, "v1"); EQ(w.sheet(s)->sync.note, "3 rows added"); OK(w.sheet(s)->sync.when > 0);
+    w.undo(); OK(!w.sheet(s)->sync.on()); EQ(row(w, s, 0), "||||"); w.redo();
+    // The same again is not a change
+    const auto last = w.lastChange(); OK(w.syncRows(s, t, "orders.xlsx", "v2", n, &err)); EQ(n.text(), "nothing new"); OK(!n.changed()); OK(w.lastChange() == last); EQ(w.sheet(s)->sync.stamp, "v1");
+    // The person's own columns stay with their rows, in any order. Formulas beside the rows go on
+    w.setInput(s, 1, 4, "call them"); for (int r = 0; r < 3; ++r) w.setInput(s, r, 5, "=C" + std::to_string(r + 1) + "*2"); w.setInput(other, 0, 0, "=SUM(Orders!C:C)"); w.setInput(other, 1, 0, "=Orders!B2");
+    writeXlsx(file, {{"Orders", {{"Order ID", "Customer", "Amount", "Due"}, {"A-4", "West", "#40", "@46404"}, {"A-2", "South Ltd", "#25", "@46402"}, {"A-1", "North", "#10.5", "@46401"}, {"", "Total", "#75"}}}});
+    OK(read(y, t)); OK(w.syncRows(s, t, "orders.xlsx", "v3", n, &err)); EQ(n.text(), "1 row added, 1 changed. 1 row isn't in the file and stayed. 1 row of the file has nothing to tell it by and was left out");
+    EQ(row(w, s, 1, 6), "A-2|South Ltd|25|1/15/2027|call them|50"); EQ(row(w, s, 2, 6), "A-3|East|30|1/16/2027||60"); EQ(row(w, s, 3, 6), "A-4|West|40|1/17/2027||80"); EQ(w.inputText(s, 3, 5), "=C4*2"); EQ(row(w, s, 4, 6), "|||||"); EQ(w.display(other, 0, 0), "105.5"); EQ(w.display(other, 1, 0), "South Ltd");
+    // Rows that left go, if that is wanted, and the others keep what is beside them
+    y = w.sheet(s)->sync; y.removes = true; w.setSync(s, y); OK(read(y, t));
+    std::erase_if(t.rows, [](auto& r) { return r[0].value.isText() && r[0].value.str() == "A-1"; }); OK(w.syncRows(s, t, "orders.xlsx", "v4", n, &err)); EQ(n.text(), "2 rows removed. 1 row of the file has nothing to tell it by and was left out");
+    EQ(row(w, s, 0, 6), "A-2|South Ltd|25|1/15/2027|call them|50"); EQ(row(w, s, 1, 6), "A-4|West|40|1/17/2027||80"); EQ(row(w, s, 2, 6), "|||||"); EQ(w.display(other, 1, 0), "South Ltd"); w.undo(); EQ(row(w, s, 0), "A-1|North|10.5|1/14/2027|");
+    // Columns: moved, deleted, new in the file and gone from it
+    w.moveColumns(s, 2, 1, 0); EQ(w.sheet(s)->sync.cols.at(0), "Amount"); EQ(w.sheet(s)->sync.cols.at(1), "Order ID"); w.deleteLines(s, false, 3, 1); OK(w.sheet(s)->sync.skipped.count("Due") == 1); OK(w.sheet(s)->sync.cols.size() == 3);
+    writeXlsx(file, {{"Orders", {{"Report of today"}, {"Order id", "Customer", "Due", "City"}, {"A-1", "North", "@46401", "Rome"}, {"A-9", "New", "@46401", "Oslo"}}}});
+    y = w.sheet(s)->sync; y.removes = false; w.setSync(s, y); OK(read(y, t)); EQ(err, ""); OK(w.syncRows(s, t, "orders.xlsx", "v5", n, &err)); EQ(n.text(), "1 row added, 1 changed, new column City. 3 rows aren't in the file and stayed. Not in the file any more: Amount");
+    EQ(row(w, s, 0, 6), "10.5|A-1|North||21|Rome"); EQ(row(w, s, 4, 6), "|A-9|New||0|Oslo"); EQ(w.sheet(s)->colTitle.at(5), "City"); OK(!w.sheet(s)->colTitle.count(3));
+    // Saved with the workbook
+    { const std::string f = (dir / "cells_sync.cells").string(), g = (dir / "cells_sync2.cells").string(), g2 = (dir / "cells_sync3.cells").string(); fs::remove(f); fs::remove(g); fs::remove(g2); OK(w.create(f, &err)); OK(w.saveCopy(g, &err)); Workbook v; OK(v.open(g, &err)); EQ(err, ""); OK(v.sheet(s)->sync == w.sheet(s)->sync); OK(!v.sheet(other)->sync.on()); w.setSync(s, {}); OK(w.flush(&err)); OK(w.saveCopy(g2, &err)); Workbook u; OK(u.open(g2, &err)); OK(!u.sheet(s)->sync.on()); w.undo(); }
+    { const int c = w.duplicateSheet(s); OK(!w.sheet(c)->sync.on()); w.undo(); }
+    { Sync a; a.path = "C:\\Extracts"; a.pattern = "a \"b\" *.xlsx"; a.tab = "Ж"; a.head = 3; a.keys = {"x", "y z"}; a.skipped = {"q"}; a.removes = true; a.grows = a.automatic = false; a.stamp = "s"; a.when = 5; a.note = "n"; Sync b; b.setSettings(a.settings()); OK(a == b); }
+    // What can't be synced changes nothing
+    const Sheet was = *w.sheet(s);
+    auto no = [&](const Table& x, const std::string& want) { writeXlsx(file, {{"Orders", x}}); EQ(read(w.sheet(s)->sync, t) ? "fine" : err, want); };
+    no({{"Order ID", "Customer"}}, "It has no rows, so nothing was changed."); no({{"Customer"}, {"x"}}, "It has no column called Order ID any more, which tells the rows apart.");
+    writeXlsx(file, {{"Sheet 2", one}}); OK(!read(w.sheet(s)->sync, t)); EQ(err, "It has no sheet called Orders any more.");
+    { std::ofstream(file, std::ios::binary) << tinyXlsx({{"Orders", one}}).substr(0, 900); OK(!read(w.sheet(s)->sync, t)); OK(!err.empty()); }
+    fs::remove(file); OK(!read(w.sheet(s)->sync, t)); OK(!err.empty());
+    { SourceTable e; e.names = {"Order ID"}; e.rows = {{{}}}; OK(!w.syncRows(s, e, "", "", n, &err)); EQ(err, "None of its rows has anything in the columns that tell them apart, so nothing was changed."); }
+    w.deleteLines(s, false, 1, 1); writeXlsx(file, {{"Orders", one}}); OK(read(w.sheet(s)->sync, t)); { const auto at = w.lastChange(); OK(!w.syncRows(s, t, "", "", n, &err)); OK(w.lastChange() == at); EQ(err, "The columns that tell the rows apart aren't all in this sheet any more. Choose them again in the settings."); } w.undo();
+    OK(w.sheet(s)->sameLayout(was));
+    // Types of columns, several keys, keys that repeat, and numbers that are words elsewhere
+    { Workbook b; const int a = b.addSheet("Lines"), c = b.addSheet("Customers"); b.setInput(c, 0, 0, "North"); SourceTable x; x.names = {"Order", "Line", "State", "Who", "Paid"};
+      auto r = [](double o, const char* l, const char* st, const char* who, const char* paid) { auto q = [](const char* z) { return SourceTable::Item{Value::text(z), ""}; }; return std::vector<SourceTable::Item>{{Value::number(o), ""}, q(l), q(st), q(who), q(paid)}; };
+      x.rows = {r(7, "1", "Open", "north", "yes"), r(7, "2", "Closed", "Else", "no"), r(8, "1", "open", "North", "yes"), r(8, "1", "Open", "North", "yes")};
+      Sync k; k.path = "f"; k.keys = {"Order", "Line"}; for (int i = 0; i < 5; ++i) k.cols[i] = x.names[i]; b.setSync(a, k);
+      ColumnType sel; sel.kind = Kind::Select; sel.add("Open"); b.setColumnType(a, 2, sel); ColumnType link; link.kind = Kind::Link; link.target = c; b.setColumnType(a, 3, link); ColumnType box; box.kind = Kind::Checkbox; b.setColumnType(a, 4, box); ColumnType text; text.kind = Kind::Text; b.setColumnType(a, 0, text);
+      OK(b.syncRows(a, x, "f", "1", n, &err)); EQ(n.text(), "4 rows added. 1 row of the file repeats an earlier one's key"); EQ(row(b, a, 0), "7|1|Open|North|TRUE"); EQ(row(b, a, 1), "7|2|Closed|Else|FALSE"); EQ(std::to_string(b.sheet(a)->colType.at(2).options.size()), "2"); OK(b.sheet(a)->at(0, 0).value.isText());
+      OK(b.syncRows(a, x, "f", "2", n, &err)); OK(!n.changed()); std::swap(x.rows[0], x.rows[1]); x.rows[0][2].value = Value::text("Open"); OK(b.syncRows(a, x, "f", "3", n, &err)); EQ(n.text(), "1 row changed. 1 row of the file repeats an earlier one's key"); EQ(row(b, a, 1), "7|2|Open|Else|FALSE"); }
+    // Without a key: in order
+    { Workbook b; const int a = b.addSheet("L"); SourceTable x; x.names = {"N"}; for (int i = 0; i < 5; ++i) x.rows.push_back({{Value::number(i), ""}}); Sync k; k.path = "f"; k.cols[0] = "N"; b.setSync(a, k); OK(b.syncRows(a, x, "", "", n, &err)); x.rows.resize(3); x.rows[0][0].value = Value::number(9); OK(b.syncRows(a, x, "", "", n, &err)); EQ(n.text(), "1 row changed, 2 removed"); EQ(row(b, a, 0, 1) + row(b, a, 2, 1) + row(b, a, 3, 1), "92"); }
+    // The history says which file it was, and leaves rows alone that stay as they are
+    { Workbook::rowColumnsByDefault = true; static int64_t now; now = 1798800000; Workbook::clock = [] { return now; }; Workbook::person = "Ann"; Workbook h; h.begin(); const int a = h.addSheet("Jobs"); h.commit();
+      SourceTable x; x.names = {"A", "B", "C", "D", "E"}; for (const char* k : {"p", "q"}) { x.rows.emplace_back(); for (int i = 0; i < 5; ++i) x.rows.back().push_back({Value::text(k), ""}); } Sync k; k.path = "f"; k.keys = {"A"}; h.setSync(a, k);
+      OK(!h.syncRows(a, x, "jobs.xlsx", "", n, &err)); k.cols[0] = "A"; h.setSync(a, k); OK(h.syncRows(a, x, "jobs.xlsx", "", n, &err)); EQ(std::to_string(h.rowColumnsAt(a)), "5"); EQ(h.display(a, 0, 4) + h.display(a, 0, 6) + h.display(a, 0, 8), "pjobs.xlsxjobs.xlsx");
+      now += 100; x.rows[1][1].value = Value::text("new"); const RowLog l = h.sheet(a)->logAt(0); OK(h.syncRows(a, x, "jobs-2.xlsx", "", n, &err)); EQ(n.text(), "1 row changed"); OK(h.sheet(a)->logAt(0) == l); EQ(h.display(a, 1, 6) + h.display(a, 1, 8), "jobs.xlsxjobs-2.xlsx"); h.setInput(a, 0, 1, "x"); EQ(h.display(a, 0, 8), "Ann");
+      Workbook::rowColumnsByDefault = false; Workbook::clock = nullptr; Workbook::person.clear(); }
+    // Many rows at once go like one after the other
+    { auto fill = [](Workbook& b) { const int a = b.addSheet("A"), z = b.addSheet("Z"); for (int r = 0; r < 300; ++r) { b.setInput(a, r, 0, std::to_string(r)); if (r % 3 == 0) b.setInput(a, r, 2, "=A" + std::to_string(r + 1) + "+A5"); } b.setSize(a, true, 200, 201, 50); b.restyle(a, {250, 0, 250, kMaxCols - 1}, [](Style& s) { s.bold = true; }); b.setNameRows(a, 2); b.setInput(z, 0, 0, "=SUM(A!A10:A200)"); b.setInput(z, 1, 0, "=A!A130"); return a; };
+      const std::vector<std::pair<int, int>> blocks{{1, 1}, {7, 3}, {125, 10}, {190, 30}, {299, 1}};
+      Workbook p, q; const int a = fill(p), b = fill(q); p.deleteRows(a, blocks); q.begin(); for (size_t i = blocks.size(); i-- > 0;) q.deleteLines(b, true, blocks[i].first, blocks[i].second); q.commit();
+      int off = 0; for (int id : p.order()) { OK(p.sheet(id)->sameLayout(*q.sheet(id))); for (int r = 0; r < 300; ++r) { for (int c = 0; c < 4; ++c) off += p.inputText(id, r, c) != q.inputText(id, r, c) || p.display(id, r, c) != q.display(id, r, c); off += p.sheet(id)->logAt(r).empty() != q.sheet(id)->logAt(r).empty(); } } EQ(std::to_string(off), "0"); EQ(std::to_string(p.sheet(a)->used().r1), "254"); p.undo(); EQ(p.display(a, 299, 0), "299"); }
+    // Names of files
+    EQ(patternOf("orders.xlsx"), ""); EQ(patternOf("orders-2027-01-14.xlsx"), "orders-*.xlsx"); EQ(patternOf("orders_20270114_0600 final.xlsx"), "orders_* final.xlsx"); EQ(patternOf("Q1 sales.xlsx"), ""); EQ(patternOf("14.1.2027.xlsx"), "*.xlsx"); EQ(patternOf("extract2 01-14-2027.xlsx"), "extract2 *.xlsx");
+    OK(matchesPattern("Orders-2027.XLSX", "orders-*.xlsx")); OK(!matchesPattern("~$orders-1.xlsx", "orders-*.xlsx")); OK(matchesPattern("aXbXc", "a*b?c")); OK(!matchesPattern("abc", "ab")); OK(matchesPattern("", "*"));
+    fs::remove(file);
+}
+static void syncSpeed() {
+    SourceTable t; for (int c = 0; c < 12; ++c) t.names.push_back("C" + std::to_string(c));
+    for (int r = 0; r < 50000; ++r) { t.rows.emplace_back(); for (int c = 0; c < 12; ++c) t.rows.back().push_back({c % 3 ? Value::number(r * c) : Value::text("row " + std::to_string(r)), ""}); }
+    Workbook w; const int s = w.addSheet("Big"); Sync y; y.path = "f"; y.keys = {"C0"}; y.removes = true; for (int c = 0; c < 12; ++c) y.cols[c] = t.names[c]; w.setSync(s, y); SyncResult n; std::string err;
+    auto go = [&](const char* what) { const auto a = std::chrono::steady_clock::now(); w.syncRows(s, t, "", "", n, &err); std::cout << what << " of 50,000 rows by 12: " << n.text() << ", " << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - a).count() << " ms\n"; };
+    go("First sync"); go("Same again"); for (int r = 0; r < 50000; r += 100) t.rows[r][4].value = Value::number(-1); go("500 changes");
+    for (int r = 49999; r >= 0; r -= 100) t.rows.erase(t.rows.begin() + r); go("500 rows gone");
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "sync") { Workbook::rowColumnsByDefault = false; syncs(); syncSpeed(); std::cout << passed << " passed, " << failed << " failed\n"; return failed ? 1 : 0; }
     Workbook::rowColumnsByDefault = false;  // the other tests count their own columns
-    rowColumns(CELLS_TEST_DATA); lookups(); movedColumns();
+    rowColumns(CELLS_TEST_DATA); lookups(); movedColumns(); syncs();
     operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); reports(); scripts(); borders(); files(); profiles(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
-    if (argc > 1) { speed(); reportSpeed(); }
+    if (argc > 1) { speed(); reportSpeed(); syncSpeed(); }
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

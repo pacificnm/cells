@@ -17,6 +17,7 @@
 namespace cells {
 
 class Storage;
+struct Delta;
 
 using CellKey = uint64_t;
 inline CellKey key(int sheet, int r, int c) { return uint64_t(sheet) << 40 | uint64_t(r) << 16 | uint64_t(c); }
@@ -39,6 +40,7 @@ public:
     // them moves them along. Rows are always recorded, also in a sheet without the columns.
     static inline bool rowColumnsByDefault = true;
     static inline std::string person;                 // whose name goes on a change
+    std::optional<std::string> signer;                // instead of the person, such as the file that a sheet is synced with
     static inline int64_t (*clock)() = nullptr;       // for tests
     bool rowColumns = rowColumnsByDefault;            // whether new sheets, and sheets from before 0.20, get them
     int rowColumnsAt(int sheet) const;                // the first of those at the end, with nothing after them; or -1
@@ -108,6 +110,11 @@ public:
     void setPrimary(int sheet, int col);  // links to this sheet change to the names in that column
     void setFreeze(int sheet, int rows, int cols);
     void setView(int sheet, View v);  // filters and groups
+    void setSync(int sheet, Sync s);  // one without a path ends it. The rows stay
+    int freeColumn(int sheet);  // after the person's own, before those that Cells fills in; -1 if there is no room
+    // Brings the sheet up to date with what its file says; see sync.h. `from` goes on the rows as who changed them. Changes
+    // nothing if it returns false.
+    bool syncRows(int sheet, const SourceTable& t, const std::string& from, const std::string& stamp, SyncResult& out, std::string* why);
     void setForms(int sheet, std::vector<Form> forms);
     const Interfaces& interfaces() const { return faces_; }
     void setInterfaces(Interfaces all);
@@ -115,6 +122,7 @@ public:
     void setReports(Reports all);  // pages lose those that are gone
     void insertLines(int sheet, bool rows, int at, int count);
     void deleteLines(int sheet, bool rows, int at, int count);
+    void deleteRows(int sheet, const std::vector<std::pair<int, int>>& blocks);  // many at once: first row and count, top to bottom
     // Moves columns that are next to each other, with all that belongs to them, so that the first becomes column `to`. What
     // refers to a column follows it. `changed` counts the formulas that now have another answer, for which nothing else may
     // have changed since begin(). False if there is nowhere to go.
@@ -177,8 +185,48 @@ public:
     // Used while a formula runs.
     const Value& valueAt(int sheet, int r, int c) const;
 
+    // ---- sharing: see share.h ----
+    // Lines that came, went or changed places in a step, in order.
+    struct LineOp {
+        enum Kind : uint8_t { Insert, Delete, Move, Reorder } kind = Insert;
+        int sheet = 0;
+        bool rows = true;
+        int at = 0, count = 0, to = 0;
+        std::vector<int> from;  // Reorder: the rows that come to `at` and below; only the columns c0 to c1 if not `whole`
+        int c0 = 0, c1 = 0;
+        bool whole = false;
+        AxisPtr before, after;  // of the rows or columns
+    };
+    struct Change;  // one step that somebody made
+    using ChangePtr = std::shared_ptr<const Change>;
+    std::function<void(const ChangePtr&)> onChange;  // after each step made here, also undo and redo
+    struct State;  // what the workbook holds, without copying cells
+    using StatePtr = std::shared_ptr<const State>;
+    StatePtr state() const;
+    static StatePtr after(const State& s, const Change& c);  // where c was made on s
+    void setState(const State& s);  // no undo step
+    // Does a step again where the workbook may have changed since. Gives the step as it is now, or null if nothing is left.
+    // `lost` counts the cells that had no place to go any more.
+    ChangePtr replay(const Change& c, int* lost = nullptr);
+    std::string encode(const Change& c) const;  // for another computer that has the same workbook as before the step
+    enum class Take { Ok, Bad, Functions };     // Functions: done, and the file's functions are off until they are allowed again
+    Take take(const std::string& message, std::string* why = nullptr);  // from encode(); no undo step
+    std::string encodeView(int sheet) const;    // filters and groups, which are otherwise everybody's own
+    bool takeView(const std::string& message);
+    std::string snapshot(std::string* error);   // the whole file
+    uint64_t digest() const;                    // the same for workbooks that hold the same
+    std::vector<int> leaseSheetIds(int count);  // numbers for sheets that somebody else adds
+    void returnSheetIds(const std::vector<int>& ids) { spareIds_.insert(spareIds_.end(), ids.begin(), ids.end()); }
+    void useSheetIds(const std::vector<int>& ids) { leased_ = true; returnSheetIds(ids); }
+    int64_t clockOffset = 0;                    // seconds that the clock of the host is ahead
+    bool shared() const { return shared_; }
+    void share() { shared_ = true; }            // from here on undo takes back only what was done here
+    bool readOnly = false;                      // steps are taken back at once, but for filters and groups
+    std::function<void()> refused;              // after that happened
+
 private:
     friend class Storage;
+    friend struct Delta;
     struct Snap { std::shared_ptr<const Sheet> before, after, base; };  // base: rows are recorded up to here
     struct Step {
         std::unordered_map<int, Snap> sheets;
@@ -188,6 +236,9 @@ private:
         Reports reportsBefore, reportsAfter;
         int focus = 0;
         uint64_t id = 0;
+        std::vector<LineOp> ops;
+        std::map<int, std::pair<AxisPtr, AxisPtr>> axesBefore, axesAfter;  // rows and columns of every sheet
+        std::unordered_map<int, std::shared_ptr<const Sheet>> undone;  // while a step is taken back, what it had made
     };
     struct RangeKey {
         int sheet; Range r;
@@ -196,6 +247,21 @@ private:
     struct RangeHash { size_t operator()(const RangeKey& k) const; };
     struct RangeNode { RangeKey key; std::unordered_set<CellKey> users; };
 
+    std::map<int, std::pair<AxisPtr, AxisPtr>> axes() const;
+    void insertLines(int sheet, bool rows, int at, int count, const std::vector<Axis::Run>* ids);
+    void reorder(int sheet, const Range& g, const std::vector<int>& from, bool whole);
+    void runOp(const LineOp& op, const std::vector<Axis::Run>* ids);
+    enum class How { Exact, Later, Undo };  // Undo: leaves what somebody else changed since
+    void apply(const Delta& d, How how, int* lost);
+    Delta delta(const Step& s, bool backward);
+    void tell(const Step& s);
+    bool onlyViews(const Step& s) const;
+    bool refuse(std::vector<Step>& from);
+    Step finish();  // instead of commit(), for changes that were worked out elsewhere
+    int takeBack(std::vector<Step>& from, std::vector<Step>& to);
+    int newSheetId();
+    std::vector<int> spareIds_;
+    bool leased_ = false, shared_ = false, replaying_ = false, exact_ = false;
     void remapPages(int sheet, const std::function<int(int)>& fn);  // columns of the sheet got new numbers
     Sheet* touch(int id);  // the live sheet, remembered for undo
     struct Quiet { Workbook& w; explicit Quiet(Workbook& w); ~Quiet(); };  // what happens meanwhile isn't a change to the rows
@@ -237,6 +303,7 @@ private:
     std::vector<Script> scripts_, library_;
     Interfaces faces_;
     Reports reports_;
+    std::shared_ptr<Workbook> parts(const std::vector<int>& layouts, bool pages, int viewOf = 0) const;
     bool allowed_ = true;
 
     mutable std::unordered_map<int, std::shared_ptr<const Names>> names_;  // worked out when needed
@@ -262,6 +329,15 @@ private:
 
     std::unique_ptr<ScriptEngine> engine_;
     std::unique_ptr<Storage> storage_;
+};
+
+struct Workbook::Change { Step step; };
+struct Workbook::State {
+    std::unordered_map<int, std::shared_ptr<const Sheet>> sheets;
+    std::vector<int> order;
+    std::vector<Script> scripts;
+    Interfaces faces;
+    Reports reports;
 };
 
 }  // namespace cells

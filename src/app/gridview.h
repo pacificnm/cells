@@ -7,10 +7,11 @@
 
 #include "arrange.h"
 #include "formulaedit.h"
+#include "share.h"
 #include "workbook.h"
 
 // Where rows or columns are, in pixels, when only some have a custom size.
-class Axis {
+class Pixels {
 public:
     void set(const std::map<int, int>& sizes, int def, int count, double zoom);
     int size(int i) const;
@@ -36,6 +37,13 @@ public:
     void setSheet(int id);
     int sheet() const { return sheet_; }
     void refresh();  // after anything in the workbook changed
+
+    // Somebody else moved rows or columns: what the person was at stays where it was on screen. `now` says where a row or
+    // column of a sheet is by now, or -1. False if the cell being edited is gone.
+    using Now = std::function<int(int sheet, bool rows, int at)>;
+    bool follow(const Now& now);
+    void setPeople(const std::vector<cells::Person>& all);  // the cells that others are in
+    const std::vector<cells::Person>& people() const { return people_; }
 
     // Filters and groups. The rows on screen can then skip numbers and be in another order.
     bool arranged() const { return arr_.on; }
@@ -152,6 +160,7 @@ private:
     cells::Range selLines() const;         // the selection, counting lines instead of rows
     QRect lineRect(const cells::Range& lines) const;
     std::vector<QRect> rowRects(const cells::Range& rows) const;
+    void drawPeople(QPainter& p);
     void drawGroups(QPainter& p, int from, int width, int height);
     void toggleGroup(int line);
     struct Sum { cells::Calc calc = cells::Calc::None; cells::SummaryText shown; cells::ColumnKind kind = cells::ColumnKind::Text; };
@@ -200,7 +209,7 @@ private:
     int sheet_ = 0;
     std::map<int, std::pair<QRect, QPoint>> memory_;  // each sheet's selection and scroll position
     QPoint cur_{0, 0}, anchor_{0, 0}, end_{0, 0};
-    Axis rows_, cols_;  // rows_ counts lines
+    Pixels rows_, cols_;  // rows_ counts lines
     cells::Arrangement arr_;
     std::optional<cells::GroupLine> menuGroup_;
     int menuCol_ = 0;
@@ -233,6 +242,9 @@ private:
     bool editing_ = false;
     int editSheet_ = 0, editRow_ = 0, editCol_ = 0;
     std::vector<RefColor> refs_;
+    std::vector<cells::Person> people_;
+    std::map<int, qint64> arrived_;  // when each came to their cell: their name shows for a while
+    int overPerson_ = -1, nameTimer_ = 0;
     int marchSheet_ = 0;
     std::vector<cells::Range> march_;
 };

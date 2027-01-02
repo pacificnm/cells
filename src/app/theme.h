@@ -11,6 +11,7 @@ struct Theme {
     static void apply(int mode);  // 0 follow the system, 1 light, 2 dark
     // The colors given to references while a formula is being typed.
     static QColor ref(int i);
+    static QColor person(int i);  // somebody else in a shared workbook; 0 is who shares it. White text can be read on it
 };
 QIcon icon(const QString& name);
 QIcon appIcon();

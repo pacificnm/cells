@@ -81,6 +81,10 @@ struct Interface {
 using Interfaces = std::vector<Interface>;
 
 const Page* findPage(const Interfaces& all, int id, int* place = nullptr);  // place: of its interface
+// A number for something new, where the highest so far is `most`. While a workbook is shared, two people can make something
+// at the same moment, so these are picked at random.
+extern bool sharedIds;
+int newId(int most);
 int freePageId(const Interfaces& all);
 int freeInterfaceId(const Interfaces& all);
 void tidyInterfaces(Interfaces& all);  // limits, names, and links to pages that are gone

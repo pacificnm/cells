@@ -51,6 +51,11 @@
 #include "reportview.h"
 #include "parts.h"
 #include "profiledialog.h"
+#include "sheetsync.h"
+#include "syncdialog.h"
+#ifdef CELLS_SHARING
+#include "sharedialog.h"
+#endif
 #include "striplabel.h"
 #include "theme.h"
 #include "viewpanel.h"
@@ -168,7 +173,15 @@ void MainWindow::saveView() {
     viewTimer_->stop();
     if (QString why; !Prefs::setView(viewNow(), &why)) say(tr("Your view settings aren't saved. %1").arg(why));
 }
-void MainWindow::profileDialog() { if (commitEdit() && ProfileDialog(this).exec() == QDialog::Accepted) say(tr("Profile saved")); }
+void MainWindow::profileDialog() {
+    if (!commitEdit() || ProfileDialog(this).exec() != QDialog::Accepted) return;
+    say(tr("Profile saved"));
+#ifdef CELLS_SHARING
+    Profile p;
+    if (!Prefs::profile(p, nullptr)) return;
+    for (auto* w : windows) if (auto* h = qobject_cast<ShareServer*>(w->share_.get())) h->setName(qs(p.name)); else if (auto* c = qobject_cast<ShareClient*>(w->share_.get())) c->setName(qs(p.name));
+#endif
+}
 void MainWindow::preferences() {
     if (!commitEdit()) return;
     if (viewTimer_->isActive()) saveView();
@@ -194,7 +207,11 @@ MainWindow::MainWindow() {
     grid_ = new GridView;
     panel_ = new FunctionsPanel;
     ai_ = new AiPanel;
-    ai_->change = [this](const std::function<void()>& fn) { return change(fn); };
+    ai_->change = [this](const std::function<void()>& fn) {
+        const bool ok = change(fn);
+        if (!ok && refused_) throw whyNot();  // the assistant tells the person
+        return ok;
+    };
     ai_->sheet = [this] { return grid_->sheet(); };
     ai_->selected = [this] { return grid_->selection(); };
     ai_->typing = [this] { return grid_->editing(); };
@@ -286,6 +303,41 @@ MainWindow::MainWindow() {
     connect(toTitles, &QPushButton::clicked, this, [this] { useAsTitles(wb_->sheet(grid_->sheet())->nameRows - 1); grid_->setFocus(); });
     namesNotice_->hide();
 
+    // For sheets that follow an Excel file
+    syncBar_ = new QFrame;
+    syncBar_->setObjectName("syncBar");
+    auto* sr = new QHBoxLayout(syncBar_);
+    sr->setContentsMargins(14, 4, 10, 4);
+    syncText_ = new StripLabel("syncText");
+    syncText_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    syncNow_ = new QPushButton(tr("Sync now"));
+    syncNow_->setObjectName("syncNow");
+    syncSettings_ = new QPushButton(tr("Settings..."));
+    syncSettings_->setObjectName("syncSettings");
+    sr->addWidget(syncText_, 1);
+    sr->addWidget(syncNow_);
+    sr->addWidget(syncSettings_);
+    connect(syncNow_, &QPushButton::clicked, this, &MainWindow::syncNow);
+    connect(syncSettings_, &QPushButton::clicked, this, [this] { syncDialog(); });
+    syncBar_->hide();
+    sync_ = new SheetSync(this);
+    sync_->hold = [this] { return grid_->editing() || holdBack(); };
+#ifdef CELLS_SHARING
+    sync_->off = [this] { return qobject_cast<ShareClient*>(share_.get()) != nullptr; };  // the computer that shares the workbook does it
+#endif
+    sync_->bring = [this](const SheetSync::Found& f) -> QString {
+        SyncResult r;
+        std::string why;
+        const std::string name = wb_->sheetName(f.sheet);
+        beforeOthers();
+        const bool ok = wb_->syncRows(f.sheet, f.table, ss(f.file.name()), ss(f.file.stamp), r, &why);
+        if (ok && !r.changed()) return {};
+        afterOthers(false);
+        if (ok) say(tr("%1 synced: %2").arg(qs(name), qs(r.text())));
+        return qs(why);
+    };
+    connect(sync_, &SheetSync::changed, this, &MainWindow::showSync);
+
     auto* tabRow = new QWidget;
     tabRow->setObjectName("tabRow");
     tabRow->setAttribute(Qt::WA_StyledBackground);
@@ -309,6 +361,7 @@ MainWindow::MainWindow() {
     auto* lv = new QVBoxLayout(left);
     lv->setContentsMargins(0, 0, 0, 0);
     lv->setSpacing(0);
+    lv->addWidget(syncBar_);
     lv->addWidget(namesNotice_);
     lv->addWidget(grid_, 1);
     lv->addWidget(tabRow);
@@ -380,7 +433,19 @@ MainWindow::MainWindow() {
     th->setContentsMargins(0, 0, 8, 0);
     th->setSpacing(0);
     th->addWidget(menus_);
+#ifdef CELLS_SHARING
+    shareState_ = new StripLabel("shareState");
+    th->addWidget(new Strip({message_, stats_, shown_, shareState_, state_}, {state_, shareState_, message_, shown_, stats_}), 1);
+    others_ = new Faces;
+    connect(others_, &QToolButton::clicked, this, [this] { shareDialog(); });
+    th->addWidget(others_);
+    placeTimer_ = new QTimer(this);
+    placeTimer_->setSingleShot(true);
+    placeTimer_->setInterval(60);
+    connect(placeTimer_, &QTimer::timeout, this, [this] { if (share_ && wb_) { if (inSheets()) share_->setPlace(grid_->sheet(), grid_->row(), grid_->col()); else share_->setPlace(0, -1, -1); } });
+#else
     th->addWidget(new Strip({message_, stats_, shown_, state_}, {state_, message_, shown_, stats_}), 1);
+#endif
     th->addWidget(zoomButton_);
     setMenuWidget(top);
 
@@ -508,7 +573,9 @@ void MainWindow::attach(std::unique_ptr<Workbook> wb, const QString& path) {
     showReports(false);
     faces_->setWorkbook(wb.get());
     reports_->setWorkbook(wb.get());
+    sync_->setWorkbook(wb.get());
     std::swap(wb_, wb);
+    wb_->refused = [this] { refused_ = true; QTimer::singleShot(0, this, [this] { if (!wb_) return; refreshTabs(); say(whyNot()); }); };
     path_ = path;
     draft_ = path.startsWith(clean(draftsDir()) + "/", kPathCase);
     clip_.reset();
@@ -533,6 +600,9 @@ bool MainWindow::createDraft(std::unique_ptr<Workbook> wb, const QString& base) 
         path = clean(draftsDir() + "/" + name + ".cells");
         if (!QFile::exists(path)) break;
     }
+#ifdef CELLS_SHARING
+    ShareStore::forget(path);  // of an old draft with this name
+#endif
     const bool fresh = !wb;
     if (fresh) wb = std::make_unique<Workbook>();
     std::string why;
@@ -545,6 +615,9 @@ bool MainWindow::createDraft(std::unique_ptr<Workbook> wb, const QString& base) 
     return true;
 }
 bool MainWindow::isEmptyDraft() const {
+#ifdef CELLS_SHARING
+    if (share_) return false;
+#endif
     if (!draft_ || !wb_ || wb_->order().size() != 1 || !wb_->scripts().empty()) return false;
     const Sheet* s = wb_->sheet(wb_->order().front());
     return s->used().r1 < 0 && !wb_->canUndo();
@@ -568,6 +641,9 @@ bool MainWindow::load(const QString& file, bool quiet) {
     attach(std::move(wb), path);
     if (!old.isEmpty()) QFile::remove(old);
     if (!draft_) remember(path);
+#ifdef CELLS_SHARING
+    resumeSharing();
+#endif
     return true;
 }
 bool MainWindow::saveTo(const QString& file) {
@@ -576,8 +652,19 @@ bool MainWindow::saveTo(const QString& file) {
     for (auto* w : windows) if (samePath(w->path_, path)) { QMessageBox::information(this, tr("Save as"), tr("That workbook is open in another window. Close it first, or choose another name.")); return false; }
     if (!commitEdit()) return false;
     std::string why;
+#ifdef CELLS_SHARING
+    ShareStore::forget(path);  // what was there before
+    if (qobject_cast<ShareClient*>(share_.get())) {  // this one stays the copy that is kept the same
+        if (!wb_->saveCopy(ss(path), &why)) { QMessageBox::warning(this, tr("Not saved"), qs(why)); return false; }
+        say(tr("Saved a copy of your own. This window still shows the shared workbook"));
+        return true;
+    }
+#endif
     if (!wb_->saveAs(ss(path), &why)) { QMessageBox::warning(this, tr("Not saved"), qs(why)); return false; }
     if (draft_) QFile::remove(path_);
+#ifdef CELLS_SHARING
+    if (auto* h = qobject_cast<ShareServer*>(share_.get())) h->moved(path);
+#endif
     path_ = path;
     draft_ = false;
     remember(path);
@@ -599,6 +686,15 @@ void MainWindow::closeEvent(QCloseEvent* e) {
     if (box_) box_->finish();
     if (grid_->editing() && !commitEdit()) cancelEdit();
     if (!panel_->leaveDraft()) { quitting = false; e->ignore(); return; }
+#ifdef CELLS_SHARING
+    if (share_ && !share_->settle(2500)) if (auto* c = qobject_cast<ShareClient*>(share_.get())) {
+        QMessageBox ask(QMessageBox::Warning, tr("Changes are not shared yet"), tr("Your last changes haven't reached the computer of %1.").arg(c->hostName()), QMessageBox::Discard | QMessageBox::Cancel, this);
+        ask.setTextFormat(Qt::PlainText);
+        ask.setInformativeText(tr("Close anyway and lose them?"));
+        ask.setDefaultButton(QMessageBox::Cancel);
+        if (ask.exec() != QMessageBox::Discard) { quitting = false; e->ignore(); return; }
+    }
+#endif
     std::string why;
     if (!wb_->flush(&why) &&
         QMessageBox::warning(this, tr("Changes are not saved"), tr("%1\n\nClose anyway and lose the unsaved changes?").arg(qs(why)), QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard) {
@@ -619,8 +715,14 @@ void MainWindow::closeEvent(QCloseEvent* e) {
     ai_->setWorkbook(nullptr);
     faces_->setWorkbook(nullptr);
     reports_->setWorkbook(nullptr);
+    sync_->setWorkbook(nullptr);
     saveTimer_->stop();
     statTimer_->stop();
+#ifdef CELLS_SHARING
+    if (shareDialog_) { shareDialog_->setSession(nullptr); shareDialog_->close(); }
+    if (share_) share_->disconnect(this);
+    share_.reset();
+#endif
     wb_.reset();
     if (empty) QFile::remove(path_);
     windows.removeAll(this);
@@ -863,6 +965,11 @@ void MainWindow::buildMenus() {
         if (wb_->saveCopy(ss(p.endsWith(".cells") ? p : p + ".cells"), &why)) say(tr("Copy saved"));
         else QMessageBox::warning(this, tr("Not saved"), qs(why));
     }));
+#ifdef CELLS_SHARING
+    file->addSeparator();
+    file->addAction(act("", tr("S&hare..."), {}, [this] { if (commitEdit()) shareDialog(); }));
+    file->addAction(act("", tr("&Join a shared workbook..."), {}, [this] { if (commitEdit()) joinDialog(); }));
+#endif
     file->addSeparator();
     auto* who = act("", tr("&Profile..."), {}, [this] { profileDialog(); });
     who->setMenuRole(QAction::NoRole);
@@ -984,12 +1091,34 @@ void MainWindow::buildMenus() {
     auto* sums = act("", tr("Summary ro&ws"), {}, [this] { if (const Sheet* s = wb_->sheet(grid_->sheet())) setSummaryRows(!s->view.summaryRow); });
     sums->setObjectName("summaryRows");
     data->addActions({open, close, sums, noFilter, noGroups});
+#ifdef CELLS_SHARING
+    viewForAll_ = act("", tr("Use this filter and grouping for &everyone"), {}, [this] {
+        if (!commitEdit() || !share_) return;
+        if (!share_->edits()) { say(whyNot()); return; }
+        share_->sendView(grid_->sheet());
+        say(tr("Everyone in this workbook has this filter and grouping now"));
+    });
+    viewForAll_->setObjectName("viewForAll");
+    viewForAll_->setVisible(false);
+    data->addAction(viewForAll_);
+#endif
     connect(data, &QMenu::aboutToShow, this, [=, this] {
         const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
         const bool g = s && !s->view.groupBy.empty(), f = s && !(s->view.conditions.empty() && s->view.sets.empty());
         open->setEnabled(g); close->setEnabled(g); sums->setEnabled(g); sums->setCheckable(true); sums->setChecked(s && s->view.summaryRow); noGroups->setEnabled(g); noFilter->setEnabled(f);
     });
     connect(data, &QMenu::aboutToHide, this, [=] { for (auto* a : {open, close, sums, noFilter, noGroups}) a->setEnabled(true); });
+    data->addSeparator();
+    auto* source = act("", tr("S&ync with an Excel file..."), {}, [this] { syncDialog(); });
+    source->setObjectName("syncMenu");
+    auto* again = act("", tr("Sync &now"), {}, [this] { syncNow(); });
+    data->addActions({source, again});
+    connect(data, &QMenu::aboutToShow, this, [=, this] {
+        const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
+        source->setText(s && s->sync.on() ? tr("S&ync settings...") : tr("S&ync with an Excel file..."));
+        again->setEnabled(s && s->sync.on());
+    });
+    connect(data, &QMenu::aboutToHide, this, [=] { again->setEnabled(true); });
     data->addSeparator();
     data->addAction(act("", tr("&Recalculate everything"), QKeySequence("F9"), [this] { if (commitEdit()) { wb_->engine().newRound(); wb_->recalcAll(); refresh(); } }));
 
@@ -1155,13 +1284,14 @@ void MainWindow::buildToolbar() {
 
 bool MainWindow::change(const std::function<void()>& fn, bool keepClip) {
     if (!commitEdit()) return false;
+    refused_ = false;
     wb_->begin();
     fn();
     wb_->commit();
     if (!keepClip && clip_) { clip_.reset(); grid_->setMarch(0, {}); }
     grid_->release();
     refresh();
-    return true;
+    return !refused_;
 }
 void MainWindow::fillAlong(bool down) {
     if (!commitEdit()) return;
@@ -1374,6 +1504,9 @@ void MainWindow::showPlace() {
     faces_->setVisible(facesOn_ && !form_);
     reports_->setVisible(reportsOn_ && !form_);
     for (auto* a : sheetActs_) a->setEnabled(sheet);
+#ifdef CELLS_SHARING
+    if (share_) placeTimer_->start();
+#endif
     showNames();
     showView();
 }
@@ -1471,6 +1604,7 @@ void MainWindow::showView() {
     const QLocale l(QLocale::English);
     shown_->setText(f.empty() || !a.on || !inSheets() ? QString() : tr("%1 of %2 rows match").arg(l.toString(a.matching), l.toString(a.total)));
     showNames();
+    showSync();
 }
 bool MainWindow::together(const std::vector<int>& rows) {
     for (size_t i = 1; i < rows.size(); ++i) if (rows[i] != rows[i - 1] + 1) {
@@ -1836,7 +1970,7 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
     return QMainWindow::eventFilter(o, e);
 }
 void MainWindow::beginEdit(const QString& text, bool typing, bool inCell) {
-    if (grid_->editing() || !wb_) return;
+    if (grid_->editing() || !wb_ || !mayEdit()) return;
     before_ = qs(wb_->inputText(grid_->sheet(), grid_->row(), grid_->col()));
     active_ = inCell ? grid_->editor() : bar_;
     error_->hide();
@@ -2048,6 +2182,7 @@ bool MainWindow::commitEdit(int dr, int dc) {
     if (changed) { grid_->hold(r); refresh(); }
     grid_->select(next, c + dc);
     if (changed) if (const auto why = wb_->wrongAt(id, r, c)) say(tr("%1: %2").arg(qs(cellName(r, c)), qs(*why)));
+        else if (const Sheet* s = wb_->sheet(id); s && s->sync.cols.count(c)) say(tr("This column comes from the file, so the next sync may replace what you typed"));
     return true;
 }
 void MainWindow::cancelEdit() {
@@ -2091,6 +2226,9 @@ void MainWindow::showSelection() {
     else if (const std::string from = wb_->sheet(id)->lookupCol(c) ? wb_->lookupText(id, c) : std::string(); !from.empty()) say(tr("Shows %1").arg(qs(from)));
     else if (const auto why = wb_->wrongAt(id, r, c)) say(tr("%1: %2").arg(qs(cellName(r, c)), qs(*why)));
     statTimer_->start();
+#ifdef CELLS_SHARING
+    if (share_) placeTimer_->start();
+#endif
 }
 void MainWindow::showStats() {
     if (!wb_ || !inSheets()) return;
@@ -2552,3 +2690,311 @@ void MainWindow::recentMenu(QMenu* m) {
     for (auto& d : drafts.mid(0, 10)) m->addAction(d.completeBaseName(), this, [f = d.filePath()] { openWorkbook(f); });
     if (m->isEmpty()) m->addAction(tr("Nothing yet"))->setEnabled(false);
 }
+
+// ---- sheets that follow an Excel file ----
+
+SyncDialog* MainWindow::syncDialog(const QString& file) {
+    if (!commitEdit() || !mayEdit()) return nullptr;
+    if (sync_->off && sync_->off()) { say(tr("Only the computer that shares this workbook can sync it with a file")); return nullptr; }
+    const Sync now = wb_->sheet(grid_->sheet())->sync;
+    QString from = file;
+    if (from.isEmpty() && now.on()) {
+        from = SourceFile::find(now).path;
+        if (from.isEmpty()) from = qs(now.path + "/" + now.pattern);
+    }
+    if (from.isEmpty()) {
+        QSettings q;
+        from = QFileDialog::getOpenFileName(this, tr("Choose the Excel file to sync with"), q.value("syncFolder", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).toString(), tr("Excel workbook (*.xlsx *.xlsm *.xltx *.xltm)"));
+        if (from.isEmpty()) return nullptr;
+        q.setValue("syncFolder", QFileInfo(from).path());
+    }
+    auto* d = new SyncDialog(this, *wb_, grid_->sheet());
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    QString why;
+    if (!d->setFile(from, &why) && !now.on()) {
+        delete d;
+        QMessageBox::warning(this, tr("Can't read this file"), tr("%1\n\n%2").arg(QFileInfo(from).fileName(), why));
+        return nullptr;
+    }
+    connect(d, &QDialog::accepted, this, [this, d] { applySync(*d); });
+    d->open();
+    return d;
+}
+void MainWindow::applySync(const SyncDialog& d) {
+    int id = grid_->sheet();
+    if (d.stopped()) {
+        change([&] { wb_->setSync(id, {}); });
+        say(tr("This sheet keeps its rows and doesn't follow the file any more"));
+        return;
+    }
+    Sync s = d.sync();
+    SyncResult r;
+    std::string why;
+    bool ok = false;
+    const bool fresh = d.fresh();
+    if (!change([&] {
+        if (fresh) {
+            std::string name = ss(d.sheetName());
+            if (name.empty()) name = "Synced";
+            id = wb_->addSheet(name);
+        }
+        const auto titles = wb_->sheet(id)->colTitle;
+        for (auto& [c, n] : s.cols) if (!titles.count(c)) wb_->setColumnTitle(id, c, n);
+        wb_->setSync(id, s);
+        for (auto& n : d.added()) if (const int c = wb_->freeColumn(id); c >= 0) {
+            wb_->setColumnTitle(id, c, n);
+            s = wb_->sheet(id)->sync;  // its columns may have moved
+            s.cols[c] = n;
+            wb_->setSync(id, s);
+        }
+        ok = wb_->syncRows(id, d.table(), ss(d.file().name()), ss(d.file().stamp), r, &why);
+    })) return;
+    SheetSync::allow(s);
+    sync_->done(id, d.file().stamp);
+    if (fresh) { goToSheet(id); const int n = int(s.cols.size()); const uint64_t was = wb_->lastChange(); grid_->autoFit(false, 0, n - 1); if (wb_->lastChange() != was) wb_->joinLast(); refresh(); }
+    if (ok) say(tr("Synced with %1: %2").arg(d.file().name(), qs(r.text())));
+    else QMessageBox::warning(this, tr("Not synced"), qs(why));
+    showSync();
+}
+void MainWindow::syncNow() {
+    const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
+    if (!s || !s->sync.on() || !commitEdit() || !mayEdit()) return;
+    if (sync_->off && sync_->off()) { say(tr("Only the computer that shares this workbook can sync it with a file")); return; }
+    SheetSync::allow(s->sync);  // the bar says which file it is
+    sync_->check(s->id);
+}
+void MainWindow::showSync() {
+    const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
+    const bool on = s && s->sync.on() && inSheets();
+    syncBar_->setVisible(on);
+    if (!on) return;
+    const Sync& y = s->sync;
+    const auto& now = sync_->state(s->id);
+    const bool away = sync_->off && sync_->off(), ok = away || SheetSync::allowed(y);
+    const QString file = y.pattern.empty() ? QFileInfo(qs(y.path)).fileName() : qs(y.pattern);
+    auto at = [](const QDateTime& t) { const QLocale l; return t.date() == QDate::currentDate() ? tr("today %1").arg(l.toString(t.time(), QLocale::ShortFormat)) : l.toString(t, QLocale::ShortFormat); };
+    QString t;
+    if (!ok) t = tr("This sheet follows %1. Cells doesn't read that file until you turn it on for this computer.").arg(syncPlace(y));
+    else if (!now.problem.isEmpty() && !away) t = tr("Not synced with %1. %2 The sheet stays as it was.").arg(file, now.problem);
+    else {
+        t = tr("Synced with %1").arg(file);
+        if (y.when) t += tr(". Last change %1: %2").arg(at(QDateTime::fromSecsSinceEpoch(y.when)), qs(y.note));
+        if (now.reading) t += tr(". Reading the file...");
+        else if (now.checked && !away) t += tr(". Checked %1").arg(at(QDateTime::fromMSecsSinceEpoch(now.checked)));
+        if (!y.automatic) t += tr(". Only when you choose Sync now");
+    }
+    const bool bad = !ok || (!now.problem.isEmpty() && !away);
+    syncBar_->setProperty("bad", bad);
+    syncBar_->style()->unpolish(syncBar_);
+    syncBar_->style()->polish(syncBar_);
+    syncText_->setText(t);
+    syncNow_->setText(ok ? tr("Sync now") : tr("Turn on"));
+    syncNow_->setEnabled(!now.reading);
+    syncNow_->setVisible(!away);
+    syncSettings_->setVisible(!away);
+}
+
+// ---- sharing ----
+
+QString MainWindow::whyNot() const {
+#ifdef CELLS_SHARING
+    if (auto* c = qobject_cast<ShareClient*>(share_.get())) {
+        if (c->state() == ShareClient::Live) return tr("You can view this workbook, but not change it");
+        if (c->state() == ShareClient::Over) return tr("This workbook is no longer shared with you. Choose Share in the File menu to keep it as your own");
+        return c->canEdit() ? tr("You can change this workbook again when %1 is back").arg(c->hostName()) : tr("You can view this workbook, but not change it");
+    }
+#endif
+    return tr("This workbook can't be changed now");
+}
+bool MainWindow::mayEdit() {
+    if (!wb_->readOnly) return true;
+    say(whyNot());
+    return false;
+}
+struct KeyClock : QObject {  // when a key was last pressed
+    QElapsedTimer last;
+    KeyClock() : QObject(qApp) { qApp->installEventFilter(this); }
+    bool eventFilter(QObject*, QEvent* e) override { if (e->type() == QEvent::KeyPress || e->type() == QEvent::InputMethod) last.restart(); return false; }
+    static KeyClock& get() { static QPointer<KeyClock> k; if (!k) k = new KeyClock; return *k; }
+};
+// Changes from others wait while the person is in the middle of something that is about a certain row or column
+bool MainWindow::holdBack() const {
+    if (box_ || QApplication::activePopupWidget()) return true;
+    for (const QWidget* m = QApplication::activeModalWidget(); m; m = m->parentWidget()) if (m == this) return true;
+    if (QGuiApplication::mouseButtons() != Qt::NoButton && isActiveWindow()) return true;
+    QWidget* f = QApplication::focusWidget();
+    const bool page = f && (faces_->isAncestorOf(f) || reports_->isAncestorOf(f)) && (qobject_cast<QLineEdit*>(f) || qobject_cast<QPlainTextEdit*>(f) || qobject_cast<QTextEdit*>(f));
+    return page && KeyClock::get().last.isValid() && KeyClock::get().last.elapsed() < 1500;
+}
+void MainWindow::beforeOthers() {
+    if (!wb_) return;
+    if (inInterfaces()) faces_->flush(); else if (inReports()) reports_->flush();
+    axes_.clear();
+    for (int id : wb_->order()) axes_[id] = {wb_->sheet(id)->rowIds, wb_->sheet(id)->colIds};
+}
+void MainWindow::afterOthers(bool) {
+    if (!wb_) return;
+    auto now = [this](int id, bool rows, int at) {
+        const Sheet* s = wb_->sheet(id);
+        const auto was = axes_.find(id);
+        if (!s || was == axes_.end()) return -1;
+        const AxisPtr& a = rows ? was->second.first : was->second.second;
+        const AxisPtr& b = rows ? s->rowIds : s->colIds;
+        if (at < 0 || a == b) return at;
+        const int64_t n = b->find(a->idAt(at));
+        return n < (rows ? kMaxRows : kMaxCols) ? int(n) : -1;
+    };
+    const QString t = message_->text();
+    bool gone = false;
+    if (!grid_->follow(now) && grid_->editing()) { const int id = grid_->editSheet(); const bool sheet = wb_->sheet(id); if (!sheet) { grid_->stopEdit(); bar_->hideHelp(); error_->hide(); } else cancelEdit(); gone = true; }
+    if (clip_) {
+        Clip k = *clip_;
+        auto map = [&](int& v, bool rows) { v = now(k.sheet, rows, v); return v >= 0; };
+        const int h = k.range.r1 - k.range.r0, w = k.range.c1 - k.range.c0;
+        bool ok = map(k.range.r0, true) && map(k.range.r1, true) && map(k.range.c0, false) && map(k.range.c1, false) && k.range.c1 - k.range.c0 == w && (!k.rows.empty() || k.range.r1 - k.range.r0 == h);
+        for (int& r : k.rows) ok = ok && map(r, true);
+        if (ok) clip_ = k; else { clip_.reset(); grid_->setMarch(0, {}); }
+    }
+    if (painter_) { int r = painter_->range.r0, c = painter_->range.c0; if (now(painter_->sheet, true, r) != r || now(painter_->sheet, false, c) != c) { painter_.reset(); paint_->setChecked(false); } }
+    faces_->follow(now);
+    refresh();
+    if (gone) say(tr("Somebody deleted the row or column you were typing in"));
+    else if (message_->text().isEmpty()) say(t);
+}
+#ifdef CELLS_SHARING
+static QString myName() { Profile p; Prefs::profile(p, nullptr); return qs(p.name); }
+
+ShareDialog* MainWindow::shareDialog() {
+    if (!shareDialog_) {
+        shareDialog_ = new ShareDialog(this);
+        connect(shareDialog_, &ShareDialog::startWanted, this, [this] { QString why; if (!startSharing(&why)) QMessageBox::warning(shareDialog_, tr("Share"), tr("This workbook can't be shared now.\n\n%1").arg(why)); });
+        connect(shareDialog_, &ShareDialog::stopWanted, this, &MainWindow::stopSharing);
+        connect(shareDialog_, &ShareDialog::leaveWanted, this, &MainWindow::stopSharing);
+    }
+    shareDialog_->setSession(share_.get());
+    shareDialog_->show();
+    shareDialog_->raise();
+    shareDialog_->activateWindow();
+    return shareDialog_;
+}
+JoinDialog* MainWindow::joinDialog() {
+    auto* d = new JoinDialog(this, myName());
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    d->opened = [this](ShareClient* c, const QByteArray& file) { return joined(c, file); };
+    if (const QString t = QApplication::clipboard()->text(); t.size() < 5000) if (Invite i; Invite::read(t, i)) d->setInvite(t.trimmed());
+    d->open();
+    return d;
+}
+bool MainWindow::startSharing(QString* why) {
+    if (share_) return true;
+    if (!wb_ || !commitEdit()) return false;
+    auto s = std::make_unique<ShareServer>(*wb_, path_, myName());
+    if (!s->start(why)) return false;
+    setSession(std::move(s));
+    return true;
+}
+void MainWindow::resumeSharing() {
+    const QJsonObject o = ShareStore::read(path_);
+    if (o["role"].toString() == "host") {
+        if (QString why; !startSharing(&why)) say(tr("This workbook can't be shared now: %1").arg(why));
+    } else if (o["role"].toString() == "guest") {
+        auto c = std::make_unique<ShareClient>(o, myName());
+        c->setPath(path_);
+        ShareClient* p = c.get();
+        setSession(std::move(c));
+        p->start();
+    }
+}
+void MainWindow::setSession(std::unique_ptr<ShareSession> s) {
+    if (share_) share_->disconnect(this);
+    share_ = std::move(s);
+    if (share_) {
+        KeyClock::get();
+        share_->hold = [this] { return holdBack(); };
+        share_->before = [this] { beforeOthers(); };
+        share_->after = [this](bool f) { afterOthers(f); };
+        connect(share_.get(), &ShareSession::people, this, &MainWindow::showShare);
+        connect(share_.get(), &ShareSession::said, this, [this](const QString& t) { QTimer::singleShot(0, this, [this, t] { say(t); }); });
+        if (auto* c = qobject_cast<ShareClient*>(share_.get())) c->open = [this](const QByteArray& f) { return replaceWorkbook(f); };
+        placeTimer_->start();
+    }
+    if (shareDialog_) shareDialog_->setSession(share_.get());
+    showShare();
+}
+void MainWindow::stopSharing() {
+    if (!share_ || !commitEdit()) return;
+    if (auto* h = qobject_cast<ShareServer*>(share_.get())) { h->stop(); h->settle(500); } else if (auto* c = qobject_cast<ShareClient*>(share_.get())) { c->settle(2000); c->leave(); }
+    setSession(nullptr);
+    say(tr("This workbook isn't shared any more"));
+}
+void MainWindow::showShare() {
+    if (!wb_) return;
+    const auto all = share_ ? share_->others() : std::vector<Person>();
+    others_->setPeople(all, bool(share_));
+    grid_->setPeople(all);
+    shareState_->setText(share_ ? share_->status() : QString());
+    wb_->readOnly = share_ && !share_->edits();
+    viewForAll_->setVisible(bool(share_));
+}
+Workbook* MainWindow::joined(ShareClient* c, const QByteArray& file) {
+    QString name = c->bookName();
+    name.remove(QRegularExpression("[\\x00-\\x1f<>:\"/\\\\|?*]"));
+    name = name.trimmed().left(100);
+    while (name.startsWith('.')) name.remove(0, 1);
+    if (name.isEmpty()) name = tr("Workbook");
+    const QString dir = Prefs::saveFolder();
+    QString path;
+    for (int i = 1; ; ++i) { path = clean(dir + "/" + (i == 1 ? tr("%1 (shared)").arg(name) : tr("%1 (shared %2)").arg(name).arg(i)) + ".cells"); if (!QFile::exists(path)) break; }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly) || f.write(file) != file.size() || !f.flush()) { QMessageBox::warning(this, tr("Join a shared workbook"), tr("The copy can't be saved in %1.\n\n%2").arg(QDir::toNativeSeparators(dir), f.errorString())); f.close(); f.remove(); return nullptr; }
+    f.close();
+    ShareStore::forget(path);
+    MainWindow* w = isEmptyDraft() ? this : new MainWindow;
+    if (!w->load(path)) { if (w != this) delete w; QFile::remove(path); return nullptr; }
+    if (w != this) w->startView();
+    w->show();
+    c->setPath(path);
+    w->setSession(std::unique_ptr<ShareSession>(c));
+    return &w->workbook();
+}
+// The host sent all of it again, because too much happened to send only that. The file stays where it is.
+Workbook* MainWindow::replaceWorkbook(const QByteArray& file) {
+    const QString path = path_, fresh = path + ".new", empty = clean(draftsDir() + "/" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".cells");
+    auto fail = [&](const QString& why) -> Workbook* { QFile::remove(fresh); QTimer::singleShot(0, this, [this, why] { say(tr("The shared workbook couldn't be updated: %1").arg(why)); }); return nullptr; };
+    QFile f(fresh);
+    if (!f.open(QIODevice::WriteOnly) || f.write(file) != file.size() || !f.flush()) return fail(f.errorString());
+    f.close();
+    std::string why;
+    { Workbook test; test.setScriptsAllowed(false); if (!test.open(ss(fresh), &why)) return fail(qs(why)); }
+    // What the person was looking at
+    struct Had { View view; std::map<int, std::string> titles; std::map<int, ColumnType> types; };
+    std::map<int, Had> had;
+    for (int id : wb_->order()) { const Sheet* s = wb_->sheet(id); had[id] = {s->view, s->colTitle, s->colType}; }
+    const int sheet = grid_->sheet(), r = grid_->row(), c = grid_->col(), page = inInterfaces() ? faces_->page() : 0;
+    if (grid_->editing()) cancelEdit();
+    if (box_) box_->finish();
+    QDir().mkpath(draftsDir());
+    auto blank = std::make_unique<Workbook>();  // so that the old file can be closed
+    if (!blank->create(ss(empty), &why)) return fail(qs(why));
+    setUpdatesEnabled(false);
+    attach(std::move(blank), path);
+    const bool put = QFile::remove(path) && QFile::rename(fresh, path);
+    auto wb = std::make_unique<Workbook>();
+    wb->setScriptsAllowed(false);
+    wb->setLibrary(Library::load());
+    if (!wb->open(ss(put ? path : fresh), &why)) { setUpdatesEnabled(true); return fail(qs(why)); }
+    std::swap(wb_, wb);
+    const bool ok = wb_->scripts().empty() || approved();
+    std::swap(wb_, wb);
+    if (ok) wb->setScriptsAllowed(true);
+    attach(std::move(wb), path);
+    QFile::remove(empty);
+    for (auto& [id, h] : had) if (const Sheet* s = wb_->sheet(id); s && s->colTitle == h.titles && s->colType == h.types && !(s->view == h.view)) wb_->setView(id, h.view);
+    if (wb_->sheet(sheet)) { goToSheet(sheet); grid_->select(r, c); }
+    if (page) showInterfaces(true, page);
+    refresh();
+    setUpdatesEnabled(true);
+    showShare();
+    return wb_.get();
+}
+#endif

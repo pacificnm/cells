@@ -27,6 +27,7 @@ public:
     void flush();  // saves what is still being typed
     void fit(int width);  // fewer fields beside each other when there is little room
     int row() const { return row_; }
+    void moved(int row) { row_ = row; }  // the same row has another number now
 
 signals:
     void rowWanted(int sheet, int row);  // a linked one; -1: just the sheet
