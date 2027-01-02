@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.29.
+kept in one SQLite file. Version 0.31.
 
 ## What works
 
@@ -18,7 +18,7 @@ kept in one SQLite file. Version 0.29.
   any row of names can become the titles (right-click its number)
 - An assistant that answers questions about the workbook and makes changes, with Claude, OpenAI, Gemini,
   Mistral, OpenRouter, Ollama, LM Studio or anything else that speaks OpenAI's chat format
-- Filters built from conditions, and rows grouped by up to three columns
+- Filters built from conditions, rows grouped by up to three columns, and a sort by as many as ten
 - Forms: a page of questions for each sheet, that adds a row when it is filled in
 - Interfaces: pages made from your sheets, as an overview, a calendar, cards, details or a dashboard
 - Reports: sheets that each build one visual by dragging fields onto Columns, Rows, Color, Size and Label, with calculated
@@ -41,7 +41,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.30.0_amd64.deb
+    sudo apt install ./cells_0.31.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -151,7 +151,7 @@ goes to the others as it is made. The cell each person is in has a colored outli
 - If two people change the same cell, the change that reaches the host last stays. If you type in a row that somebody is just
   deleting, it isn't saved, and Cells says so.
 - Undo takes back your own changes, and leaves cells that somebody else has changed since.
-- Filters and groups are your own. **Use this filter and grouping for everyone** in the Data menu gives them to the others.
+- Sorts, filters and groups are your own. **Use this sort, filter and grouping for everyone** in the Data menu gives them to the others.
 - While the person who shares has a question from Cells open, such as the Column type window, changes from others wait until it is closed.
 - A workbook's own functions are off on each computer until that person allows them, and again after somebody changes them.
 - The Share window lists who has access. Removing somebody also cancels the invite they used, so they can't come back with it.
@@ -317,9 +317,13 @@ Ctrl+Shift+7 draws a line around the selection and Ctrl+Shift+- takes all lines 
 An edge belongs to both cells next to it. Where two imported cells disagree, the heavier line shows. Sorting
 leaves borders where they are, as Excel does.
 
-## Filters and groups
+## Sort, filters and groups
 
-**Filter**, above the grid, shows only the rows that match your conditions. Match all of them or
+**Sort**, above the grid, shows the rows in the order of a column. Add more columns to decide between rows that are the same
+in the first, and use the arrow to put one earlier. Each has its own direction, and empty cells come last. The order follows
+every change: a row you change or add goes to its place when you leave it. With groups, the rows are sorted inside each group.
+
+**Filter** shows only the rows that match your conditions. Match all of them or
 any of them, and add a condition group to mix the two. Text, numbers, dates and TRUE/FALSE
 columns each have their own comparisons, and dates understand words such as `today`, `3 days ago`
 and `the past week`. A condition with no value yet is left out.
@@ -334,9 +338,10 @@ are checked for check boxes, and for most columns how many cells are filled, emp
 group, uses only the rows that match the filter, and still shows when the group is closed. Summaries aren't cells, so formulas
 can't refer to them. The Group box and the **Data** menu can hide the rows.
 
-Neither one moves or deletes anything: row numbers stay with their rows, and formulas give the same
+None of the three moves or deletes anything: row numbers stay with their rows, and formulas give the same
 answers. Copying, clearing, filling, formatting and deleting rows leave hidden rows alone. Formatting a
-whole column covers all of it. Sorting puts whole rows in a new order, hidden ones too. A row you
+whole column covers all of it. **Move rows into order** in the **Data** menu, also in the toolbar, is the one that
+moves the cells themselves: whole rows, hidden ones too. A row you
 are filling in stays where it is until you leave it. The rules are saved with the sheet and can be
 undone. Which groups are closed isn't saved. `SUBTOTAL` doesn't skip rows that a filter hides.
 
@@ -347,7 +352,8 @@ file** and pick the file. Cells copies its rows into a sheet, and does it again 
 
 - **Which file**: always the same one, or the newest file in the folder with a name such as `orders-*.xlsx`. Cells
   suggests the second when the name has a date in it.
-- **Columns**: all of them, or those you tick. They go to new columns, or to columns that the sheet already has.
+- **Columns**: all of them, or those you tick. They go to new columns, or to columns that the sheet already has,
+  also links to another sheet. Lookup columns are in gray in the list, because Cells fills them in through their link.
 - **Tells rows apart**: a column that is different in every row, such as an order number, or several that are together. Cells
   finds each row again by it, updates what changed and adds new rows at the bottom. Without one, each sync replaces all rows in order.
 - **Rows that are no longer in the file** stay, or are deleted if you choose so.

@@ -76,7 +76,7 @@ void GridView::setWorkbook(cells::Workbook* wb) {
     sheet_ = 0;
     memory_.clear();
     closed_.clear();
-    keep_.clear();
+    keep_.clear(); added_ = {};
     held_ = -1;
     arr_ = {};
     view_ = {};
@@ -97,7 +97,7 @@ void GridView::setSheet(int id) {
         end_ = i->second.first.bottomRight();
         scroll = i->second.second;
     }
-    keep_.clear();
+    keep_.clear(); added_ = {};
     held_ = -1;
     if (const auto* s = sh()) view_ = s->view;
     arrange();
@@ -114,7 +114,7 @@ void GridView::refresh() {
     if (const auto* s = sh()) {
         view_.colors = s->view.colors;  // these move nothing
         view_.summaries = s->view.summaries;
-        if (!(view_ == s->view)) { view_ = s->view; keep_.clear(); held_ = -1; arrange();
+        if (!(view_ == s->view)) { view_ = s->view; keep_.clear(); added_ = {}; held_ = -1; arrange();
             // The same corners would now have other rows between them
             if (!(anchor_.y() == 0 && end_.y() == kMaxRows - 1)) anchor_ = end_ = cur_;
         }
@@ -177,6 +177,7 @@ bool GridView::follow(const Now& now) {
         std::set<int> keep;
         for (int r : keep_) if (const int n = now(old, true, r); n >= 0) keep.insert(n);
         keep_ = std::move(keep);
+        added_ = {};
         if (held_ >= 0) held_ = now(old, true, held_);
         if (titleCol_ >= 0) { const int c = now(old, false, titleCol_); if (c < 0) finishTitle(false); else titleCol_ = c; }
     }
@@ -250,7 +251,25 @@ void GridView::arrange() {
     sums_.clear();
     hover_ = {-1, -1};
     arr_ = wb_ ? cells::arrange(*wb_, sheet_, keep_, closed_[sheet_]) : cells::Arrangement();
+    placeAdded();
     layoutAxes();
+}
+void GridView::placeAdded() {
+    const int n = added_.to - added_.from + 1;
+    if (!arr_.on || n <= 0 || view_.sortBy.empty()) return;
+    if (sh()->rowIds != added_.ids) { added_ = {}; return; }  // rows came or went since, so these are others
+    std::vector<int> mine;
+    for (int r = added_.from; r <= added_.to; ++r) if (r >= arr_.header && r < arr_.end && arr_.lineOf(r) >= 0) mine.push_back(r);
+    if (mine.empty() || added_.row < arr_.header || added_.row >= arr_.end || arr_.lineOf(added_.row) < 0) return;
+    // Not out of the group that they are in
+    int lo = arr_.lineOf(added_.row) - arr_.header, hi = lo;
+    for (int r : mine) { const int l = arr_.lineOf(r) - arr_.header; lo = std::min(lo, l); hi = std::max(hi, l); }
+    for (int l = lo; l <= hi; ++l) if (arr_.lines[l] < 0) return;
+    auto& all = arr_.lines;
+    std::erase_if(all, [&](int l) { return l >= added_.from && l <= added_.to; });
+    const auto at = std::find(all.begin(), all.end(), added_.row);
+    all.insert(added_.row < added_.from ? at + 1 : at, mine.begin(), mine.end());
+    for (int l = lo; l <= hi; ++l) arr_.at[all[l] - arr_.header] = l;
 }
 void GridView::settleCursor() {
     if (!arr_.on || editing_) return;
@@ -266,6 +285,12 @@ void GridView::keep(int from, int to) {
     for (int r = from; r <= std::min(to, from + 1000); ++r) keep_.insert(r);
     refresh();
 }
+void GridView::keepBeside(int from, int to, int row) {
+    if (!arr_.on) return;
+    keep_.clear();
+    added_ = {from, std::min(to, from + 1000), row, sh()->rowIds};
+    keep(from, to);
+}
 // The person goes to another row: rows that only stayed for them go where they belong.
 void GridView::leaveRow(int to) {
     if (!arr_.on) return;
@@ -273,7 +298,7 @@ void GridView::leaveRow(int to) {
     int gone = -1;
     if (!keep_.empty() && !keep_.count(to)) {
         for (int r : keep_) gone = r;
-        keep_.clear();
+        keep_.clear(); added_ = {};
         again = true;
     }
     if (held_ >= 0 && held_ != to) { held_ = -1; again = true; }
@@ -344,7 +369,7 @@ void GridView::openGroups(bool open) {
     if (!arr_.on) return;
     auto& shut = closed_[sheet_];
     shut.clear();
-    keep_.clear();
+    keep_.clear(); added_ = {};
     held_ = -1;
     arrange();
     if (!open) { for (auto& g : arr_.groups) shut.insert(g.path); arrange(); }
@@ -358,7 +383,7 @@ void GridView::toggleGroup(int l) {
     const std::string path = g->path;
     auto& shut = closed_[sheet_];
     if (!shut.erase(path)) shut.insert(path);
-    keep_.clear();
+    keep_.clear(); added_ = {};
     held_ = -1;
     arrange();
     settleCursor();
@@ -1062,13 +1087,16 @@ void GridView::paintEvent(QPaintEvent*) {
         p.drawLine(q.topRight(), q.bottomRight());
         p.drawLine(q.bottomLeft(), q.bottomRight());
     };
-    std::vector<int> filtered, grouped;
-    if (arr_.on) { filtered = s->view.filterCols(); for (auto& x : s->view.groupBy) grouped.push_back(x.col); }
-    auto mark = [&](const QRect& q, int c) {  // a line under the names of columns that filter or group
+    std::vector<int> filtered, grouped, sorted;
+    if (arr_.on) { filtered = s->view.filterCols(); for (auto& x : s->view.groupBy) grouped.push_back(x.col); for (auto& x : s->view.sortBy) sorted.push_back(x.col); }
+    auto mark = [&](const QRect& q, int c) {  // a line under the names of columns that sort, filter or group
         auto in = [c](const std::vector<int>& v) { return std::find(v.begin(), v.end(), c) != v.end(); };
-        const bool a = in(filtered), b = in(grouped);
-        if (a) p.fillRect(QRect(q.left(), q.bottom() - 2, b ? q.width() / 2 : q.width() - 1, 3), th.green);
-        if (b) p.fillRect(QRect(a ? q.left() + q.width() / 2 : q.left(), q.bottom() - 2, a ? q.width() - q.width() / 2 - 1 : q.width() - 1, 3), th.key);
+        std::vector<QColor> marks;
+        if (in(sorted)) marks.push_back(Theme::ref(1));
+        if (in(filtered)) marks.push_back(th.green);
+        if (in(grouped)) marks.push_back(th.key);
+        const int n = int(marks.size()), w = q.width() - 1;
+        for (int i = 0; i < n; ++i) p.fillRect(QRect(q.left() + w * i / n, q.bottom() - 2, w * (i + 1) / n - w * i / n, 3), marks[i]);
     };
     const bool wholeC = sel.r0 == 0 && sel.r1 == kMaxRows - 1, wholeR = sel.c0 == 0 && sel.c1 == kMaxCols - 1;
     for (int part = 0; part < 2; ++part) {

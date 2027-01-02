@@ -66,7 +66,7 @@ void ViewPanel::open(Workbook* wb, int sheet, Mode mode, QWidget* button, int co
     const Sheet* s = wb->sheet(sheet);
     if (!s) return;
     view_ = now();
-    setAccessibleName(mode == Filter ? tr("Filter") : tr("Group"));
+    setAccessibleName(mode == Filter ? tr("Filter") : mode == Group ? tr("Group") : tr("Sort"));
     rebuild();
     show();
     raise();
@@ -161,6 +161,39 @@ void ViewPanel::addGroup(int c) {
     view_.groupBy.push_back({c, false});
     focus_ = QString("group%1").arg(view_.groupBy.size() - 1);
     apply(true);
+}
+
+void ViewPanel::addSort(int c) {
+    const auto& l = view_.sortBy;
+    if (l.size() >= kMaxSortBy || std::any_of(l.begin(), l.end(), [c](auto& s) { return s.col == c; })) return;
+    view_.sortBy.push_back({c, false});
+    focus_ = QString("sort%1").arg(l.size() - 1);
+    apply(true);
+}
+QWidget* ViewPanel::orderBox(int col, bool descending, const QString& name, const std::function<void(bool)>& fn) {
+    auto* o = new QComboBox;
+    o->setObjectName(name);
+    o->setAccessibleName(tr("Order"));
+    const ColumnKind k = columnKind(*wb_, sheet_, col);
+    if (k == ColumnKind::Number) o->addItems({tr("Smallest first"), tr("Largest first")});
+    else if (k == ColumnKind::Date) o->addItems({tr("Oldest first"), tr("Newest first")});
+    else if (const auto* t = wb_->lookType(sheet_, col); t && t->picks()) o->addItems({tr("First option first"), tr("Last option first")});
+    else if (k == ColumnKind::Bool) o->addItems({tr("Unchecked first"), tr("Checked first")});
+    else o->addItems({tr("A to Z"), tr("Z to A")});
+    o->setCurrentIndex(descending);
+    o->setFixedWidth(134);
+    connect(o, &QComboBox::activated, this, [fn](int d) { fn(d == 1); });
+    return o;
+}
+QWidget* ViewPanel::columnList(const QString& name, const QString& what, const std::function<void(int)>& fn) {
+    auto* l = new QListWidget;
+    l->setObjectName(name);
+    l->setAccessibleName(what);
+    for (int c = 0; c < columns_; ++c) l->addItem(columnName(c));
+    l->setFixedHeight(std::clamp(columns_ * 29 + 4, 40, 320));
+    connect(l, &QListWidget::itemClicked, this, [l, fn](QListWidgetItem* i) { fn(l->row(i)); });
+    connect(l, &QListWidget::itemActivated, this, [l, fn](QListWidgetItem* i) { fn(l->row(i)); });
+    return l;
 }
 
 // ---- the rows of controls ----
@@ -398,16 +431,46 @@ void ViewPanel::rebuild() {
         foot->addWidget(press(tr("Add condition group"), "addSet", [this] { flush(); view_.sets.push_back({}); addCondition(int(view_.sets.size()) - 1); }));
         foot->addStretch();
         if (!view_.conditions.empty() || !view_.sets.empty()) foot->addWidget(press(tr("Clear"), "clear", [this] { typing_->stop(); view_.conditions.clear(); view_.sets.clear(); apply(true); }));
+    } else if (mode_ == Sort && view_.sortBy.empty()) {
+        v->addWidget(note(tr("Choose a column to sort by. The rows show in its order and keep to it when they change. Nothing in the sheet moves.")));
+        v->addWidget(columnList("sortColumns", tr("Column to sort by"), [this](int c) { if (view_.sortBy.empty()) addSort(c); }));
+    } else if (mode_ == Sort) {
+        for (int i = 0; i < int(view_.sortBy.size()); ++i) {
+            const SortBy s = view_.sortBy[i];
+            auto* row = new QHBoxLayout;
+            row->setSpacing(6);
+            auto* t = new QLabel(i ? tr("then by") : tr("Sort by"));
+            t->setObjectName("muted");
+            t->setFixedWidth(64);
+            row->addWidget(t);
+            row->addWidget(columnBox(s.col, QString("sort%1").arg(i), [this, i](int c) { view_.sortBy[i].col = c; apply(true); }), 1);
+            row->addWidget(orderBox(s.col, s.descending, QString("sortOrder%1").arg(i), [this, i](bool down) { view_.sortBy[i].descending = down; apply(false); }));
+            auto tool = [&](const char* name, const QString& ic, const QString& tip, const std::function<void()>& fn) {
+                auto* b = new QToolButton;
+                b->setObjectName(QString(name) + QString::number(i));
+                b->setIcon(icon(ic));
+                b->setToolTip(tip);
+                b->setAccessibleName(tip);
+                connect(b, &QToolButton::clicked, this, fn);
+                row->addWidget(b);
+                return b;
+            };
+            if (view_.sortBy.size() > 1) tool("sortUp", "up", tr("Sort by this column earlier"), [this, i] { std::swap(view_.sortBy[i], view_.sortBy[i - 1]); focus_ = QString("sortUp%1").arg(i - 1); apply(true); })->setEnabled(i > 0);
+            tool("removeSort", "bin", tr("Stop sorting by this column"), [this, i] { view_.sortBy.erase(view_.sortBy.begin() + i); apply(true); });
+            v->addLayout(row);
+        }
+        if (!view_.groupBy.empty()) v->addWidget(note(tr("The rows are sorted inside each group. Group decides the order of the groups.")));
+        if (view_.sortBy.size() < kMaxSortBy && int(view_.sortBy.size()) < columns_) foot->addWidget(press(tr("Add column"), "addSort", [this] {
+            for (int k = 0; k < columns_; ++k) {  // the next column that isn't used yet
+                const int c = (view_.sortBy.back().col + 1 + k) % columns_;
+                if (std::none_of(view_.sortBy.begin(), view_.sortBy.end(), [c](auto& s) { return s.col == c; })) { addSort(c); return; }
+            }
+        }));
+        foot->addStretch();
+        foot->addWidget(press(tr("Clear"), "clear", [this] { view_.sortBy.clear(); apply(true); }));
     } else if (view_.groupBy.empty()) {
         v->addWidget(note(tr("Choose a column to group by. Rows with the same value go together, and nothing in the sheet moves.")));
-        auto* l = new QListWidget;
-        l->setObjectName("groupColumns");
-        l->setAccessibleName(tr("Column to group by"));
-        for (int c = 0; c < columns_; ++c) l->addItem(columnName(c));
-        l->setFixedHeight(std::clamp(columns_ * 29 + 4, 40, 320));
-        connect(l, &QListWidget::itemClicked, this, [this, l](QListWidgetItem* i) { addGroup(l->row(i)); });
-        connect(l, &QListWidget::itemActivated, this, [this, l](QListWidgetItem* i) { if (view_.groupBy.empty()) addGroup(l->row(i)); });
-        v->addWidget(l);
+        v->addWidget(columnList("groupColumns", tr("Column to group by"), [this](int c) { if (view_.groupBy.empty()) addGroup(c); }));
     } else {
         for (int i = 0; i < int(view_.groupBy.size()); ++i) {
             const GroupBy g = view_.groupBy[i];
@@ -418,19 +481,7 @@ void ViewPanel::rebuild() {
             t->setFixedWidth(64);
             row->addWidget(t);
             row->addWidget(columnBox(g.col, QString("group%1").arg(i), [this, i](int c) { view_.groupBy[i].col = c; apply(true); }), 1);
-            auto* o = new QComboBox;
-            o->setObjectName(QString("order%1").arg(i));
-            o->setAccessibleName(tr("Order"));
-            const ColumnKind k = columnKind(*wb_, sheet_, g.col);
-            if (k == ColumnKind::Number) o->addItems({tr("Smallest first"), tr("Largest first")});
-            else if (k == ColumnKind::Date) o->addItems({tr("Oldest first"), tr("Newest first")});
-            else if (const auto* t = wb_->lookType(sheet_, g.col); t && t->picks()) o->addItems({tr("First option first"), tr("Last option first")});
-            else if (k == ColumnKind::Bool) o->addItems({tr("Unchecked first"), tr("Checked first")});
-            else o->addItems({tr("A to Z"), tr("Z to A")});
-            o->setCurrentIndex(g.descending);
-            o->setFixedWidth(134);
-            connect(o, &QComboBox::activated, this, [this, i](int d) { view_.groupBy[i].descending = d == 1; apply(false); });
-            row->addWidget(o);
+            row->addWidget(orderBox(g.col, g.descending, QString("order%1").arg(i), [this, i](bool down) { view_.groupBy[i].descending = down; apply(false); }));
             auto* bin = new QToolButton;
             bin->setObjectName(QString("removeGroup%1").arg(i));
             bin->setIcon(icon("bin"));

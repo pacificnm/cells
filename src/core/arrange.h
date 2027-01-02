@@ -1,4 +1,4 @@
-// Works out which rows of a sheet show, and in which order, from its filter and groups.
+// Works out which rows of a sheet show, and in which order, from its filter, groups and sort.
 #pragma once
 #include <map>
 #include <optional>

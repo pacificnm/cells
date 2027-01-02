@@ -1,4 +1,4 @@
-// How a sheet's rows are shown: which ones match a filter, and how they are grouped.
+// How a sheet's rows are shown: which ones match a filter, how they are grouped, and in which order.
 // Nothing here moves or changes a cell.
 #pragma once
 #include <cstdint>
@@ -33,6 +33,12 @@ struct GroupBy {
     bool operator==(const GroupBy&) const = default;
 };
 constexpr int kMaxGroupBy = 3;
+struct SortBy {  // the first one counts most, the others decide between rows that are the same so far
+    int col = 0;
+    bool descending = false;
+    bool operator==(const SortBy&) const = default;
+};
+constexpr int kMaxSortBy = 10;
 struct GroupColor {  // chosen by the person; other groups get theirs on their own
     int col = 0;
     std::string value;  // as the cells show it, in small letters. Empty for blank cells
@@ -60,7 +66,8 @@ struct View {
     std::vector<GroupColor> colors;  // kept when grouping stops, for the next time
     std::vector<Summary> summaries;  // one for a column at most; kept as well
     bool summaryRow = true;          // every group ends with a row for them
-    bool empty() const { return conditions.empty() && sets.empty() && groupBy.empty(); }
+    std::vector<SortBy> sortBy;      // the order of the rows, inside each group if there are any
+    bool empty() const { return conditions.empty() && sets.empty() && groupBy.empty() && sortBy.empty(); }
     bool filters() const;  // some condition is complete
     std::vector<int> filterCols() const;  // of complete conditions, each once
     void setColor(int col, const std::string& label, int color);  // -1: automatic again

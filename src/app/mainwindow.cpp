@@ -52,6 +52,7 @@
 #include "parts.h"
 #include "profiledialog.h"
 #include "sheetsync.h"
+#include "sheettabs.h"
 #include "syncdialog.h"
 #ifdef CELLS_SHARING
 #include "sharedialog.h"
@@ -264,8 +265,9 @@ MainWindow::MainWindow() {
         fr->addWidget(b);
         return b;
     };
-    filterButton_ = worded("filter", tr("Show only the rows that match (Ctrl+Shift+L)"), 0);
-    groupButton_ = worded("group", tr("Put rows with the same value together"), 1);
+    sortButton_ = worded("sort", tr("Choose the order of the rows. Nothing in the sheet moves"), ViewPanel::Sort);
+    filterButton_ = worded("filter", tr("Show only the rows that match (Ctrl+Shift+L)"), ViewPanel::Filter);
+    groupButton_ = worded("group", tr("Put rows with the same value together"), ViewPanel::Group);
 
     notice_ = new QFrame;
     notice_->setObjectName("notice");
@@ -344,7 +346,7 @@ MainWindow::MainWindow() {
     auto* trw = new QHBoxLayout(tabRow);
     trw->setContentsMargins(6, 0, 6, 0);
     trw->setSpacing(4);
-    tabs_ = new QTabBar;
+    tabs_ = new SheetTabs;
     tabs_->setMovable(true);
     tabs_->setExpanding(false);
     tabs_->setDrawBase(false);
@@ -538,8 +540,13 @@ MainWindow::MainWindow() {
     connect(grid_, &GridView::zoomRequested, this, [this](double z) { setZoom(z); });
     connect(grid_, &GridView::menuRequested, this, &MainWindow::cellMenu);
     connect(name_, &QLineEdit::returnPressed, this, [this] { goTo(name_->text()); });
-    connect(tabs_, &QTabBar::currentChanged, this, [this](int i) { if (!quiet_ && i >= 0) goToSheet(tabs_->tabData(i).toInt()); });
-    connect(tabs_, &QTabBar::tabMoved, this, [this](int, int to) { if (!quiet_) wb_->moveSheet(tabs_->tabData(to).toInt(), to); });
+    connect(tabs_, &QTabBar::currentChanged, this, [this](int i) { if (!quiet_ && i >= 0 && !tabs_->held()) goToSheet(tabs_->tabData(i).toInt()); });  // a tab that is dragged changes its number, not the sheet
+    tabs_->dropped = [this](int at) {
+        if (quiet_) return;
+        wb_->moveSheet(tabs_->tabData(at).toInt(), at);
+        undo_->setEnabled(wb_->canUndo());
+        redo_->setEnabled(wb_->canRedo());
+    };
     connect(tabs_, &QTabBar::tabBarDoubleClicked, this, [this](int i) { if (i >= 0) rename(tabs_->tabData(i).toInt()); });
     connect(tabs_, &QWidget::customContextMenuRequested, this, &MainWindow::tabMenu);
     connect(ai_, &AiPanel::closed, this, [this] { showAssistant(false); saveView(); });
@@ -561,6 +568,7 @@ MainWindow::MainWindow() {
         else restoreGeometry(g);
     }
 }
+QTabBar* MainWindow::tabs() const { return tabs_; }
 MainWindow::~MainWindow() { windows.removeAll(this); }
 
 void MainWindow::attach(std::unique_ptr<Workbook> wb, const QString& path) {
@@ -1079,24 +1087,26 @@ void MainWindow::buildMenus() {
     fmt->addAction(act("", tr("Fit &column widths"), {}, [this] { const Range g = grid_->trimmed(); change([&] { grid_->autoFit(false, g.c0, g.c1); }); }));
 
     auto* data = menuBar()->addMenu(tr("&Data"));
-    data->addAction(act("", tr("Sort &A to Z"), {}, [this] { sort(true); }));
-    data->addAction(act("", tr("Sort &Z to A"), {}, [this] { sort(false); }));
+    data->addAction(act("", tr("Move rows into order, &A to Z"), {}, [this] { sort(true); }));
+    data->addAction(act("", tr("Move rows into order, &Z to A"), {}, [this] { sort(false); }));
     data->addSeparator();
+    data->addAction(act("sort", tr("Sor&t by..."), {}, [this] { showViewPanel(ViewPanel::Sort); }));
     data->addAction(act("filter", tr("&Filter..."), QKeySequence("Ctrl+Shift+L"), [this] { showViewPanel(0); }));
     data->addAction(act("group", tr("&Group by..."), {}, [this] { showViewPanel(1); }));
     auto* open = act("", tr("&Open all groups"), {}, [this] { grid_->openGroups(true); });
     auto* close = act("", tr("&Close all groups"), {}, [this] { grid_->openGroups(false); });
     auto* noFilter = act("", tr("Clear f&ilter"), {}, [this] { clearRules(true, false); });
+    auto* noSort = act("", tr("Clea&r sort"), {}, [this] { clearRules(false, false, true); });
     auto* noGroups = act("", tr("Clear gro&uping"), {}, [this] { clearRules(false, true); });
     auto* sums = act("", tr("Summary ro&ws"), {}, [this] { if (const Sheet* s = wb_->sheet(grid_->sheet())) setSummaryRows(!s->view.summaryRow); });
     sums->setObjectName("summaryRows");
-    data->addActions({open, close, sums, noFilter, noGroups});
+    data->addActions({open, close, sums, noSort, noFilter, noGroups});
 #ifdef CELLS_SHARING
-    viewForAll_ = act("", tr("Use this filter and grouping for &everyone"), {}, [this] {
+    viewForAll_ = act("", tr("Use this sort, filter and grouping for &everyone"), {}, [this] {
         if (!commitEdit() || !share_) return;
         if (!share_->edits()) { say(whyNot()); return; }
         share_->sendView(grid_->sheet());
-        say(tr("Everyone in this workbook has this filter and grouping now"));
+        say(tr("Everyone in this workbook has this sort, filter and grouping now"));
     });
     viewForAll_->setObjectName("viewForAll");
     viewForAll_->setVisible(false);
@@ -1105,9 +1115,9 @@ void MainWindow::buildMenus() {
     connect(data, &QMenu::aboutToShow, this, [=, this] {
         const Sheet* s = wb_ ? wb_->sheet(grid_->sheet()) : nullptr;
         const bool g = s && !s->view.groupBy.empty(), f = s && !(s->view.conditions.empty() && s->view.sets.empty());
-        open->setEnabled(g); close->setEnabled(g); sums->setEnabled(g); sums->setCheckable(true); sums->setChecked(s && s->view.summaryRow); noGroups->setEnabled(g); noFilter->setEnabled(f);
+        open->setEnabled(g); close->setEnabled(g); sums->setEnabled(g); sums->setCheckable(true); sums->setChecked(s && s->view.summaryRow); noGroups->setEnabled(g); noFilter->setEnabled(f); noSort->setEnabled(s && !s->view.sortBy.empty());
     });
-    connect(data, &QMenu::aboutToHide, this, [=] { for (auto* a : {open, close, sums, noFilter, noGroups}) a->setEnabled(true); });
+    connect(data, &QMenu::aboutToHide, this, [=] { for (auto* a : {open, close, sums, noSort, noFilter, noGroups}) a->setEnabled(true); });
     data->addSeparator();
     auto* source = act("", tr("S&ync with an Excel file..."), {}, [this] { syncDialog(); });
     source->setObjectName("syncMenu");
@@ -1263,7 +1273,7 @@ void MainWindow::buildToolbar() {
     auto* sm = new QMenu(this);
     sm->addAction(tr("A to Z, or smallest first"), this, [this] { sort(true); });
     sm->addAction(tr("Z to A, or largest first"), this, [this] { sort(false); });
-    t->addWidget(button("sort", tr("Sort"), {}, sm));
+    t->addWidget(button("sort", tr("Move the rows into order, A to Z or Z to A"), {}, sm));
     t->addWidget(button("find", tr("Find and replace (Ctrl+F)"), [this] { findDialog(); }));
     auto* fb = new QToolButton;
     fb->setDefaultAction(panelAct_);
@@ -1391,6 +1401,7 @@ void MainWindow::refresh() {
     showSaveState();
 }
 void MainWindow::refreshTabs() {
+    tabs_->letGo();
     const auto& order = wb_->order();
     quiet_ = true;
     while (tabs_->count() > int(order.size())) tabs_->removeTab(tabs_->count() - 1);
@@ -1434,11 +1445,11 @@ void MainWindow::goToSheet(int id) {
 // ---- filters and groups ----
 
 void MainWindow::showViewPanel(int mode, int col) {
-    auto* b = mode ? groupButton_ : filterButton_;
+    auto* b = mode == ViewPanel::Sort ? sortButton_ : mode == ViewPanel::Group ? groupButton_ : filterButton_;
     if (col < 0 && viewPanel_->isVisible() && viewPanel_->mode() == mode) { viewPanel_->shut(); return; }
     if (commitEdit()) {
-        viewPanel_->open(wb_.get(), grid_->sheet(), mode ? ViewPanel::Group : ViewPanel::Filter, b, col < 0 ? grid_->col() : col);
-        if (col >= 0) { if (mode) viewPanel_->addGroup(col); else viewPanel_->addCondition(); }
+        viewPanel_->open(wb_.get(), grid_->sheet(), ViewPanel::Mode(mode), b, col < 0 ? grid_->col() : col);
+        if (col >= 0) { if (mode == ViewPanel::Sort) viewPanel_->addSort(col); else if (mode == ViewPanel::Group) viewPanel_->addGroup(col); else viewPanel_->addCondition(); }
     }
     showView();
 }
@@ -1579,11 +1590,12 @@ void MainWindow::interfacesMenu(QMenu* m) {
     m->addSeparator();
     m->addAction(tr("&Back to the sheets"), this, [this] { showInterfaces(false); })->setEnabled(inInterfaces());
 }
-void MainWindow::clearRules(bool filters, bool groups) {
+void MainWindow::clearRules(bool filters, bool groups, bool sorts) {
     change([&] {
         View v = wb_->sheet(grid_->sheet())->view;
         if (filters) { v.conditions.clear(); v.sets.clear(); }
         if (groups) v.groupBy.clear();
+        if (sorts) v.sortBy.clear();
         wb_->setView(grid_->sheet(), v);
     }, true);
 }
@@ -1596,6 +1608,9 @@ void MainWindow::showView() {
     };
     const auto f = s->view.filterCols();
     const auto& g = s->view.groupBy;
+    const auto& o = s->view.sortBy;
+    sortButton_->setText(o.empty() ? tr("Sort") : o.size() == 1 ? tr("Sorted by %1").arg(name(o[0].col)) : tr("Sorted by %1 columns").arg(o.size()));
+    sortButton_->setChecked(!o.empty() || (viewPanel_->isVisible() && viewPanel_->mode() == ViewPanel::Sort));
     filterButton_->setText(f.empty() ? tr("Filter") : f.size() == 1 ? tr("Filtered by %1").arg(name(f[0])) : tr("Filtered by %1 columns").arg(f.size()));
     groupButton_->setText(g.empty() ? tr("Group") : g.size() == 1 ? tr("Grouped by %1").arg(name(g[0].col)) : tr("Grouped by %1 columns").arg(g.size()));
     filterButton_->setChecked(!f.empty() || (viewPanel_->isVisible() && viewPanel_->mode() == ViewPanel::Filter));
@@ -1608,7 +1623,7 @@ void MainWindow::showView() {
 }
 bool MainWindow::together(const std::vector<int>& rows) {
     for (size_t i = 1; i < rows.size(); ++i) if (rows[i] != rows[i - 1] + 1) {
-        say(tr("Cells can't be cut and moved between rows that aren't next to each other. Copy them, or clear the filter and grouping first."));
+        say(tr("Cells can't be cut and moved between rows that aren't next to each other. Copy them, or clear the sort, filter and grouping first."));
         return false;
     }
     return true;
@@ -1696,7 +1711,7 @@ void MainWindow::lines(bool rows, bool insert, bool below) {
                 for (int r = row; r < row + count; ++r) wb_->setCell(id, r, by.col, x);
             }
         });
-        grid_->keep(row, row + count - 1);
+        grid_->keepBeside(row, row + count - 1, beside);
         grid_->select(row, col);
         return;
     }
@@ -1844,6 +1859,11 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
         key->setChecked(first);
         key->setEnabled(!first);
         m.addSeparator();
+        const auto& sorts = wb_->sheet(grid_->sheet())->view.sortBy;
+        if (std::any_of(sorts.begin(), sorts.end(), [&](auto& x) { return x.col == g.c0; })) m.addAction(tr("Stop sorting by this column"), this, [this, g] {
+            change([&] { View v = wb_->sheet(grid_->sheet())->view; std::erase_if(v.sortBy, [&](auto& x) { return x.col == g.c0; }); wb_->setView(grid_->sheet(), v); }, true);
+        });
+        else m.addAction(tr("Sort by this column..."), this, [this, g] { showViewPanel(ViewPanel::Sort, g.c0); })->setEnabled(sorts.size() < kMaxSortBy);
         m.addAction(tr("Filter by this column..."), this, [this, g] { showViewPanel(0, g.c0); });
         const auto& by = wb_->sheet(grid_->sheet())->view.groupBy;
         const bool on = std::any_of(by.begin(), by.end(), [&](auto& x) { return x.col == g.c0; });
@@ -1953,7 +1973,8 @@ void MainWindow::sort(bool up) {
     const bool all = a.on;
     change([&] { wb_->sortRange(grid_->sheet(), g, by, up); });
     if (!all) grid_->selectRange(g, g.r0, by);
-    say(tr("Sorted %1 by column %2").arg(qs(rangeName(g)), qs(columnLabel(*wb_, grid_->sheet(), by))));
+    const QString done = tr("Sorted %1 by column %2").arg(qs(rangeName(g)), qs(columnLabel(*wb_, grid_->sheet(), by)));
+    say(wb_->sheet(grid_->sheet())->view.sortBy.empty() ? done : done + ". " + tr("The Sort button above the sheet still decides the order you see."));
 }
 
 // ---- editing ----
@@ -2149,6 +2170,7 @@ void MainWindow::openLink(int r, int c) {
 }
 
 bool MainWindow::commitEdit(int dr, int dc) {
+    tabs_->letGo();
     if (box_) box_->finish();
     grid_->finishTitle(true);
     if (!grid_->editing()) return true;
@@ -2817,7 +2839,7 @@ struct KeyClock : QObject {  // when a key was last pressed
 };
 // Changes from others wait while the person is in the middle of something that is about a certain row or column
 bool MainWindow::holdBack() const {
-    if (box_ || QApplication::activePopupWidget()) return true;
+    if (box_ || tabs_->held() || QApplication::activePopupWidget()) return true;
     for (const QWidget* m = QApplication::activeModalWidget(); m; m = m->parentWidget()) if (m == this) return true;
     if (QGuiApplication::mouseButtons() != Qt::NoButton && isActiveWindow()) return true;
     QWidget* f = QApplication::focusWidget();

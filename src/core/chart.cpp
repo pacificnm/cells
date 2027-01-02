@@ -51,7 +51,7 @@ void Chart::tidy() {
     color = std::clamp(color, 0, kSeriesColors - 1);
     wide = std::clamp(wide, 3, 12);
     tall = std::clamp(tall, 0, 2);
-    filter.groupBy.clear(); filter.colors.clear(); filter.summaries.clear();
+    filter.groupBy.clear(); filter.colors.clear(); filter.summaries.clear(); filter.sortBy.clear();
     if (filter.empty()) filter.all = true;
 }
 void Chart::remap(const std::function<int(int)>& fn) {

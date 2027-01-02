@@ -45,6 +45,7 @@ void View::remap(const std::function<int(int)>& fn) {
     auto each = [&](auto& list) { for (auto& x : list) x.col = fn(x.col); std::erase_if(list, [](auto& x) { return x.col < 0; }); };
     each(conditions);
     each(groupBy);
+    each(sortBy);
     each(colors);
     each(summaries);
     for (auto& s : sets) { const bool had = !s.conditions.empty(); each(s.conditions); if (had && s.conditions.empty()) s.all = true; }
@@ -266,12 +267,40 @@ const GroupLine* Arrangement::summaryAt(int l) const {
     return n >= kSummaryLine ? &groups[n - kSummaryLine] : nullptr;
 }
 
+// The places in `rows` in the order of the rules. Rows that are the same in all of them keep the order of the sheet.
+static std::vector<int> sortedPlaces(const Workbook& wb, const Sheet& s, const std::vector<int>& rows, const std::vector<SortBy>& by) {
+    std::vector<int> order(rows.size());
+    std::iota(order.begin(), order.end(), 0);
+    if (by.empty()) return order;
+    std::vector<std::vector<Value>> keys(by.size());
+    for (size_t k = 0; k < by.size(); ++k) {
+        const ColumnType* t = wb.lookType(s.id, by[k].col);
+        std::unordered_map<std::string, Value> known;  // options take a while to look up, and come back a lot
+        keys[k].reserve(rows.size());
+        for (int r : rows) {
+            const Value& v = heldAt(s, r, by[k].col);
+            if (v.isText() && trim(v.str()).empty()) keys[k].emplace_back();
+            else if (t && t->picks() && v.isText()) { const auto [i, fresh] = known.try_emplace(v.str()); if (fresh) i->second = t->order(v); keys[k].push_back(i->second); }
+            else keys[k].push_back(v);
+        }
+    }
+    std::stable_sort(order.begin(), order.end(), [&](int x, int y) {
+        for (size_t k = 0; k < by.size(); ++k) {
+            const Value &p = keys[k][x], &q = keys[k][y];
+            if (p.isBlank() != q.isBlank()) return q.isBlank();  // blanks last, either way
+            if (p.isBlank()) continue;
+            if (const int d = compareValues(p, q)) return by[k].descending ? d > 0 : d < 0;
+        }
+        return false;
+    });
+    return order;
+}
 Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::set<std::string>& closed) {
     Arrangement a;
     const Sheet* s = wb.sheet(id);
     if (!s) return a;
     const View& v = s->view;
-    if (!v.filters() && v.groupBy.empty()) return a;
+    if (!v.filters() && v.groupBy.empty() && v.sortBy.empty()) return a;
     a.on = true;
     a.header = a.end = std::max(s->nameRows, s->freezeRows);
     const double today = std::floor(nowSerial());
@@ -295,9 +324,10 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
         if (match || keep.count(r)) rows.push_back(r);
     }
 
+    std::vector<int> order = sortedPlaces(wb, *s, rows, v.sortBy);
     const int levels = std::min<int>(kMaxGroupBy, int(v.groupBy.size()));
     if (!levels) {
-        for (int r : rows) { a.at[r - a.header] = int(a.lines.size()); a.lines.push_back(r); }
+        for (int i : order) { a.at[rows[i] - a.header] = int(a.lines.size()); a.lines.push_back(rows[i]); }
         return a;
     }
     // Rows whose cells look the same go together. The first one's value decides where they go.
@@ -343,8 +373,6 @@ Arrangement arrange(const Workbook& wb, int id, const std::set<int>& keep, std::
             for (auto& p : v.colors) if (p.col == c && p.value == low) { key.color = p.color; key.picked = true; }
         }
     }
-    std::vector<int> order(rows.size());
-    std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](int x, int y) {
         for (int k = 0; k < levels; ++k) if (of[k][x] != of[k][y]) return keys[k][of[k][x]].rank < keys[k][of[k][y]].rank;
         return false;
