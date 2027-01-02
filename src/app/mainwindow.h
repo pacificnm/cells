@@ -37,6 +37,7 @@ class QPushButton;
 class QSplitter;
 class QMenuBar;
 class QTabBar;
+class SheetTabs;
 class QToolButton;
 class StripLabel;
 
@@ -60,7 +61,7 @@ public:
     GridView* grid() const { return grid_; }
     FormulaEdit* formulaBar() const { return bar_; }
     FunctionsPanel* functions() const { return panel_; }
-    QTabBar* tabs() const { return tabs_; }
+    QTabBar* tabs() const;
     QString problem() const;  // what is wrong with the formula being typed
     bool commitEdit(int dRow = 0, int dCol = 0);
     void cancelEdit();
@@ -222,7 +223,7 @@ private:
     FormulaEdit* active_ = nullptr;  // where typing goes
     FunctionsPanel* panel_;
     AiPanel* ai_;
-    QTabBar* tabs_;
+    SheetTabs* tabs_;
     QSplitter* split_;
     QFrame *notice_, *namesNotice_, *syncBar_;
     StripLabel* syncText_;

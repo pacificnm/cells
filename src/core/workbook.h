@@ -280,6 +280,7 @@ private:
     Value linkValue(const ColumnType& t, const Value& v, const std::string& shown) const;
     std::string nameAt(const Sheet& s, int r) const;
     int apply(const Step& s, bool forward);
+    static bool sheetsDiffer(const std::vector<int>& a, const std::vector<int>& b);
     void settle(const std::unordered_map<int, std::shared_ptr<const Sheet>>& before, bool all);
     void link(CellKey k, const ExprPtr& e, bool on);
     template <class F> void eachUser(CellKey k, F fn) const;
