@@ -492,7 +492,7 @@ Workbook::Step Workbook::finish() {
     std::unordered_map<int, std::shared_ptr<const Sheet>> before;
     for (auto& [id, snap] : s.sheets) before[id] = snap.before;
     if (scripts_ != s.scriptsBefore) reloadScripts();
-    settle(before, order_ != s.orderBefore);
+    settle(before, sheetsDiffer(s.orderBefore, order_));
     for (auto& [id, snap] : s.sheets) { snap.base = nullptr; if (const Sheet* now = sheet(id)) { snap.after = std::make_shared<Sheet>(*now); s.focus = id; } }
     s.undone.clear();
     s.orderAfter = order_;
@@ -561,7 +561,7 @@ void Workbook::setState(const State& s) {
     for (auto& [id, x] : s.sheets) before.try_emplace(id, nullptr);
     sheets_.clear();
     for (auto& [id, x] : s.sheets) sheets_[id] = std::make_shared<Sheet>(*x);
-    const bool structure = order_ != s.order, scripts = scripts_ != s.scripts;
+    const bool structure = sheetsDiffer(s.order, order_), scripts = scripts_ != s.scripts;
     order_ = s.order; scripts_ = s.scripts; faces_ = s.faces; reports_ = s.reports;
     if (scripts) reloadScripts();
     settle(before, structure);

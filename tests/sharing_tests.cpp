@@ -379,6 +379,29 @@ private slots:
         box.close(); QTRY_COMPARE(at(a, 0, 0), QString("waits")); QTRY_COMPARE(state(b), QString());
     }
 
+    // What others change waits until the tab is dropped, and they get the new order once
+    void draggedTabs() {
+        openBoth();
+        for (int k = 0; k < 2; ++k) for (auto* x : a->findChildren<QAbstractButton*>()) if (x->toolTip() == "New sheet") x->click();
+        QCOMPARE(a->tabs()->count(), 3); QTRY_COMPARE(b->tabs()->count(), 3); QTRY_VERIFY(same(a, b));
+        for (auto* w : {a.data(), b.data()}) {
+            auto* other = w == a ? b.data() : a.data();
+            auto* t = w->tabs();
+            const auto was = w->workbook().order();
+            const std::vector<int> then{was[1], was[2], was[0]};
+            const int y = t->height() / 2, x = t->tabRect(0).center().x(), z = t->tabRect(2).center().x();
+            QTest::mousePress(t, Qt::LeftButton, {}, {x, y});
+            for (int k = 1; k <= 30; ++k) { const QPointF p(x + (z - x) * k / 30, y); QMouseEvent e(QEvent::MouseMove, p, t->mapToGlobal(p), Qt::NoButton, Qt::LeftButton, {}); QApplication::sendEvent(t, &e); }
+            const int s = was[1]; const std::string text = w == a ? "first" : "second";
+            other->workbook().setInput(s, 0, 0, text); QTest::qWait(300);
+            QVERIFY(w->workbook().display(s, 0, 0) != text); QCOMPARE(other->workbook().order(), was);
+            QTest::mouseRelease(t, Qt::LeftButton, {}, {z, y});
+            QCOMPARE(w->workbook().order(), then);
+            QTRY_COMPARE(w->workbook().display(s, 0, 0), text); QTRY_COMPARE(other->workbook().order(), then); QTRY_VERIFY(same(a, b));
+            QTRY_COMPARE(other->tabs()->tabData(2).toInt(), was[0]); QCOMPARE(t->tabData(2).toInt(), was[0]);
+        }
+    }
+
     void functions() {
         openBoth();
         b->workbook().setScripts({{0, "TWICE", "cells.defineFunction({name:'TWICE', params:['x'], run: x => x * 2})"}}); b->workbook().setScriptsAllowed(true);

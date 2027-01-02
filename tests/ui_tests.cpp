@@ -328,6 +328,59 @@ private slots:
         QCOMPARE(shown(0, 2), "40");
         QCOMPARE(g()->row(), 1);
     }
+    // A dragged tab only changes the workbook when it is dropped, and the sheet isn't drawn again on the way
+    void draggedTabs() {
+        auto& b = w->workbook();
+        const int one = sheet();
+        for (const char* n : {"Two", "Three", "Four"}) b.addSheet(n);
+        QTest::keyClick(w, Qt::Key_F11, Qt::ShiftModifier);  // adds a fifth, and the tabs catch up
+        const auto was = b.order();
+        QCOMPARE(int(was.size()), 5);
+        auto* t = w->tabs();
+        t->setCurrentIndex(0);
+        put("A1", "=SHEET()"); put("A2", "=Two!A1+1");
+        QCOMPARE(shown(0, 0), "1");
+        settle();
+        struct Draws : QObject { int n = 0; bool eventFilter(QObject*, QEvent* e) override { n += e->type() == QEvent::Paint; return false; } } draws;
+        vp()->installEventFilter(&draws);
+        const auto move = [&](int x) { const QPointF p(x, t->height() / 2); QMouseEvent e(QEvent::MouseMove, p, t->mapToGlobal(p), Qt::NoButton, Qt::LeftButton, {}); QApplication::sendEvent(t, &e); QCoreApplication::processEvents(); };
+        const auto slide = [&](int from, int to) {
+            const int a = t->tabRect(from).center().x(), z = t->tabRect(to).center().x();
+            QTest::mousePress(t, Qt::LeftButton, {}, {a, t->height() / 2});
+            QCoreApplication::processEvents();
+            draws.n = 0;
+            for (int k = 1; k <= 30; ++k) move(a + (z - a) * k / 30);
+        };
+        const auto drop = [&](int at) { QTest::mouseRelease(t, Qt::LeftButton, {}, {t->tabRect(at).center().x(), t->height() / 2}); };
+        const auto tabs = [&] { std::vector<int> o; for (int i = 0; i < t->count(); ++i) o.push_back(t->tabData(i).toInt()); return o; };
+        const auto undo = [&] { QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); };
+        const std::vector<int> then{was[1], was[2], was[3], was[0], was[4]};
+        const uint64_t last = b.lastChange();
+        slide(0, 3);
+        QCOMPARE(tabs(), then);
+        QCOMPARE(b.order(), was); QCOMPARE(b.lastChange(), last); QCOMPARE(draws.n, 0);
+        drop(3);
+        QCOMPARE(b.order(), then); QCOMPARE(t->tabText(3), "Sheet1"); QCOMPARE(t->currentIndex(), 3); QCOMPARE(sheet(), one);
+        QCOMPARE(shown(0, 0), "4"); QCOMPARE(shown(1, 0), "1");
+        QTest::qWait(400);  // until the tab has settled
+        // One step to take back
+        undo(); QCOMPARE(b.order(), was); QCOMPARE(tabs(), was); QCOMPARE(shown(0, 0), "1");
+        QTest::keyClick(g(), Qt::Key_Y, Qt::ControlModifier); QCOMPARE(b.order(), then);
+        undo(); t->setCurrentIndex(0); settle();
+        // There and back is no change
+        const uint64_t now = b.lastChange();
+        slide(0, 2); for (int k = 30; k >= 0; --k) move(t->tabRect(0).center().x() + k * 4);
+        drop(0); QCOMPARE(b.order(), was); QCOMPARE(b.lastChange(), now); QTest::qWait(400);
+        // Another sheet's tab: it opens, and is the one that moves
+        slide(3, 1); drop(1); QCOMPARE(sheet(), was[3]); QCOMPARE(b.order(), (std::vector<int>{was[0], was[3], was[1], was[2], was[4]})); QTest::qWait(400);
+        undo(); QCOMPARE(tabs(), was);
+        // A change by keyboard on the way comes after the drop
+        t->setCurrentIndex(0); settle();
+        slide(0, 3); undo(); QCOMPARE(b.order(), was); QCOMPARE(tabs(), was); drop(3); QCOMPARE(b.order(), was); QTest::qWait(400);
+        // Where nothing may change, the tabs go back
+        b.readOnly = true; t->setCurrentIndex(0); settle();
+        slide(0, 3); drop(3); QCOMPARE(b.order(), was); QTRY_COMPARE(tabs(), was); b.readOnly = false; QTest::qWait(400);
+    }
     void linkedSheets() {
         put("A1", "10");
         const int one = sheet();

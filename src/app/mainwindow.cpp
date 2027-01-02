@@ -52,6 +52,7 @@
 #include "parts.h"
 #include "profiledialog.h"
 #include "sheetsync.h"
+#include "sheettabs.h"
 #include "syncdialog.h"
 #ifdef CELLS_SHARING
 #include "sharedialog.h"
@@ -345,7 +346,7 @@ MainWindow::MainWindow() {
     auto* trw = new QHBoxLayout(tabRow);
     trw->setContentsMargins(6, 0, 6, 0);
     trw->setSpacing(4);
-    tabs_ = new QTabBar;
+    tabs_ = new SheetTabs;
     tabs_->setMovable(true);
     tabs_->setExpanding(false);
     tabs_->setDrawBase(false);
@@ -539,8 +540,13 @@ MainWindow::MainWindow() {
     connect(grid_, &GridView::zoomRequested, this, [this](double z) { setZoom(z); });
     connect(grid_, &GridView::menuRequested, this, &MainWindow::cellMenu);
     connect(name_, &QLineEdit::returnPressed, this, [this] { goTo(name_->text()); });
-    connect(tabs_, &QTabBar::currentChanged, this, [this](int i) { if (!quiet_ && i >= 0) goToSheet(tabs_->tabData(i).toInt()); });
-    connect(tabs_, &QTabBar::tabMoved, this, [this](int, int to) { if (!quiet_) wb_->moveSheet(tabs_->tabData(to).toInt(), to); });
+    connect(tabs_, &QTabBar::currentChanged, this, [this](int i) { if (!quiet_ && i >= 0 && !tabs_->held()) goToSheet(tabs_->tabData(i).toInt()); });  // a tab that is dragged changes its number, not the sheet
+    tabs_->dropped = [this](int at) {
+        if (quiet_) return;
+        wb_->moveSheet(tabs_->tabData(at).toInt(), at);
+        undo_->setEnabled(wb_->canUndo());
+        redo_->setEnabled(wb_->canRedo());
+    };
     connect(tabs_, &QTabBar::tabBarDoubleClicked, this, [this](int i) { if (i >= 0) rename(tabs_->tabData(i).toInt()); });
     connect(tabs_, &QWidget::customContextMenuRequested, this, &MainWindow::tabMenu);
     connect(ai_, &AiPanel::closed, this, [this] { showAssistant(false); saveView(); });
@@ -562,6 +568,7 @@ MainWindow::MainWindow() {
         else restoreGeometry(g);
     }
 }
+QTabBar* MainWindow::tabs() const { return tabs_; }
 MainWindow::~MainWindow() { windows.removeAll(this); }
 
 void MainWindow::attach(std::unique_ptr<Workbook> wb, const QString& path) {
@@ -1394,6 +1401,7 @@ void MainWindow::refresh() {
     showSaveState();
 }
 void MainWindow::refreshTabs() {
+    tabs_->letGo();
     const auto& order = wb_->order();
     quiet_ = true;
     while (tabs_->count() > int(order.size())) tabs_->removeTab(tabs_->count() - 1);
@@ -2162,6 +2170,7 @@ void MainWindow::openLink(int r, int c) {
 }
 
 bool MainWindow::commitEdit(int dr, int dc) {
+    tabs_->letGo();
     if (box_) box_->finish();
     grid_->finishTitle(true);
     if (!grid_->editing()) return true;
@@ -2830,7 +2839,7 @@ struct KeyClock : QObject {  // when a key was last pressed
 };
 // Changes from others wait while the person is in the middle of something that is about a certain row or column
 bool MainWindow::holdBack() const {
-    if (box_ || QApplication::activePopupWidget()) return true;
+    if (box_ || tabs_->held() || QApplication::activePopupWidget()) return true;
     for (const QWidget* m = QApplication::activeModalWidget(); m; m = m->parentWidget()) if (m == this) return true;
     if (QGuiApplication::mouseButtons() != Qt::NoButton && isActiveWindow()) return true;
     QWidget* f = QApplication::focusWidget();
