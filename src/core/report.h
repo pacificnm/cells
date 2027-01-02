@@ -40,6 +40,7 @@ struct Pill {
     bool same(const Pill& o) const { return col == o.col && field == o.field && total == o.total && (total ? calc == o.calc : step == o.step && ranges == o.ranges); }
     bool rows() const { return col < 0 && !field; }
 };
+struct Report;
 struct ReportFilter {
     Pill field;                       // a total leaves out marks, anything else rows
     std::vector<std::string> values;  // as shown. None: all of them
@@ -48,6 +49,27 @@ struct ReportFilter {
     bool shown = false;               // people can change it on a dashboard
     bool active() const { return !values.empty() || !least.empty() || !most.empty(); }
     bool operator==(const ReportFilter&) const = default;
+};
+// A filter of a whole dashboard. Its report sheets can come from several data sheets, so it knows which field to use in each.
+constexpr int kMaxBoardFilters = 20;
+struct BoardFilter {
+    struct Use {
+        int sheet = 0, col = -1, field = 0;  // a column or a calculated field of a data sheet
+        bool operator==(const Use&) const = default;
+        Pill pill() const { Pill p; p.col = col; p.field = field; return p; }
+    };
+    int id = 0;
+    std::string name;       // empty: the name of the first field
+    std::vector<Use> uses;  // one for each data sheet at most. Report sheets of other data don't follow it
+    std::vector<int> skips; // report sheets that don't follow it either
+    std::vector<std::string> values;  // what it starts with, as in ReportFilter
+    bool exclude = false;
+    std::string least, most;
+    const Use* use(int sheet) const { for (auto& u : uses) if (u.sheet == sheet) return &u; return nullptr; }
+    bool reaches(const Report& r) const;
+    ReportFilter filter(const Use& u) const;  // for the report sheets of one data sheet
+    void set(const ReportFilter& f) { values = f.values; exclude = f.exclude; least = f.least; most = f.most; }
+    bool operator==(const BoardFilter&) const = default;
 };
 enum class MarkKind : uint8_t { Auto, Bar, Line, Area, Square, Circle, Text, Pie };
 constexpr int kMarkKinds = 8;
@@ -112,6 +134,7 @@ std::vector<int> reportColumns(const Workbook& wb, int sheet);           // the 
 void addPill(const Workbook& wb, Report& r, const Pill& p);              // where it suits
 std::vector<std::string> pillValues(const Workbook& wb, int sheet, const Pill& p, size_t limit = 2000);  // to filter by
 std::string filterText(const Workbook& wb, int sheet, const ReportFilter& f);  // what it does, in words
+std::string filterText(const std::string& name, const ReportFilter& f);
 std::string badLimit(const Workbook& wb, int sheet, const ReportFilter& f);    // what is wrong with the limits; empty if nothing is
 
 // Ready-made ways to show the same fields
@@ -161,5 +184,21 @@ struct ReportData {
 };
 // `more` are filters that somebody set on the dashboard; they take the place of those on the same field.
 ReportData reportData(const Workbook& wb, const Report& r, const std::vector<ReportFilter>& more = {});
+
+
+// ---- filters of a whole dashboard ----
+
+bool usable(const Workbook& wb, const BoardFilter::Use& u);  // its sheet and field are there, and the field isn't a total
+std::string boardFilterName(const Workbook& wb, const BoardFilter& f);
+// Dates and numbers are filtered from one to another, the rest by their values. Fields go together if this is the same.
+ColumnKind filterKind(const Workbook& wb, const BoardFilter::Use& u);  // Date, Number or Text
+std::vector<BoardFilter::Use> filterFields(const Workbook& wb, int sheet);  // to choose from
+// The fields that go with this one in the other data sheets of these report sheets: those of the same name, or else the
+// dates that the report sheets use
+std::vector<BoardFilter::Use> matchingFields(const Workbook& wb, const std::vector<int>& reports, const BoardFilter::Use& first);
+std::vector<std::string> boardFilterValues(const Workbook& wb, const BoardFilter& f);  // of all its fields
+// The report sheet with the filters of its dashboard. They take the place of its own ones on the same field that people
+// could change; its other filters still count.
+Report onBoard(const Workbook& wb, Report r, const std::vector<BoardFilter>& filters);
 
 }  // namespace cells

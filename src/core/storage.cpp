@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <sstream>
 
 namespace cells {
 
@@ -172,12 +173,37 @@ void readChart(std::map<std::string, std::string>& m, Chart& c) {
     c.by = num("by", -1, -1, kMaxCols); c.step = DateStep(num("step", 0, 0, kDateSteps - 1)); c.split = num("split", -1, -1, kMaxCols); c.stack = Stack(num("stack", 1, 0, kStacks - 1)); c.order = ChartOrder(num("order", 0, 0, kChartOrders - 1));
     c.most = num("most", c.most, 0, kMaxCategories); c.tint = m["tint"] == "true"; c.numbers = m["numbers"] != "false"; c.color = num("color", 0, 0, kSeriesColors - 1); c.wide = num("wide", c.wide, 3, 12); c.tall = num("tall", c.tall, 0, 2);
 }
+std::string boardFilterJson(const BoardFilter& f) {
+    std::string uses, skips, values;
+    for (auto& u : f.uses) uses += std::to_string(u.sheet) + " " + std::to_string(u.col) + " " + std::to_string(u.field) + " ";
+    for (int id : f.skips) skips += std::to_string(id) + " ";
+    for (auto& v : f.values) values += v + "\n";
+    return "{\"id\":" + std::to_string(f.id) + ",\"name\":" + jsonString(f.name) + ",\"uses\":" + jsonString(uses) + ",\"skips\":" + jsonString(skips) + ",\"values\":" + jsonString(values) +
+           ",\"exclude\":" + (f.exclude ? "true" : "false") + ",\"least\":" + jsonString(f.least) + ",\"largest\":" + jsonString(f.most) + "}";
+}
+BoardFilter readBoardFilter(const std::string& json) {
+    auto m = parseFlatJson(json);
+    BoardFilter f;
+    f.id = std::clamp(std::atoi(m["id"].c_str()), 0, 999999999);
+    f.name = m["name"]; f.exclude = m["exclude"] == "true"; f.least = m["least"]; f.most = m["largest"];
+    std::istringstream u(m["uses"]), s(m["skips"]);
+    for (BoardFilter::Use x; f.uses.size() < 1000 && u >> x.sheet >> x.col >> x.field;) f.uses.push_back(x);
+    for (int id; f.skips.size() < size_t(kMaxReports) && s >> id;) f.skips.push_back(id);
+    const std::string v = m["values"];
+    for (size_t a = 0, e; (e = v.find('\n', a)) != v.npos; a = e + 1) f.values.push_back(v.substr(a, e - a));
+    return f;
+}
 std::string pageJson(const Page& p) {
     std::string o = "{\"name\":" + jsonString(p.name) + ",\"about\":" + jsonString(p.about);
     auto n = [&](const char* k, int v) { o += ",\"" + std::string(k) + "\":" + std::to_string(v); };
     auto b = [&](const char* k, bool v) { o += ",\"" + std::string(k) + "\":" + (v ? "true" : "false"); };
     b("hidden", p.hidden); n("sort", p.sortCol); b("descending", p.descending); n("date", p.dateCol); n("end", p.endCol); n("span", int(p.span)); n("color", p.colorCol); n("size", p.size);
     b("lines", true); n("under", p.underCol); b("opens", p.opens); n("details", p.details); b("edits", p.edits); b("adds", p.adds); b("searches", p.searches);
+    if (!p.filters.empty()) {  // one on each line
+        std::string l;
+        for (auto& f : p.filters) l += boardFilterJson(f) + "\n";
+        o += ",\"filters\":" + jsonString(l);
+    }
     return o + "}";
 }
 std::string formJson(const Form& f) {
@@ -497,6 +523,8 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             if (int n = 1; !m.count("lines")) { num("columns", n); if (n > 1 && p.kind == PageKind::Details) columns[p.id] = std::min(n, 3); }  // from before 0.25
             num("under", p.underCol); flag("opens", p.opens); num("details", p.details); flag("edits", p.edits); flag("adds", p.adds); flag("searches", p.searches);
             p.span = Span(std::clamp(span, 0, kSpans - 1));
+            const std::string filters = m["filters"];
+            for (size_t a = 0, e; (e = filters.find('\n', a)) != filters.npos && p.filters.size() < size_t(kMaxBoardFilters); a = e + 1) p.filters.push_back(readBoardFilter(filters.substr(a, e - a)));
             auto picture = [&](int c) -> Picture {
                 const int n = sqlite3_column_bytes(q.s, c);
                 const void* d = sqlite3_column_blob(q.s, c);

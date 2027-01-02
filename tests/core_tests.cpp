@@ -362,7 +362,7 @@ static void views() {
     const double d = serialFromDate(2026, 3, 31);
     auto days = [&](const char* x) { double p, q; if (!dateWords(x, d, p, q)) return std::string("no"); return formatValue(Value::number(p), "m/d/yyyy") + (p == q ? "" : " to " + formatValue(Value::number(q), "m/d/yyyy")); };
     EQ(days("Today"), "3/31/2026"); EQ(days("3 days ago"), "3/28/2026"); EQ(days("one week from now"), "4/7/2026"); EQ(days("one month ago"), "2/28/2026"); EQ(days("the past week"), "3/24/2026 to 3/31/2026"); EQ(days("this week"), "3/29/2026 to 4/4/2026");
-    EQ(days("this month"), "3/1/2026 to 3/31/2026"); EQ(days("the next year"), "3/31/2026 to 3/31/2027"); EQ(days("this year"), "1/1/2026 to 12/31/2026"); EQ(days("soon"), "no"); EQ(days("9 lives from now"), "no"); EQ(days("one s ago"), "no"); EQ(days(""), "no");
+    EQ(days("this month"), "3/1/2026 to 3/31/2026"); EQ(days("the next year"), "3/31/2026 to 3/31/2027"); EQ(days("this year"), "1/1/2026 to 12/31/2026"); EQ(days("soon"), "no"); EQ(days("last month"), "2/1/2026 to 2/28/2026"); EQ(days("last week"), "3/22/2026 to 3/28/2026"); EQ(days("last year"), "1/1/2025 to 12/31/2025"); EQ(days("this quarter"), "1/1/2026 to 3/31/2026"); EQ(days("last quarter"), "10/1/2025 to 12/31/2025"); EQ(days("9 lives from now"), "no"); EQ(days("one s ago"), "no"); EQ(days(""), "no");
     t.set("D5", "=TODAY()-3"); EQ(one(3, Match::Within, "the past week"), "5"); EQ(one(3, Match::Is, "3 days ago"), "5"); w.undo(); w.undo(); w.undo();
     // Undo, columns that move, and copies
     auto cols = [&](int s) { const View& v = w.sheet(s)->view; std::string o = std::to_string(w.sheet(s)->nameRows) + ":"; for (auto& c : v.conditions) o += colName(c.col); o += '|'; for (auto& g : v.sets) for (auto& c : g.conditions) o += colName(c.col); o += '|'; for (auto& g : v.groupBy) o += colName(g.col); return o; };
@@ -1190,6 +1190,39 @@ static void reports() {
     { const int b = w.addSheet("Other"); w.removeSheet(a); EQ(reportData(w, r).problem, "The sheet this showed was deleted. Undo brings it back."); OK(same()); w.undo(); OK(b); }
     { const std::string c = p + "3"; fs::remove(c); OK(w.saveCopy(c, &err)); sqlite3* db = nullptr; sqlite3_open(c.c_str(), &db); sqlite3_exec(db, "DROP TABLE report_pill; DROP TABLE report; DROP TABLE report_field", nullptr, nullptr, nullptr); sqlite3_close(db);
       Workbook v; OK(v.open(c, &err)); OK(v.reports() == Reports()); v.setReports(all); OK(v.flush(&err)); EQ(err, ""); }
+
+    // Filters of a whole dashboard, for report sheets of different data
+    {
+        const int b = w.addSheet("Bills"); const char* heads[] = {"Payee", "Due", "Total", "REGION"}; for (int c = 0; c < 4; ++c) w.setColumnTitle(b, c, heads[c]);
+        const char* bills[][4] = {{"Rent", "1/31/2026", "100", "west"}, {"Water", "3/5/2026", "30", "East"}, {"Power", "4/1/2026", "50", "North"}};
+        for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) w.setInput(b, r, c, bills[r][c]);
+        ColumnType dt; dt.kind = Kind::Date; dt.format = "d mmm yyyy"; w.setColumnType(b, 1, dt); w.setColumnType(b, 4, dt); w.setColumnTitle(b, 4, "Entered");
+        const Reports kept = w.reports(); const Interfaces faces = w.interfaces();
+        Reports l = kept; l.sheets.clear();
+        Report x; x.id = 1; x.sheet = a; x.across = {col(1)}; x.down = {col(3, Calc::Sum)}; ReportFilter own; own.field = col(2); own.least = "1/1/2027"; own.shown = true; x.filters = {own};
+        Report y; y.id = 2; y.sheet = b; y.across = {col(0)}; y.down = {col(2, Calc::Sum)}; y.detail = {col(1)};
+        Report z = y; z.id = 3; z.detail.clear(); l.sheets = {x, y, z}; w.setReports(l); x = w.reports().sheets[0]; y = w.reports().sheets[1]; z = w.reports().sheets[2];
+        BoardFilter f2; f2.id = 1; f2.uses = matchingFields(w, {1, 2, 3}, {a, 2, 0}); f2.skips = {3}; f2.least = "3/1/2026"; f2.most = "3/31/2026";
+        EQ(std::to_string(f2.uses.size()) + " " + std::to_string(f2.uses[1].sheet == b) + std::to_string(f2.uses[1].col), "2 11");  // Due is in use there, Entered isn't
+        EQ(boardFilterName(w, f2), "Day"); EQ(filterText("Dates", f2.filter(f2.uses[0])), "Dates: 3/1/2026 to 3/31/2026"); { ReportFilter q; q.least = q.most = "this month"; EQ(filterText("Dates", q), "Dates: this month"); }
+        EQ(text(x), "bar East| y10, "); EQ(text(onBoard(w, x, {f2})), "bar East| y20, West| y5, ");  // instead of its own one
+        EQ(text(onBoard(w, y, {f2})).substr(0, 14), "bar Water| y30"); OK(onBoard(w, z, {f2}) == z);
+        { BoardFilter q = f2; q.least = q.most = ""; EQ(text(onBoard(w, x, {q})), "bar East| y30, West| y15, Empty| y8, "); Report fixed = x; fixed.filters[0].shown = false; EQ(text(onBoard(w, fixed, {q})), "bar East| y10, "); EQ(text(onBoard(w, fixed, {f2})), "No rows match the filters."); }
+        BoardFilter f3; f3.id = 2; f3.name = "Where"; f3.uses = matchingFields(w, {1, 2, 3}, {b, 3, 0}); f3.values = {"West"}; EQ(std::to_string(f3.uses.size()) + std::to_string(f3.uses[1].col), "21");
+        { std::string o; for (auto& v : boardFilterValues(w, f3)) o += v + " "; EQ(o, "East North west Empty "); } EQ(text(onBoard(w, z, {f3})), "bar Rent| y100, "); EQ(text(onBoard(w, y, {f2, f3})), "No rows match the filters.");
+        { BoardFilter q = f3; q.exclude = true; EQ(text(onBoard(w, z, {q})), "bar Power| y50, Water| y30, "); }
+        OK(!usable(w, {a, -1, 3}) && usable(w, {a, -1, 4}) && !usable(w, {b, -1, 4}) && !usable(w, {99, 1, 0}));
+        // Kept with the page, and following columns, options and fields
+        f3.values = {"West", "two words", ""}; f3.exclude = true; BoardFilter f4; f4.id = 3; f4.uses = {{a, -1, 4}}; BoardFilter f5; f5.id = 4; f5.uses = {{a, 7, 0}}; f5.values = {"red"};
+        Page board2; board2.id = 7; board2.kind = PageKind::Dashboard; board2.sheet = a; for (int n : {1, 2, 3}) { PageItem i; i.type = PageItem::Show; i.report = n; board2.items.push_back(i); }
+        board2.filters = {f2, f3, f4, f5}; w.setInterfaces({{1, "Home", {board2}}}); auto now = [&]() -> const std::vector<BoardFilter>& { return w.interfaces()[0].pages[0].filters; }; OK(now() == board2.filters); OK(same());
+        w.insertLines(a, false, 1, 1); EQ(std::to_string(now()[0].uses[0].col) + std::to_string(now()[0].uses[1].col), "31"); OK(same()); w.undo(); OK(now() == board2.filters);
+        w.deleteLines(a, false, 2, 1); EQ(std::to_string(now()[0].uses.size()) + std::to_string(now().size()), "14"); w.undo(); w.deleteLines(a, false, 7, 1); EQ(std::to_string(now().size()), "3"); w.undo();
+        t = w.sheet(a)->colType.at(7); t.options[0].name = "Crimson"; w.setColumnType(a, 7, t, {{"red", "Crimson"}}); EQ(now()[3].values[0], "Crimson"); w.undo();
+        { Reports q = w.reports(); std::erase_if(q.fields, [](auto& f) { return f.id == 4; }); std::erase_if(q.sheets, [](auto& r) { return r.id == 3; }); w.setReports(q); EQ(std::to_string(now().size()) + std::to_string(now()[0].skips.size()), "30"); w.undo(); OK(now() == board2.filters); }
+        w.removeSheet(b); EQ(text(onBoard(w, x, now())), "bar East| y20, "); OK(same()); w.undo();
+        w.setReports(kept); w.setInterfaces(faces); w.removeSheet(b);
+    }
 
     // What charts showed, they show as reports
     const auto starters = starterReports(w, a); { std::string o; for (auto& [x, size] : starters) { const ReportData d = reportData(w, x); EQ(d.problem, ""); o += std::string(markName(d.mark)) + std::to_string(size.first) + " "; } EQ(o, "text3 text3 text3 text3 line8 pie4 bar6 bar6 "); }

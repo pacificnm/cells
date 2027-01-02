@@ -35,6 +35,7 @@
 #include <QTimeEdit>
 
 #include "aipanel.h"
+#include "boardfilter.h"
 #include "celleditors.h"
 #include "fakeai.h"
 #include "formview.h"
@@ -2651,6 +2652,16 @@ private slots:
         { const Page& c = shop->pages[2]; QVERIFY(c.name == "Cards" && c.details == shop->pages[1].id && !c.edits && c.opens && c.size == 2 && c.sortCol == 2 && c.descending && c.colorCol == 1); }
         QVERIFY(shop->pages[4].items[0].wide == 3 && shop->pages[4].items[0].tall == 0 && shop->pages[4].items[1].wide == 9);
         for (auto* n : {"Start", "Orders", "Cards", "Calendar", "Numbers"}) QCOMPARE(again("page", "page", n), QString());
+        BAD("save_page", R"j({"page":"Numbers","dashboard_filters":[{"name":"When"}]})j", "needs columns");
+        BAD("save_page", R"j({"page":"Numbers","dashboard_filters":[{"columns":[{"sheet":"Orders","field":"F"}],"min":"someday"}]})j", "isn't a date");
+        BAD("save_page", R"j({"page":"Numbers","dashboard_filters":[{"columns":[{"sheet":"Orders","field":"F"}],"values":["x"]}]})j", "give min and max");
+        BAD("save_page", R"j({"page":"Numbers","dashboard_filters":[{"columns":[{"sheet":"Orders","field":"F"},{"sheet":"Orders","field":"B"}]}]})j", "not two");
+        BAD("save_page", R"j({"page":"Numbers","dashboard_filters":[{"columns":[{"sheet":"Orders","field":"Average price"}]}]})j", "is a total");
+        GOOD("save_page", R"j({"page":"Numbers","dashboard_filters":[{"name":"When","columns":[{"sheet":"Orders","field":"F"}],"except_reports":["Shelves"],"min":"this year","max":"this year"},{"columns":[{"sheet":"Orders","field":"B"}],"values":["paint"]}]})j");
+        HAS("The filter When works on: Orders in all, By month. Not on: Shelves.");
+        { const auto& f = b.interfaces()[0].pages[4].filters; QVERIFY(f.size() == 2 && f[0].skips.size() == 1 && f[0].least == "this year" && f[1].values == std::vector<std::string>{"Paint"}); }
+        QCOMPARE(again("page", "page", "Numbers"), QString());
+        GOOD("save_page", R"j({"page":"Cards","dashboard_filters":[]})j"); HAS("no such thing: dashboard_filters");
         GOOD("save_page", R"j({"page":"Start","items":[{"type":"text","title":"Welcome","text":"To the shop"},{"type":"group","title":"Go to","right_side":true},{"type":"page_link","page":"Cards"},{"type":"web_link","url":"https://example.com","title":"Help"}]})j");
         QCOMPARE(b.interfaces()[0].pages[0].items.size(), size_t(4));
         BAD("save_page", R"j({"page":"Start","items":[{"type":"web_link","url":"file:///etc/passwd","title":"Help"}]})j", "not a web address");
@@ -4206,6 +4217,117 @@ private slots:
         // The calculated field goes, and what used it
         QVERIFY(w->showReports(false));
         QVERIFY(w->inSheets());
+    }
+    void globalFilters() {  // of a whole dashboard, for report sheets of different data
+        Workbook& b = w->workbook();
+        const int spent = sheet(), due = b.addSheet("Invoices"), money = b.addSheet("Accounts");
+        b.renameSheet(spent, "Expenses", nullptr);
+        auto fill = [&](int s, std::initializer_list<const char*> titles, std::initializer_list<std::initializer_list<const char*>> rows) {
+            int c = 0, r = 0;
+            for (auto* t : titles) b.setColumnTitle(s, c++, t);
+            for (auto& l : rows) { c = 0; for (auto* x : l) b.setInput(s, r, c++, x); ++r; }
+        };
+        fill(spent, {"Shop", "Date", "Category", "Team", "Amount"}, {{"Paper Inc", "1/4/2026", "Office", "North", "120"}, {"Fast Van", "1/19/2026", "Travel", "South", "340"}, {"Paper Inc", "2/3/2026", "Office", "South", "95"}, {"Hotel", "2/17/2026", "Travel", "North", "410"}, {"Desk Shop", "3/2/2026", "Furniture", "North", "780"}});
+        fill(due, {"Client", "Next due", "Team", "Total"}, {{"Acme", "1/12/2026", "North", "900"}, {"Bolt", "1/28/2026", "South", "450"}, {"Cargo", "2/9/2026", "North", "1300"}, {"Delta", "3/20/2026", "South", "620"}});
+        fill(money, {"Account", "Balance"}, {{"Main", "5200"}, {"Savings", "9100"}});
+        ColumnType t; t.kind = Kind::Date; t.format = "m/d/yyyy"; b.setColumnType(spent, 1, t); b.setColumnType(due, 1, t);
+        t = {}; t.kind = Kind::Currency; t.setLook({}); b.setColumnType(spent, 4, t); b.setColumnType(due, 3, t); b.setColumnType(money, 1, t);
+        auto make = [&](int id, int s, const char* name, int by, int total) { Report r; r.id = id; r.sheet = s; r.name = name; if (by >= 0) { Pill p; p.col = by; r.down = {p}; } Pill p; p.col = total; p.total = true; p.calc = Calc::Sum; (by >= 0 ? r.across : r.label) = {p}; return r; };
+        Reports all;
+        all.sheets = {make(1, money, "Cash on hand", -1, 1), make(2, spent, "Spending by category", 2, 4), make(3, due, "Invoices", 0, 3), make(4, spent, "Spent in all", -1, 4)};
+        { ReportFilter f; f.field.col = 1; f.least = f.most = "1/4/2026"; f.shown = true; all.sheets[1].filters = {f}; f.field.col = 1; all.sheets[2].filters = {f}; }
+        b.setReports(all);
+        Page p; p.id = 1; p.kind = PageKind::Dashboard; p.name = "Money"; p.sheet = spent;
+        for (int id : {1, 4, 2, 3}) { PageItem i; i.type = PageItem::Show; i.report = id; if (id == 1 || id == 4) i.tall = 0; p.items.push_back(i); }
+        b.setInterfaces({{1, "Home", {p}}});
+        w->showInterfaces(true); faces()->openPage(1); settle();
+        QVERIFY(onPage<QToolButton>("boardFilter0") && onPage<QToolButton>("boardFilter1") && !onPage<QToolButton>("addGlobalFilter"));
+        auto marks = [&](int i) { auto* c = onPage<ReportChart>(QString("report%1").arg(i)); return c->data().marks.size(); };
+        QCOMPARE(marks(2), size_t(1));
+        // Setting one up: a column in one sheet finds its partner in the other
+        faces()->edit(true); settle();
+        QVERIFY(onPage<QPushButton>("addBoardFilter")->isEnabled());
+        pressOn("addGlobalFilter");
+        auto* d = faces()->findChild<BoardFilterDialog*>();
+        QVERIFY(d && !d->findChild<QPushButton*>("globalSave")->isEnabled());
+        auto choose = [&](const QString& name, const QString& text) { auto* c = d->findChild<QComboBox*>(name); QVERIFY(c); const int i = c->findText(text); QVERIFY2(i >= 0, qPrintable(text)); c->setCurrentIndex(i); emit c->activated(i); settle(); };
+        QCOMPARE(d->findChild<QComboBox*>("globalBy")->findText("Team"), d->findChild<QComboBox*>("globalBy")->findText("Team", Qt::MatchEndsWith));
+        choose("globalBy", "Date");
+        auto use = [&](int s) { return d->findChild<QComboBox*>(QString("globalUse%1").arg(s)); };
+        QCOMPARE(use(spent)->currentText(), QString("Date"));
+        QCOMPARE(use(due)->currentText(), QString("Next due"));
+        QVERIFY(!use(money)->isEnabled() && !d->findChild<QCheckBox*>("globalReport1")->isEnabled());
+        d->findChild<QLineEdit*>("globalName")->setText("Dates");
+        d->findChild<QCheckBox*>("globalReport4")->setChecked(false);
+        d->findChild<QPushButton*>("globalStart")->click(); settle();
+        auto filter = [&]() -> FilterDialog* { for (auto* x : w->findChildren<FilterDialog*>()) if (x->isVisible()) return x; return nullptr; };
+        QVERIFY(filter() && !filter()->findChild<QWidget*>("filterByValues")->isVisible());
+        filter()->findChild<QLineEdit*>("filterLeast")->setText("1/1/2026");
+        filter()->findChild<QLineEdit*>("filterMost")->setText("1/31/2026");
+        filter()->findChild<QPushButton*>("filterSave")->click(); settle();
+        QCOMPARE(d->findChild<QPushButton*>("globalStart")->text(), QString("Dates: 1/1/2026 to 1/31/2026"));
+        for (auto* c : d->findChildren<QLabel*>()) QVERIFY2(!c->isVisible() || c->height() >= c->heightForWidth(c->width()) || c->heightForWidth(c->width()) < 0, qPrintable(c->text()));
+        if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) { QTest::qWait(50); d->grab().save(dir + "/global-setup.png"); }
+        d->findChild<QPushButton*>("globalSave")->click(); settle();
+        QCOMPARE(pageNow()->filters.size(), size_t(1));
+        QCOMPARE(pageNow()->filters[0].skips, std::vector<int>{4});
+        QVERIFY(!onPage<QToolButton>("boardFilter0"));  // it took the place of both
+        QCOMPARE(marks(2), size_t(2)); QCOMPARE(marks(3), size_t(2));
+        shot("global-edit");
+        // Looking: one button changes both, and nothing is saved
+        faces()->edit(false); settle();
+        QCOMPARE(onPage<QToolButton>("globalFilter1")->text(), QString("Dates: 1/1/2026 to 1/31/2026"));
+        shot("global-january");
+        const uint64_t last = b.lastChange();
+        pressOn("globalFilter1");
+        auto* often = filter()->findChild<QComboBox*>("filterOften");
+        often->setCurrentIndex(often->findText("Today")); emit often->activated(often->currentIndex());
+        QCOMPARE(filter()->findChild<QLineEdit*>("filterMost")->text(), QString("today"));
+        if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) filter()->grab().save(dir + "/global-dates.png");
+        filter()->findChild<QLineEdit*>("filterLeast")->setText("2/1/2026");
+        filter()->findChild<QLineEdit*>("filterMost")->setText("3/31/2026");
+        filter()->findChild<QPushButton*>("filterSave")->click(); settle();
+        QCOMPARE(marks(2), size_t(3)); QCOMPARE(marks(3), size_t(2));
+        QCOMPARE(qs(onPage<ReportChart>("report1")->data().marks[0].label[0]), QString("$1,745.00"));  // left alone
+        QCOMPARE(qs(onPage<ReportChart>("report0")->data().marks[0].label[0]), QString("$14,300.00"));
+        QCOMPARE(b.lastChange(), last);
+        pressOn("boardReset");
+        QCOMPARE(onPage<QToolButton>("globalFilter1")->text(), QString("Dates: 1/1/2026 to 1/31/2026"));
+        // A second one, by values that several sheets have
+        faces()->edit(true); settle();
+        pressOn("addBoardFilter");
+        d = nullptr; for (auto* x : faces()->findChildren<BoardFilterDialog*>()) if (x->isVisible()) d = x;
+        QVERIFY(d);
+        choose("globalBy", "Team");
+        d->findChild<QPushButton*>("globalSave")->click(); settle();
+        QCOMPARE(pageNow()->filters.size(), size_t(2));
+        faces()->edit(false); settle();
+        pressOn("globalFilter2");
+        QCOMPARE(filter()->findChild<QListWidget*>("filterValues")->count(), 2);
+        filter()->findChild<QListWidget*>("filterValues")->item(1)->setCheckState(Qt::Unchecked);
+        if (const auto dir = qEnvironmentVariable("CELLS_SHOTS"); !dir.isEmpty()) filter()->grab().save(dir + "/global-values.png");
+        filter()->findChild<QPushButton*>("filterSave")->click(); settle();
+        QCOMPARE(onPage<QToolButton>("globalFilter2")->text(), QString("Team: North"));
+        QCOMPARE(marks(2), size_t(1)); QCOMPARE(marks(3), size_t(1));
+        QCOMPARE(qs(onPage<ReportChart>("report1")->data().marks[0].label[0]), QString("$1,310.00"));
+        shot("global-two");
+        // Changing and removing, one undo step each
+        faces()->edit(true); settle();
+        pressOn("globalFilter1");
+        d = nullptr; for (auto* x : faces()->findChildren<BoardFilterDialog*>()) if (x->isVisible()) d = x;
+        QVERIFY(d);
+        choose(QString("globalUse%1").arg(due), "Not filtered");
+        d->findChild<QPushButton*>("globalSave")->click(); settle();
+        QCOMPARE(pageNow()->filters[0].uses.size(), size_t(1));
+        QVERIFY(onPage<QToolButton>("boardFilter0"));  // the own one of the invoices is back
+        b.undo(); faces()->refresh(); settle();
+        QCOMPARE(pageNow()->filters[0].uses.size(), size_t(2));
+        pressOn("globalFilter1");
+        d = nullptr; for (auto* x : faces()->findChildren<BoardFilterDialog*>()) if (x->isVisible()) d = x;
+        QVERIFY(d);
+        d->findChild<QPushButton*>("globalRemove")->click(); settle();
+        QCOMPARE(pageNow()->filters.size(), size_t(1));
+        QCOMPARE(pageNow()->filters[0].id, 2);
     }
     void reportLooks() {  // every visual, in both looks and with a large font
         const int s = manyOrders();

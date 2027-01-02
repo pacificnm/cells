@@ -61,13 +61,18 @@ QJsonArray AiTools::design() {
                   {"right_side", flag("For group: in a column at the right.")}, {"names_left", flag("For section: names to the left of the values.")}, {"beside", flag("For field on details: on the same line as the one before. Four on a line at most.")}, {"size", oneOf(kSizes, "For field on details.")},
                   {"locked", flag("For field on details: can't be changed here.")}, {"shown_when", shownWhen("For field and section on details: show it only for rows that match.")},
                   {"width", whole("For report: 3 to 12, in twelfths of the page. 3 suits a single number, 6 is half.")}, {"height", oneOf(kSizes, "For report. small suits a single number.")}}, {"type"}),
-                  "Everything on the page, in order. Replaces what is there. Left out on a new page: what suits the sheet.")}}, {}),
+                  "Everything on the page, in order. Replaces what is there. Left out on a new page: what suits the sheet.")},
+              {"dashboard_filters", listOf(object({{"name", ::text("The words on its button, such as Dates. Left out: the name of its first column.")},
+                  {"columns", listOf(object({{"sheet", ::text("Sheet name.")}, {"field", ::text("A column letter or the name of a calculated field of that sheet.")}}, {"sheet", "field"}), "The column to use in each data sheet, such as Paid in one and Due in another. All of them hold dates, or numbers, or other values. Reports of sheets that aren't here don't follow the filter.")},
+                  {"except_reports", listOf({{"type", "string"}}, "Names of reports that don't follow it either.")}, {"values", listOf({{"type", "string"}}, "What it starts with: only rows with one of these. Not for dates and numbers.")}, {"exclude", flag("All but those values.")},
+                  {"min", ::text("What it starts with: the smallest number or first date. Dates can be words such as this month or 30 days ago.")}, {"max", ::text("The largest number or last date. For one month, give this month as min and max.")}}, {"columns"}),
+                  "For dashboard: buttons at the top that each filter several reports at once, also those of different sheets. People can change them while they look at it. Without values, min and max it starts with everything. Replaces the ones there are.")}}, {}),
         tool("save_report", "Makes a report, or changes one. Each report shows one visual of a sheet's rows, such as a number, a table, bars or lines. Give fields and a visual, and Cells puts the fields where they belong. For bars with the hours of each owner: fields [{\"field\":\"C\"},{\"field\":\"D\"}] and visual bars, if C is the owner and D the hours. For finer control, give each field a place, and a mark instead of a visual. Returns the numbers that it shows. Leave out what should stay as it is.",
              {{"report", ::text("The name of the report to change. Leave out to make a new one.")}, {"sheet", ::text("For a new report: whose rows it uses. Leave out for the sheet that is open.")}, {"name", ::text("Its name, or its new name.")}, {"about", ::text("Small text under the name.")},
               {"fields", listOf(use, "What to show, such as one field to group by and one total. A total alone is a single number. Replaces all fields, so for a report that is there, send the ones from read_design.")}, {"visual", oneOf(kVisualNames, "How to show it. stacked_bars and side_by_side_bars need two groups, lines and area need dates, scatter needs two totals, histogram needs a number.")},
               {"mark", oneOf(marks(), "How each number is drawn.")}, {"stack", oneOf(kStackNames, "For bars and areas with a color.")},
               {"filters", listOf(object({{"field", ::text("A column letter or the name of a calculated field.")}, {"calculation", oneOf(calcs(), "To filter by a total of each mark instead of by rows.")}, {"values", listOf({{"type", "string"}}, "Only rows with one of these, as the cells show them.")},
-                  {"exclude", flag("All but those values.")}, {"min", ::text("The smallest number or first date. Dates can be words such as 30 days ago.")}, {"max", ::text("The largest number or last date.")}, {"on_dashboard", flag("People can change it on a dashboard.")}}, {"field"}),
+                  {"exclude", flag("All but those values.")}, {"min", ::text("The smallest number or first date. Dates can be words such as 30 days ago.")}, {"max", ::text("The largest number or last date.")}, {"on_dashboard", flag("People can change it on a dashboard. To filter several reports at once, use dashboard_filters of save_page instead.")}}, {"field"}),
                   "Which rows count. Replaces the filters there are.")},
               {"show_numbers", flag("Write the numbers at the marks.")}, {"target", ::text("A number to compare with. \"\" for none.")}, {"color_number", whole("The color when no field is on color, 1 to 8.")},
               {"dashboard", ::text("The name of a dashboard page to add it to, after what is there.")}}, {"fields"}),
@@ -257,6 +262,22 @@ QJsonObject AiTools::pageTo(const Page& p) const {
         items.append(i);
     }
     o["items"] = items;
+    QJsonArray global;
+    for (auto& f : p.filters) {
+        QJsonObject i;
+        put(i, "name", qs(f.name));
+        QJsonArray cols, except;
+        for (auto& u : f.uses) if (usable(*wb, u)) cols.append(QJsonObject{{"sheet", qs(wb->sheetName(u.sheet))}, {"field", u.field ? qs(wb->reports().field(u.field)->name) : letter(u.col)}});
+        i["columns"] = cols;
+        for (int id : f.skips) if (const Report* r = wb->reports().find(id)) except.append(qs(reportTitle(*wb, *r)));
+        if (!except.isEmpty()) i["except_reports"] = except;
+        if (!f.values.empty()) { QJsonArray l; for (auto& v : f.values) l.append(qs(v)); i["values"] = l; }
+        put(i, "exclude", f.exclude);
+        put(i, "min", qs(f.least));
+        put(i, "max", qs(f.most));
+        if (!cols.isEmpty()) global.append(i);
+    }
+    if (!global.isEmpty()) o["dashboard_filters"] = global;
     return o;
 }
 QJsonObject AiTools::pillTo(const Pill& p, int id) const {
@@ -472,6 +493,7 @@ QString AiTools::savePage(const QJsonObject& in) {
     only(days || cards, {"color_column", "opens_details", "details_page"});
     only(cards, {"card_size"});
     only(details, {"under_column"});
+    only(board, {"dashboard_filters"});
     if (in.contains("about")) p.about = rich(in["about"]);
     if (in["hidden"].isBool()) p.hidden = in["hidden"].toBool();
     if (rows && (in.contains("filters") || in.contains("filter_groups"))) p.filter = conditionsOf(in, id);
@@ -567,6 +589,47 @@ QString AiTools::savePage(const QJsonObject& in) {
             p.items.push_back(x);
         }
         if (p.items.size() > size_t(kMaxPageItems)) throw QString("That is too much for one page.");
+    }
+    if (board && in.contains("dashboard_filters")) {
+        const auto had = std::exchange(p.filters, {});
+        int most = 0;
+        for (auto& f : had) most = std::max(most, f.id);
+        for (const auto& v : in["dashboard_filters"].toArray()) {
+            const QJsonObject o = v.toObject();
+            BoardFilter f;
+            f.id = most = newId(most);
+            f.name = words(o["name"]);
+            for (const auto& c : o["columns"].toArray()) {
+                const QJsonObject x = c.toObject();
+                const int s = sheetOf(x);
+                const Pill q = pill(x["field"], s, true);
+                const BoardFilter::Use u{s, q.col, q.field};
+                if (!usable(*wb, u)) throw QString("%1 is a total, so a dashboard can't be filtered by it.").arg(x["field"].toString());
+                if (f.use(s)) throw QString("Give one column for the sheet %1, not two.").arg(qs(wb->sheetName(s)));
+                if (!f.uses.empty() && filterKind(*wb, u) != filterKind(*wb, f.uses[0])) throw QString("The columns of one dashboard filter have to hold the same kind of thing: all dates, all numbers, or all other values. %1 differs from %2.").arg(qs(pillName(*wb, s, u.pill())), qs(pillName(*wb, f.uses[0].sheet, f.uses[0].pill())));
+                f.uses.push_back(u);
+            }
+            if (f.uses.empty()) throw QString("A dashboard filter needs columns, such as \"columns\":[{\"sheet\":\"%1\",\"field\":\"A\"}].").arg(qs(wb->sheetName(wb->order().front())));
+            for (const auto& x : o["except_reports"].toArray()) f.skips.push_back(reportAt(x.toString())->id);
+            for (const auto& x : o["values"].toArray()) f.values.push_back(ss(x.toVariant().toString()));
+            f.exclude = o["exclude"].toBool() && !f.values.empty();
+            f.least = words(o["min"].toVariant().toString());
+            f.most = words(o["max"].toVariant().toString());
+            const QString name = qs(boardFilterName(*wb, f));
+            if (!f.values.empty() && (!f.least.empty() || !f.most.empty())) throw QString("A filter has values, or min and max, not both.");
+            if (!f.values.empty() && filterKind(*wb, f.uses[0]) != ColumnKind::Text) throw QString("%1 holds dates or numbers, so give min and max instead of values.").arg(name);
+            if (const std::string bad = badLimit(*wb, f.uses[0].sheet, f.filter(f.uses[0])); !bad.empty()) throw qs(bad) + ".";
+            if (!f.values.empty()) for (const auto there = boardFilterValues(*wb, f); auto& x : f.values) {
+                if (const auto i = std::find_if(there.begin(), there.end(), [&](auto& t) { return alike(qs(x), t); }); i != there.end()) x = *i;
+                else notes << QString("No row has \"%1\" in %2 now.").arg(qs(x), name);
+            }
+            QStringList yes, no;
+            for (int r : boardReports(p)) if (const Report* x = (reports ? *reports : wb->reports()).find(r)) (f.reaches(*x) ? yes : no) << qs(reportTitle(*wb, *x));
+            notes << QString("The filter %1 works on: %2.").arg(name, yes.isEmpty() ? QString("nothing on this page") : yes.join(", ")) + (no.isEmpty() ? QString() : QString(" Not on: %1.").arg(no.join(", ")));
+            for (auto& h : had) if (alike(name, boardFilterName(*wb, h)) && std::none_of(p.filters.begin(), p.filters.end(), [&](auto& x) { return x.id == h.id; })) f.id = h.id;
+            p.filters.push_back(f);
+        }
+        if (p.filters.size() > size_t(kMaxBoardFilters)) throw QString("A dashboard can have %1 filters at most.").arg(kMaxBoardFilters);
     }
     if (days && p.dateCol < 0) notes << "It has no date column yet, so the calendar is empty. Give date_column.";
     if (fresh) {

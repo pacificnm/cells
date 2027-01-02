@@ -18,7 +18,7 @@ find_package(Qt6Keychain QUIET)  # keeps API keys in the system's password store
 
 add_library(cells_ui STATIC
   theme.h theme.cpp icons.h formulaedit.h formulaedit.cpp gridview.h gridview.cpp borders.h borders.cpp
-  functionspanel.h functionspanel.cpp viewpanel.h viewpanel.cpp profiledialog.h profiledialog.cpp richtext.h richtext.cpp celleditors.h celleditors.cpp columndialog.h columndialog.cpp parts.h parts.cpp formview.h formview.cpp arranger.h arranger.cpp recordview.h recordview.cpp pageviews.h pageviews.cpp chartview.h chartview.cpp reportchart.h reportchart.cpp reportview.h reportview.cpp interfaceview.h interfaceview.cpp aiclient.h aiclient.cpp aitools.h aitools.cpp aischema.h aidesign.cpp aipanel.h aipanel.cpp striplabel.h sheetsync.h sheetsync.cpp syncdialog.h syncdialog.cpp mainwindow.h mainwindow.cpp res/app.qrc)
+  functionspanel.h functionspanel.cpp viewpanel.h viewpanel.cpp profiledialog.h profiledialog.cpp richtext.h richtext.cpp celleditors.h celleditors.cpp columndialog.h columndialog.cpp parts.h parts.cpp formview.h formview.cpp arranger.h arranger.cpp recordview.h recordview.cpp pageviews.h pageviews.cpp chartview.h chartview.cpp reportchart.h reportchart.cpp reportview.h reportview.cpp boardfilter.h boardfilter.cpp interfaceview.h interfaceview.cpp aiclient.h aiclient.cpp aitools.h aitools.cpp aischema.h aidesign.cpp aipanel.h aipanel.cpp striplabel.h sheetsync.h sheetsync.cpp syncdialog.h syncdialog.cpp mainwindow.h mainwindow.cpp res/app.qrc)
 target_include_directories(cells_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(cells_ui PUBLIC cells_core Qt6::Widgets Qt6::Svg Qt6::Network)
 if(CELLS_SHARING)

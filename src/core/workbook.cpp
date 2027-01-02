@@ -1208,6 +1208,9 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
     if (!names.empty()) for (auto& f : faces_) for (auto& p : f.pages) {
         if (p.sheet == id) { renameOptions(p.filter, col, names); for (auto& x : p.items) renameOptions(x.when, col, names); }
         for (auto& x : p.items) if (x.type == PageItem::Plot && x.chart.sheet == id) renameOptions(x.chart.filter, col, names);
+        for (auto& x : p.filters) if (const auto* u = x.use(id); u && u->col == col) for (size_t i = 0, n = x.values.size(); i < n; ++i) if (const auto now = names.find(lower(x.values[i])); now != names.end()) {
+            if (x.uses.size() == 1) x.values[i] = now->second; else x.values.push_back(now->second);  // other sheets may still have the old name
+        }
     }
     quiet.reset();
     commit();
@@ -1232,6 +1235,13 @@ void Workbook::setForms(int id, std::vector<Form> forms) {
 }
 static void dropReports(Interfaces& all, const Reports& r) {
     for (auto& f : all) for (auto& p : f.pages) std::erase_if(p.items, [&](const PageItem& x) { return x.type == PageItem::Show && !r.find(x.report); });
+    for (auto& f : all) for (auto& p : f.pages) if (!p.filters.empty()) {
+        for (auto& x : p.filters) {
+            std::erase_if(x.uses, [&](auto& u) { return u.field && !r.field(u.field); });
+            std::erase_if(x.skips, [&](int id) { return !r.find(id); });
+        }
+        std::erase_if(p.filters, [](auto& x) { return x.uses.empty(); });
+    }
 }
 void Workbook::setReports(Reports all) {
     all.tidy();

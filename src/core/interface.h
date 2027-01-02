@@ -6,11 +6,10 @@
 
 #include "chart.h"
 #include "form.h"
+#include "report.h"
 #include "view.h"
 
 namespace cells {
-
-struct Reports;
 
 constexpr int kMaxInterfaces = 50, kMaxPages = 50;  // pages in one interface
 constexpr int kMaxPageItems = 1000;
@@ -69,6 +68,7 @@ struct Page {
     bool edits = true, adds = true, searches = true;  // what people can do
     Picture cover, logo;   // overviews
     std::vector<PageItem> items;
+    std::vector<BoardFilter> filters;  // dashboards: for all their report sheets
     bool operator==(const Page& o) const;
     void remap(int sheet, const std::function<int(int)>& fn);  // new numbers for columns of a sheet; -1: it is gone
 };
@@ -100,6 +100,7 @@ Page newPage(const Workbook& wb, PageKind kind, int sheet);
 // What a new page starts with: a dashboard the sheet's report sheets, or some new ones that are added to `reports`; an
 // overview links to the other pages under this heading.
 void startBoard(const Workbook& wb, Page& p, Reports& reports);
+std::vector<int> boardReports(const Page& p);  // the report sheets on it
 void startOverview(Page& p, const std::vector<Page>& others, const std::string& heading);
 void linkPage(Interface& f, int page);  // on its first overview, after the last link that isn't in the column at the right
 std::vector<int> pageColumns(const Workbook& wb, int sheet);  // in use and not hidden, without the primary one

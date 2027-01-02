@@ -24,10 +24,12 @@ bool Page::operator==(const Page& o) const {
     auto same = [](const Picture& a, const Picture& b) { return a == b || (a && b && *a == *b); };
     return id == o.id && kind == o.kind && name == o.name && about == o.about && hidden == o.hidden && sheet == o.sheet && filter == o.filter && sortCol == o.sortCol && descending == o.descending &&
            dateCol == o.dateCol && endCol == o.endCol && span == o.span && colorCol == o.colorCol && size == o.size && underCol == o.underCol && opens == o.opens &&
-           details == o.details && edits == o.edits && adds == o.adds && searches == o.searches && items == o.items && same(cover, o.cover) && same(logo, o.logo);
+           details == o.details && edits == o.edits && adds == o.adds && searches == o.searches && items == o.items && filters == o.filters && same(cover, o.cover) && same(logo, o.logo);
 }
 void Page::remap(int id, const std::function<int(int)>& fn) {
     for (auto& x : items) if (x.type == PageItem::Plot && x.chart.sheet == id) x.chart.remap(fn);
+    for (auto& f : filters) std::erase_if(f.uses, [&](auto& u) { return u.sheet == id && u.col >= 0 && (u.col = fn(u.col)) < 0; });
+    std::erase_if(filters, [](auto& f) { return f.uses.empty(); });
     if (sheet != id) return;
     filter.remap(fn);
     for (int* c : {&sortCol, &dateCol, &endCol, &colorCol, &underCol}) if (*c >= 0) *c = fn(*c);
@@ -63,6 +65,16 @@ void tidyInterfaces(Interfaces& all) {
         p.filter.groupBy.clear(); p.filter.colors.clear(); p.filter.summaries.clear();
         if (p.filter.empty()) p.filter.all = true;
         const bool over = p.kind == PageKind::Overview, board = p.kind == PageKind::Dashboard;
+        if (!board) p.filters.clear();
+        if (p.filters.size() > size_t(kMaxBoardFilters)) p.filters.resize(kMaxBoardFilters);
+        std::set<int> known;
+        for (auto& x : p.filters) {
+            x.name = oneLine(trim(x.name)).substr(0, 1000);
+            if (x.values.size() > 5000) x.values.resize(5000);
+            std::set<int> sheets;
+            std::erase_if(x.uses, [&](auto& u) { if (u.field > 0) u.col = -1; else u.field = 0; return (!u.field && (u.col < 0 || u.col >= kMaxCols)) || !sheets.insert(u.sheet).second; });
+        }
+        std::erase_if(p.filters, [&](auto& x) { return x.id < 1 || x.uses.empty() || !known.insert(x.id).second; });
         int charts = 0;
         std::set<int> had;
         std::erase_if(p.items, [&](const PageItem& x) {
@@ -88,6 +100,11 @@ void tidyInterfaces(Interfaces& all) {
         const Page* d = p.details ? findPage(all, p.details) : nullptr;
         if (!d || d->kind != PageKind::Details || d->sheet != p.sheet) p.details = 0;
     }
+}
+std::vector<int> boardReports(const Page& p) {
+    std::vector<int> l;
+    for (auto& x : p.items) if (x.type == PageItem::Show && std::find(l.begin(), l.end(), x.report) == l.end()) l.push_back(x.report);
+    return l;
 }
 void renameOptions(View& v, int col, const std::map<std::string, std::string>& names) {
     auto fix = [&](std::vector<Condition>& l) {

@@ -23,6 +23,7 @@
 
 #include "arrange.h"
 #include "arranger.h"
+#include "boardfilter.h"
 #include "celleditors.h"
 #include "columndialog.h"
 #include "format.h"
@@ -411,6 +412,7 @@ void InterfaceView::openPage(int id) {
     row_ = sel_ = -1;
     find_.clear();
     choices_.clear();
+    boardChoices_.clear();
     drawn_ = {};
     if (const Page* p = now()) tab_ = p->kind == PageKind::Cards || p->kind == PageKind::Calendar ? ItemTab : PageTab;
     if (head_) { head_->hide(); head_->deleteLater(); head_ = nullptr; record_ = nullptr; }
@@ -745,9 +747,11 @@ void InterfaceView::fillRows() {
     finding_->stop();
     const Page* at = now();
     if (at) for (auto& [c, i] : charts_) if (c && i < int(at->items.size())) c->setChart(*wb_, at->items[i], chartData(*wb_, at->items[i].chart));
+    if (at && at->kind == PageKind::Dashboard) std::erase_if(boardChoices_, [&](auto& c) { return std::none_of(at->filters.begin(), at->filters.end(), [&](auto& f) { return f.id == c.first; }); });
+    const auto global = at ? boardFilters(*at) : std::vector<BoardFilter>();
     if (at) for (auto& [c, i] : reports_) if (c && i < int(at->items.size())) {
         const PageItem& x = at->items[i];
-        if (const Report* r = wb_->reports().find(x.report)) c->setReport(*wb_, *r, reportData(*wb_, *r, chosen(*r)), x.title, x.text);
+        if (const Report* r = wb_->reports().find(x.report)) c->setReport(*wb_, *r, reportData(*wb_, onBoard(*wb_, *r, global), chosen(*r)), x.title, x.text);
     }
     if (at && at->kind == PageKind::Dashboard) showFilters();
     if (!at || at->kind == PageKind::Overview || at->kind == PageKind::Dashboard || !wb_->sheet(at->sheet)) { rows_.clear(); return; }
@@ -1391,6 +1395,9 @@ void InterfaceView::trayForItems(QVBoxLayout* v, const Page& p) {
             m->popup(add->mapToGlobal(QPoint(0, add->height() + 2)));
         });
         press(tr("Text"), "addWords", [insert] { insert(PageItem::Words); });
+        auto* f = press(tr("Filter"), "addBoardFilter", [this] { addBoardFilter(); });
+        f->setEnabled(!boardReports(p).empty());
+        f->setToolTip(tr("One filter for several report sheets, also of different data"));
     } else {
         int first = 0;
         for (auto& f : wb_->interfaces()) for (auto& o : f.pages) if (o.id != p.id && std::none_of(p.items.begin(), p.items.end(), [&](auto& x) { return x.type == PageItem::PageLink && x.page == o.id; }) && !first) first = o.id;
@@ -1582,10 +1589,52 @@ static int widePlace(int wide) { int at = 2; for (int k = 0; k < 6; ++k) if (kWi
 
 // ---- report sheets on a dashboard ----
 
+std::vector<BoardFilter> InterfaceView::boardFilters(const Page& p) const {
+    std::vector<BoardFilter> l = p.filters;
+    for (auto& f : l) if (const auto c = boardChoices_.find(f.id); c != boardChoices_.end()) f.set(c->second);
+    return l;
+}
+// Whether a filter of the whole dashboard takes the place of a report sheet's own one on this field
+static bool taken(const Workbook& wb, const Page* p, const Report& r, const Pill& field) {
+    return p && !field.total && std::any_of(p->filters.begin(), p->filters.end(), [&](auto& f) { const auto* u = f.use(r.sheet); return u && f.reaches(r) && u->col == field.col && u->field == field.field && usable(wb, *u); });
+}
+void InterfaceView::addBoardFilter() {
+    const Page* p = now();
+    if (!p || p->kind != PageKind::Dashboard) return;
+    flush();
+    if (now()->filters.size() >= size_t(kMaxBoardFilters)) { emit message(tr("There can be no more filters")); return; }
+    editBoardFilter(0);
+}
+void InterfaceView::editBoardFilter(int id) {
+    const Page* p = now();
+    if (!p) return;
+    BoardFilter f;
+    for (auto& x : p->filters) if (x.id == id) f = x;
+    auto* d = new BoardFilterDialog(this, *wb_, *p, f);
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    connect(d, &QDialog::accepted, this, [this, d, page = p->id] {
+        const BoardFilter f = d->filter();
+        const bool gone = d->removed();
+        QTimer::singleShot(0, this, [this, f, gone, page] {
+            if (page_ != page || !now()) return;
+            boardChoices_.erase(f.id);
+            set([=](Page& p) {
+                if (gone) { std::erase_if(p.filters, [&](auto& x) { return x.id == f.id; }); return; }
+                for (auto& x : p.filters) if (x.id == f.id) { x = f; return; }
+                int most = 0;
+                for (auto& x : p.filters) most = std::max(most, x.id);
+                p.filters.push_back(f);
+                p.filters.back().id = newId(most);
+            });
+        });
+    });
+    d->open();
+}
+
 std::vector<InterfaceView::Shown> InterfaceView::shownFilters(const Page& p) const {
     std::vector<Shown> l;
     for (auto& x : p.items) if (const Report* r = x.type == PageItem::Show ? wb_->reports().find(x.report) : nullptr)
-        for (auto& f : r->filters) if (f.shown && std::none_of(l.begin(), l.end(), [&](auto& o) { return o.sheet == r->sheet && o.filter.field.same(f.field); })) {
+        for (auto& f : r->filters) if (f.shown && !taken(*wb_, &p, *r, f.field) && std::none_of(l.begin(), l.end(), [&](auto& o) { return o.sheet == r->sheet && o.filter.field.same(f.field); })) {
             Shown s{r->sheet, f, false};
             for (auto& [sheet, c] : choices_) if (sheet == r->sheet && c.field.same(f.field)) { s.filter = c; s.changed = true; }
             l.push_back(s);
@@ -1595,6 +1644,7 @@ std::vector<InterfaceView::Shown> InterfaceView::shownFilters(const Page& p) con
 std::vector<ReportFilter> InterfaceView::chosen(const Report& r) const {
     std::vector<ReportFilter> l;
     for (auto& [sheet, f] : choices_) {
+        if (sheet == r.sheet && taken(*wb_, now(), r, f.field)) continue;
         const bool own = std::any_of(r.filters.begin(), r.filters.end(), [&, &f = f](auto& x) { return x.field.same(f.field); });
         if (sheet == r.sheet && (!f.field.total || own)) l.push_back(f);  // a total means something else in another one
     }
@@ -1604,9 +1654,32 @@ void InterfaceView::showFilters() {
     auto* box = static_cast<FlowBox*>(filters_.data());
     const Page* p = now();
     if (!box || !p) return;
-    std::erase_if(choices_, [&](auto& c) { return std::none_of(p->items.begin(), p->items.end(), [&](auto& x) { const Report* r = x.type == PageItem::Show ? wb_->reports().find(x.report) : nullptr; return r && r->sheet == c.first && std::any_of(r->filters.begin(), r->filters.end(), [&](auto& f) { return f.shown && f.field.same(c.second.field); }); }); });
+    std::erase_if(choices_, [&](auto& c) { return std::none_of(p->items.begin(), p->items.end(), [&](auto& x) { const Report* r = x.type == PageItem::Show ? wb_->reports().find(x.report) : nullptr; return r && r->sheet == c.first && std::any_of(r->filters.begin(), r->filters.end(), [&](auto& f) { return f.shown && f.field.same(c.second.field) && !taken(*wb_, p, *r, f.field); }); }); });
     const auto l = shownFilters(*p);
     box->clear();
+    // First those of the whole dashboard. While editing, a click changes what they are
+    const auto ids = boardReports(*p);
+    for (auto& f : boardFilters(*p)) {
+        int reached = 0;
+        for (int id : ids) if (const Report* r = wb_->reports().find(id)) reached += f.reaches(*r) && usable(*wb_, *f.use(r->sheet));
+        if (!editing_ && !reached) continue;
+        const QString full = qs(filterText(boardFilterName(*wb_, f), f.filter(firstUse(*wb_, f))));
+        const QString about = tr("Filters %1 of the %2 report sheets here").arg(reached).arg(ids.size());
+        auto* b = tool(qPrintable(QString("globalFilter%1").arg(f.id)), editing_ ? "pencil" : "filter", fontMetrics().elidedText(full, Qt::ElideRight, fontMetrics().height() * 18).replace('&', "&&"), true, (full + "\n" + about).toHtmlEscaped().replace('\n', "<br>"));
+        b->setProperty("boardFilter", true);
+        b->setProperty("on", boardChoices_.count(f.id) > 0);
+        connect(b, &QToolButton::clicked, this, [this, f] {
+            if (editing_) { flush(); editBoardFilter(f.id); return; }
+            auto* d = new FilterDialog(this, *wb_, f);
+            d->setAttribute(Qt::WA_DeleteOnClose);
+            connect(d, &QDialog::accepted, this, [this, d, id = f.id] {
+                boardChoices_[id] = d->filter();
+                QTimer::singleShot(0, this, [this] { fillRows(); });
+            });
+            d->open();
+        });
+        box->add(b);
+    }
     for (size_t i = 0; i < l.size(); ++i) {
         auto* b = tool(qPrintable(QString("boardFilter%1").arg(i)), "filter", fontMetrics().elidedText(qs(filterText(*wb_, l[i].sheet, l[i].filter)), Qt::ElideRight, fontMetrics().height() * 18).replace('&', "&&"), true, tr("Choose what this dashboard shows"));
         b->setProperty("boardFilter", true);
@@ -1624,12 +1697,17 @@ void InterfaceView::showFilters() {
         });
         box->add(b);
     }
-    if (!choices_.empty()) {
-        auto* b = tool("boardReset", "undo", tr("Start over"), true, tr("Back to the filters this dashboard opens with"));
-        connect(b, &QToolButton::clicked, this, [this] { QTimer::singleShot(0, this, [this] { choices_.clear(); fillRows(); }); });
+    if (editing_ && !ids.empty()) {
+        auto* b = tool("addGlobalFilter", "plus", tr("Filter for the whole dashboard"), true, tr("One filter for several report sheets, also of different data"));
+        connect(b, &QToolButton::clicked, this, [this] { addBoardFilter(); });
         box->add(b);
     }
-    box->setVisible(!l.empty());
+    if (!choices_.empty() || !boardChoices_.empty()) {
+        auto* b = tool("boardReset", "undo", tr("Start over"), true, tr("Back to the filters this dashboard opens with"));
+        connect(b, &QToolButton::clicked, this, [this] { QTimer::singleShot(0, this, [this] { choices_.clear(); boardChoices_.clear(); fillRows(); }); });
+        box->add(b);
+    }
+    box->setVisible(!box->items().empty());
 }
 void InterfaceView::addReport(int id) {
     const Page* p = now();

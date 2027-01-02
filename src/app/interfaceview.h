@@ -106,7 +106,10 @@ private:
     struct Shown { int sheet; cells::ReportFilter filter; bool changed; };
     std::vector<Shown> shownFilters(const cells::Page& p) const;
     std::vector<cells::ReportFilter> chosen(const cells::Report& r) const;
+    std::vector<cells::BoardFilter> boardFilters(const cells::Page& p) const;  // for the whole dashboard, as somebody set them
     void showFilters();
+    void addBoardFilter();
+    void editBoardFilter(int id);
     void sideForReport(QVBoxLayout* v, const cells::Page& p);
     void toReport(int i);       // a chart from before there were report sheets
     void showRecord();
@@ -188,6 +191,7 @@ private:
     std::vector<std::pair<QPointer<ReportChart>, int>> reports_;
     QPointer<QWidget> filters_;
     std::vector<std::pair<int, cells::ReportFilter>> choices_;  // what somebody chose there, by sheet. Not saved
+    std::map<int, cells::ReportFilter> boardChoices_;           // and for the filters of the whole dashboard
     QPointer<QListWidget> items_;
     QPointer<QWidget> recordBox_;
     RecordView* record_ = nullptr;

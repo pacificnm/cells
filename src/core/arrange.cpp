@@ -92,6 +92,13 @@ bool dateWords(const std::string& words, double today, double& from, double& to)
     if (w == "this week") { const double a = today - (weekdayOf(today) - 1); return span(a, a + 6); }
     if (w == "this month") return span(serialFromDate(t.y, t.m, 1), serialFromDate(t.y, t.m, daysInMonth(t.y, t.m)));
     if (w == "this year") return span(serialFromDate(t.y, 1, 1), serialFromDate(t.y, 12, 31));
+    if (w == "last week") { const double a = today - (weekdayOf(today) - 1) - 7; return span(a, a + 6); }
+    if (w == "last month") { const double a = addMonths(serialFromDate(t.y, t.m, 1), -1); return span(a, serialFromDate(t.y, t.m, 1) - 1); }
+    if (w == "last year") return span(serialFromDate(t.y - 1, 1, 1), serialFromDate(t.y - 1, 12, 31));
+    if (w == "this quarter" || w == "last quarter") {
+        const double a = addMonths(serialFromDate(t.y, (t.m - 1) / 3 * 3 + 1, 1), w[0] == 'l' ? -3 : 0);
+        return span(a, addMonths(a, 3) - 1);
+    }
     const size_t a = w.find(' ');  // "3 days ago", "one month from now"
     if (a == w.npos) return false;
     const std::string num = w.substr(0, a);

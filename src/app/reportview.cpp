@@ -287,9 +287,15 @@ void CalcDialog::check() {
 
 // ---- a filter ----
 
-FilterDialog::FilterDialog(QWidget* parent, const Workbook& wb, int sheet, const ReportFilter& f, bool people) : QDialog(parent), wb_(wb), sheet_(sheet), had_(f) {
+BoardFilter::Use firstUse(const Workbook& wb, const BoardFilter& f) {
+    for (auto& u : f.uses) if (usable(wb, u)) return u;
+    return {};
+}
+FilterDialog::FilterDialog(QWidget* parent, const Workbook& wb, int sheet, const ReportFilter& f, bool people) : FilterDialog(parent, wb, sheet, f, people, nullptr) {}
+FilterDialog::FilterDialog(QWidget* parent, const Workbook& wb, const BoardFilter& f) : FilterDialog(parent, wb, firstUse(wb, f).sheet, f.filter(firstUse(wb, f)), true, &f) {}
+FilterDialog::FilterDialog(QWidget* parent, const Workbook& wb, int sheet, const ReportFilter& f, bool people, const BoardFilter* board) : QDialog(parent), wb_(wb), sheet_(sheet), had_(f) {
     setObjectName("filterDialog");
-    setWindowTitle(tr("Filter by %1").arg(qs(pillName(wb, sheet, f.field))));
+    setWindowTitle(tr("Filter by %1").arg(qs(board ? boardFilterName(wb, *board) : pillName(wb, sheet, f.field))));
     auto* v = new QVBoxLayout(this);
     v->setContentsMargins(18, 16, 18, 16);
     v->setSpacing(8);
@@ -303,6 +309,8 @@ FilterDialog::FilterDialog(QWidget* parent, const Workbook& wb, int sheet, const
         byValues_->setObjectName("filterByValues");
         v->addWidget(byLimits_);
         v->addWidget(byValues_);
+        // Each sheet writes its days and numbers in its own way, so a list of them wouldn't fit all
+        if (board) { byLimits_->hide(); byValues_->hide(); }
     }
     limits_ = new QWidget;
     auto* g = new QGridLayout(limits_);
@@ -319,6 +327,22 @@ FilterDialog::FilterDialog(QWidget* parent, const Workbook& wb, int sheet, const
     g->addWidget(words(tr("Up to"), "muted"), 1, 1);
     g->addWidget(least_, 2, 0);
     g->addWidget(most_, 2, 1);
+    if (date) {
+        auto* often = new Choice;
+        often->setObjectName("filterOften");
+        often->setAccessibleName(tr("Days that are used often"));
+        often->setPlaceholderText(tr("Days that are used often"));
+        struct Often { QString name; const char *from, *to; };
+        for (auto& o : std::initializer_list<Often>{{tr("Today"), "today", "today"}, {tr("This week"), "this week", "this week"}, {tr("This month"), "this month", "this month"}, {tr("This quarter"), "this quarter", "this quarter"}, {tr("This year"), "this year", "this year"},
+                {tr("Last week"), "last week", "last week"}, {tr("Last month"), "last month", "last month"}, {tr("Last quarter"), "last quarter", "last quarter"}, {tr("Last year"), "last year", "last year"},
+                {tr("The past 30 days"), "30 days ago", "today"}, {tr("The past 90 days"), "90 days ago", "today"}, {tr("The next 30 days"), "today", "30 days from now"}, {tr("The next 90 days"), "today", "90 days from now"}, {tr("All days"), "", ""}})
+            often->addItem(o.name, QStringList{o.from, o.to});
+        often->setCurrentIndex(-1);
+        for (int i = 0; i + 1 < often->count(); ++i) if (often->itemData(i).toStringList() == QStringList{qs(f.least), qs(f.most)}) often->setCurrentIndex(i);
+        connect(often, &QComboBox::activated, this, [this, often](int i) { const QStringList l = often->itemData(i).toStringList(); least_->setText(l[0]); most_->setText(l[1]); });
+        for (auto* e : {least_, most_}) connect(e, &QLineEdit::textEdited, often, [often] { often->setCurrentIndex(-1); });
+        g->addWidget(often, 3, 0, 1, 2);
+    }
     v->addWidget(limits_);
     values_ = new QWidget;
     auto* lv = new QVBoxLayout(values_);
@@ -332,7 +356,7 @@ FilterDialog::FilterDialog(QWidget* parent, const Workbook& wb, int sheet, const
     list_->setObjectName("filterValues");
     list_->setAccessibleName(tr("Values"));
     if (!total) {
-        std::vector<std::string> all = pillValues(wb, sheet, f.field);
+        std::vector<std::string> all = board ? boardFilterValues(wb, *board) : pillValues(wb, sheet, f.field);
         for (auto& x : f.values) if (std::find(all.begin(), all.end(), x) == all.end()) all.push_back(x);  // no row has it now
         for (auto& x : all) {
             auto* i = new QListWidgetItem(x.empty() ? tr("(empty)") : qs(x), list_);
@@ -384,7 +408,7 @@ FilterDialog::FilterDialog(QWidget* parent, const Workbook& wb, int sheet, const
     };
     if (byLimits_) {
         // A list of days or numbers is long, unless they go together
-        const bool list = !f.values.empty() || (f.least.empty() && f.most.empty() && (f.field.ranges || (date && f.field.step != DateStep::Auto && f.field.step != DateStep::Day)));
+        const bool list = !board && (!f.values.empty() || (f.least.empty() && f.most.empty() && (f.field.ranges || (date && f.field.step != DateStep::Auto && f.field.step != DateStep::Day))));
         (list ? byValues_ : byLimits_)->setChecked(true);
         connect(byLimits_, &QRadioButton::toggled, this, part);
     }
