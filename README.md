@@ -352,7 +352,8 @@ file** and pick the file. Cells copies its rows into a sheet, and does it again 
 
 - **Which file**: always the same one, or the newest file in the folder with a name such as `orders-*.xlsx`. Cells
   suggests the second when the name has a date in it.
-- **Columns**: all of them, or those you tick. They go to new columns, or to columns that the sheet already has.
+- **Columns**: all of them, or those you tick. They go to new columns, or to columns that the sheet already has,
+  also links to another sheet. Lookup columns are in gray in the list, because Cells fills them in through their link.
 - **Tells rows apart**: a column that is different in every row, such as an order number, or several that are together. Cells
   finds each row again by it, updates what changed and adds new rows at the bottom. Without one, each sync replaces all rows in order.
 - **Rows that are no longer in the file** stay, or are deleted if you choose so.

@@ -4586,6 +4586,31 @@ private slots:
         d->findChild<QComboBox*>("syncInto")->setCurrentIndex(1); settle(); t = d->findChild<QTableWidget*>("syncColumns"); for (int i = 0; i < 5; ++i) QCOMPARE(static_cast<QComboBox*>(t->cellWidget(i, 2))->currentText(), t->item(i, 0)->text());
         shots(d, "sync-into");
         QTest::mouseClick(d->findChild<QPushButton*>("syncOk"), Qt::LeftButton); settle(); QCOMPARE(int(b->sheet(s)->sync.cols.size()), 5); QCOMPARE(shown(1, 2), QString("Lost")); QCOMPARE(b->sheet(s)->used().r1, 3);
+        // Links to another sheet are offered, and lookups are there too, in gray with the reason
+        {
+            b->begin(); const int people = b->addSheet("People"), firms = b->addSheet("Firms"), jobs = b->addSheet("Jobs");
+            b->setInput(people, 0, 0, "Ann"); b->setInput(people, 1, 0, "Bob"); b->setInput(firms, 0, 0, "North"); b->setInput(firms, 0, 1, "Ann"); b->setColumnTitle(firms, 1, "Owner");
+            const auto link = [&](int s, int c, int to) { ColumnType x; x.kind = Kind::Link; x.target = to; b->setColumnType(s, c, x); };
+            link(firms, 1, people); link(jobs, 1, firms); for (int c = 0; c < 3; ++c) b->setColumnTitle(jobs, c, std::vector<std::string>{"No", "Firm", "Firm Owner"}[c]);
+            ColumnType look; look.kind = Kind::Lookup; look.target = firms; look.via = 1; look.show = 1; b->setColumnType(jobs, 2, look); b->commit();
+            put("jobs.xlsx", {{"No", "Firm", "Owner"}, {"J-1", "north", "bob"}, {"J-2", "North", "Ann"}});
+            w->goTo("Jobs!A1"); settle(); d = w->syncDialog(folder.filePath("jobs.xlsx")); QVERIFY(d); d->findChild<QComboBox*>("syncInto")->setCurrentIndex(1); settle(); t = d->findChild<QTableWidget*>("syncColumns");
+            auto* firm = static_cast<QComboBox*>(t->cellWidget(1, 2)); auto* owner = static_cast<QComboBox*>(t->cellWidget(2, 2)); auto* note = d->findChild<QLabel*>("syncNote");
+            QCOMPARE(firm->currentText(), QString("Firm")); QCOMPARE(owner->currentIndex(), 0);
+            const int gray = owner->findText("Firm Owner (lookup, filled in by Cells)"); QStringList all; for (int i = 0; i < owner->count(); ++i) all << owner->itemText(i); QVERIFY2(gray > 0, qPrintable(all.join(" / ")));
+            QVERIFY(!(owner->model()->flags(owner->model()->index(gray, 0)) & Qt::ItemIsEnabled)); QCOMPARE(owner->itemData(gray, Qt::ToolTipRole).toString(), QString("Shows Owner in Firms, through Firm"));
+            QVERIFY2(note->text().contains("Firm Owner is a lookup"), qPrintable(note->text())); settle(); QVERIFY(note->height() >= note->heightForWidth(note->width()));
+            shots(d, "sync-lookup"); if (qEnvironmentVariableIsSet("CELLS_SHOTS")) { owner->showPopup(); settle(); shots(owner->view()->window(), "sync-lookup-list"); owner->hidePopup(); }
+            t->item(2, 0)->setCheckState(Qt::Unchecked); QVERIFY(!note->text().contains("lookup")); d->reject(); settle();
+            // As a link of its own it can be chosen, and names are found, also those that a filter hides
+            link(jobs, 2, people); { View v; v.conditions = {{0, Match::Is, "Ann"}}; b->setView(people, v); }
+            d = w->syncDialog(folder.filePath("jobs.xlsx")); QVERIFY(d); d->findChild<QComboBox*>("syncInto")->setCurrentIndex(1); settle(); t = d->findChild<QTableWidget*>("syncColumns");
+            owner = static_cast<QComboBox*>(t->cellWidget(2, 2)); QVERIFY(owner->findText("Firm Owner") > 0); owner->setCurrentIndex(owner->findText("Firm Owner")); QVERIFY(!d->findChild<QLabel*>("syncNote")->text().contains("lookup"));
+            QTest::mouseClick(d->findChild<QPushButton*>("syncOk"), Qt::LeftButton); settle();
+            QCOMPARE(shown(0, 1) + "|" + shown(0, 2) + "|" + shown(1, 2), QString("North|Bob|Ann"));
+            // A column that was synced and became a lookup since isn't copied again beside it
+            b->setColumnType(jobs, 2, look); d = w->syncDialog(); QVERIFY(d); settle(); t = d->findChild<QTableWidget*>("syncColumns"); QCOMPARE(t->item(2, 0)->checkState(), Qt::Unchecked); QCOMPARE(static_cast<QComboBox*>(t->cellWidget(2, 2))->currentIndex(), 0); d->reject(); settle();
+        }
         // Closing while a file is being read
         SheetSync::patience = 3000; put("orders.xlsx", one, -200); QTest::qWait(200); QElapsedTimer clock; clock.start(); w->close(); settle(); QVERIFY(clock.elapsed() < 1500);
     }
