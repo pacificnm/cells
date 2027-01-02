@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QTableWidget>
 
@@ -246,14 +247,16 @@ void SyncDialog::fillTable(bool again) {
     cols_->setRowCount(0);
     cols_->setRowCount(int(table_.names.size()));
     std::vector<std::pair<int, QString>> places;
-    if (s) for (int c = 0, n = columnsInUse(wb_, sheet_); c < n; ++c) if (!s->filledCol(c)) { const std::string t = columnTitle(wb_, sheet_, c); places.emplace_back(c, t.empty() ? tr("Column %1").arg(qs(colName(c))) : qs(t)); }
+    std::set<int> filled;  // those that Cells fills in: in the list, so that nobody looks for them in vain, but not to be chosen
+    if (s) for (int c = 0, n = columnsInUse(wb_, sheet_); c < n; ++c) { const std::string t = columnTitle(wb_, sheet_, c); places.emplace_back(c, t.empty() ? tr("Column %1").arg(qs(colName(c))) : qs(t)); if (s->filledCol(c)) filled.insert(c); }
     for (int i = 0; i < int(table_.names.size()); ++i) {
         const std::string& name = table_.names[i];
         int goes = -1;
         for (auto& [c, n] : was_.cols) if (cells::lower(n) == cells::lower(name)) goes = c;
         bool use = had_ ? goes >= 0 : true, tells = had_ ? std::any_of(was_.keys.begin(), was_.keys.end(), [&](auto& k) { return cells::lower(k) == cells::lower(name); }) : name == key;
         if (had_ && goes < 0 && !std::any_of(was_.skipped.begin(), was_.skipped.end(), [&](auto& k) { return cells::lower(k) == cells::lower(name); })) use = was_.grows;  // new in the file
-        if (goes < 0 && !had_) for (auto& [c, n] : places) if (!n.compare(qs(name), Qt::CaseInsensitive)) { goes = c; break; }
+        if (filled.count(goes)) { goes = -1; use = false; }  // became a lookup since
+        if (goes < 0 && !had_) for (auto& [c, n] : places) if (!filled.count(c) && !n.compare(qs(name), Qt::CaseInsensitive)) { goes = c; break; }
         if (const auto x = had.find(qs(name)); again && x != had.end()) { use = x->second.use; tells = x->second.key; }
         auto* a = new QTableWidgetItem(qs(name));
         a->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
@@ -268,7 +271,12 @@ void SyncDialog::fillTable(bool again) {
         auto* to = new Choice;
         to->setAccessibleName(tr("Where %1 goes").arg(qs(name)));
         to->addItem(tr("A new column"), -1);
-        for (auto& [c, n] : places) to->addItem(n, c);
+        for (auto& [c, n] : places) {
+            if (!filled.count(c)) { to->addItem(n, c); continue; }
+            to->addItem(s->lookupCol(c) ? tr("%1 (lookup, filled in by Cells)").arg(n) : tr("%1 (filled in by Cells)").arg(n), c);
+            if (auto* m = qobject_cast<QStandardItemModel*>(to->model())) m->item(to->count() - 1)->setEnabled(false);
+            if (const std::string from = wb_.lookupText(sheet_, c); !from.empty()) to->setItemData(to->count() - 1, tr("Shows %1").arg(qs(from)).toHtmlEscaped(), Qt::ToolTipRole);
+        }
         to->setCurrentIndex(std::max(0, to->findData(goes)));
         connect(to, &QComboBox::currentIndexChanged, this, [this] { if (!quiet_) judge(); });
         cols_->setCellWidget(i, kGoes, to);
@@ -277,7 +285,7 @@ void SyncDialog::fillTable(bool again) {
         k->setCheckState(tells ? Qt::Checked : Qt::Unchecked);
         cols_->setItem(i, kKey, k);
     }
-    cols_->setColumnHidden(kGoes, places.empty());
+    cols_->setColumnHidden(kGoes, places.size() == filled.size());
     cols_->resizeRowsToContents();
     quiet_ = false;
     judge();
@@ -317,6 +325,7 @@ void SyncDialog::judge() {
     std::set<int> places;
     QStringList names;
     int used = 0;
+    bool more = false;  // a column of the file gets a new one
     QString bad;
     for (int i = 0; i < cols_->rowCount(); ++i) {
         const bool use = cols_->item(i, kName)->checkState() == Qt::Checked, key = cols_->item(i, kKey)->checkState() == Qt::Checked;
@@ -325,6 +334,7 @@ void SyncDialog::judge() {
         if (!use) continue;
         ++used;
         const int to = static_cast<QComboBox*>(cols_->cellWidget(i, kGoes))->currentData().toInt();
+        more = more || to < 0;
         if (to >= 0 && !places.insert(to).second) bad = tr("Two columns of the file go to the same column of the sheet.");
         if (key) { keys.insert(table_.names[i]); names << qs(table_.names[i]); }
     }
@@ -342,6 +352,13 @@ void SyncDialog::judge() {
                        : tr("%1 rows. Cells finds each one again by its %2, so what you add beside it stays with it.").arg(l.toString(n), which);
         if (k.blank) t += " " + (k.blank == 1 ? tr("1 row has no %1 and is left out.").arg(which) : tr("%1 rows have no %2 and are left out.").arg(l.toString(k.blank), which));
         if (k.blank == n) bad = t;
+    }
+    // Somebody who wants the file in a lookup column finds it gray in the list. Say why, and what to do
+    if (const Sheet* s = fresh() ? nullptr : wb_.sheet(sheet_); s && more && bad.isEmpty() && !cols_->isColumnHidden(kGoes)) {
+        QStringList look;
+        for (auto& [c, x] : s->colType) if (x.kind == Kind::Lookup) look << qs(columnLabel(wb_, sheet_, c));
+        if (look.size() == 1) t += "\n" + tr("%1 is a lookup: Cells fills it in through a link, so the file can't go there. Untick the file's column if you don't need it twice, or change the type of %1 to a link to copy the file's.").arg(look[0]);
+        else if (look.size() > 1) t += "\n" + tr("%1 are lookups: Cells fills them in through a link, so the file can't go there. Untick the file's columns if you don't need them twice, or change the type of a lookup to a link to copy the file's.").arg(look.join(", "));
     }
     note_->setText(t);
     ok_->setEnabled(bad.isEmpty());
