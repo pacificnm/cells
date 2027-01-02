@@ -148,6 +148,48 @@ private slots:
         put(b, 9, 0, "still fine"); QTRY_COMPARE(at(a, 9, 0), QString("still fine"));
     }
 
+    // Windows drops what hasn't been read yet when the other end closes, so the host may not close right after its last words
+    void lastWords() {
+        openBoth();
+        const auto port = server(a)->port();
+        QTcpServer middle;
+        QVERIFY(middle.listen(QHostAddress::LocalHost));
+        connect(&middle, &QTcpServer::newConnection, this, [&] {
+            auto* in = middle.nextPendingConnection();
+            auto* out = new QTcpSocket(in);
+            out->connectToHost(QHostAddress::LocalHost, port);
+            if (!out->waitForConnected()) { in->abort(); return; }  // no longer shared
+            connect(in, &QTcpSocket::readyRead, out, [in, out] { out->write(in->readAll()); });
+            connect(out, &QTcpSocket::readyRead, in, [in, out] { QTimer::singleShot(150, in, [in, x = out->readAll()] { in->write(x); }); });
+            connect(out, &QTcpSocket::disconnected, in, [in] { in->abort(); });
+            connect(in, &QTcpSocket::disconnected, out, [out] { out->disconnectFromHost(); });
+        });
+        Invite i = server(a)->invite(true);
+        i.hosts = QStringList{"127.0.0.1"};
+        i.port = middle.serverPort();
+        Workbook copy;
+        ShareClient c(i, "Cem Oz");
+        c.open = [&](const QByteArray& f) -> Workbook* { QFile o(dir.filePath("slow.cells")); if (!o.open(QIODevice::WriteOnly)) return nullptr; o.write(f); o.close(); std::string why; return copy.open(ss(o.fileName()), &why) ? &copy : nullptr; };
+        c.start();
+        QTRY_COMPARE(c.state(), ShareClient::Live);
+        a->stopSharing();
+        QTRY_COMPARE(c.state(), ShareClient::Over); QVERIFY(c.problem().contains("no longer shared"));
+        QTRY_COMPARE(client(b)->state(), ShareClient::Over);
+    }
+
+    // A workbook that is closed keeps its port, or the people it is shared with would end up at another one
+    void ownPort() {
+        openBoth();
+        const QString file = dir.filePath(QString("Orders %1.cells").arg(files));
+        const auto port = server(a)->port();
+        a->close(); delete a;
+        QPointer<MainWindow> other;
+        { open(); other = a; QVERIFY(server(other)->port() != port); }
+        a = MainWindow::openWorkbook(file); QVERIFY(server(a)); QCOMPARE(server(a)->port(), port);
+        QTRY_VERIFY_WITH_TIMEOUT(!b->workbook().readOnly, 15000); QVERIFY(same(a, b));
+        other->stopSharing();
+    }
+
     void bothWays() {
         openBoth();
         QCOMPARE(at(b, 0, 3), QString("36"));
@@ -289,11 +331,13 @@ private slots:
         QTRY_COMPARE(int(b->workbook().interfaces().size()), 1);
         b->show(); QVERIFY(b->showInterfaces(true, g.id)); auto* v = b->interfaces(); v->openRow(3);
         QTRY_COMPARE(a->grid()->people()[0].row, -1);
-        QLineEdit* e = nullptr;
-        for (auto* x : v->record()->findChildren<QLineEdit*>()) if (x->text() == "4") e = x;
-        QVERIFY(e);
+        // The window gets its size now, and the fields may be made again for it
+        QPointer<QLineEdit> e;
+        b->activateWindow();
+        QTRY_VERIFY([&] { for (auto* x : v->record()->findChildren<QLineEdit*>()) if (x->text() == "4") { e = x; x->setFocus(); return x->hasFocus(); } return false; }());
+        QTest::qWait(100); QVERIFY(e && e->hasFocus());
         QPointer<QLineEdit> keep = e;
-        b->activateWindow(); e->setFocus(); QTRY_VERIFY(e->hasFocus()); e->selectAll(); key(e, "4");
+        e->selectAll(); key(e, "4");
         a->workbook().insertLines(first(a), true, 0, 2);
         QTest::qWait(400); QCOMPARE(at(b, 0, 0), QString("Item 1"));  // not in the middle of typing
         key(e, "4");

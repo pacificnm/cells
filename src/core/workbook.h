@@ -185,7 +185,7 @@ public:
     // Used while a formula runs.
     const Value& valueAt(int sheet, int r, int c) const;
 
-    // ---- sharing: see share.h ----
+    // ---- sharing: see sharing.h ----
     // Lines that came, went or changed places in a step, in order.
     struct LineOp {
         enum Kind : uint8_t { Insert, Delete, Move, Reorder } kind = Insert;

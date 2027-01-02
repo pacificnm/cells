@@ -41,7 +41,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.29.0_amd64.deb
+    sudo apt install ./cells_0.29.1_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -474,7 +474,7 @@ Password-protected files, .xls and .xlsb have to be saved as .xlsx in Excel firs
 
 - `src/core`: formulas, sheets, undo, saving and JavaScript. No Qt.
 - `src/app`: the window, grid and panels.
-- `src/core/share.cpp` keeps copies of a workbook the same. `src/app/sharenet.cpp` is the network part.
+- `src/core/sharing.cpp` keeps copies of a workbook the same. `src/app/sharenet.cpp` is the network part.
 - `tests`: `core_tests` for the core, `share_tests` for several people changing things at random, `ui_tests`, which drives
   the real window, and `sharing_tests`, where windows share a workbook.
 

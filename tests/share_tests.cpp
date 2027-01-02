@@ -6,7 +6,7 @@
 #include <memory>
 #include <random>
 
-#include "share.h"
+#include "sharing.h"
 
 using namespace cells;
 namespace fs = std::filesystem;
