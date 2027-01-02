@@ -104,14 +104,17 @@ private:
     QPushButton* save_;
 };
 
+cells::BoardFilter::Use firstUse(const cells::Workbook& wb, const cells::BoardFilter& f);  // that is still there
 class FilterDialog : public QDialog {  // which values of a field count
     Q_OBJECT
 public:
     // `people`: someone is looking at a dashboard, so they choose values and nothing else
     FilterDialog(QWidget* parent, const cells::Workbook& wb, int sheet, const cells::ReportFilter& f, bool people = false);
+    FilterDialog(QWidget* parent, const cells::Workbook& wb, const cells::BoardFilter& f);  // of a whole dashboard
     cells::ReportFilter filter() const;
 
 private:
+    FilterDialog(QWidget* parent, const cells::Workbook& wb, int sheet, const cells::ReportFilter& f, bool people, const cells::BoardFilter* board);
     void check();
     const cells::Workbook& wb_;
     int sheet_;

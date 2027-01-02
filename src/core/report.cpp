@@ -553,14 +553,15 @@ std::vector<std::string> pillValues(const Workbook& wb, int sheet, const Pill& p
     for (auto* x : l) if (out.size() < limit) out.push_back(x->label);
     return out;
 }
-std::string filterText(const Workbook& wb, int sheet, const ReportFilter& f) {
-    const std::string n = pillName(wb, sheet, f.field);
+std::string filterText(const Workbook& wb, int sheet, const ReportFilter& f) { return filterText(pillName(wb, sheet, f.field), f); }
+std::string filterText(const std::string& n, const ReportFilter& f) {
     if (!f.values.empty()) {
         std::string v;
         for (size_t i = 0; i < f.values.size() && i < 3; ++i) v += (i ? ", " : "") + f.values[i];
         if (f.values.size() > 3) v += " and " + std::to_string(f.values.size() - 3) + " more";
         return n + (f.exclude ? ": not " : ": ") + v;
     }
+    if (!f.least.empty() && f.least == f.most) return n + ": " + f.least;
     if (!f.least.empty() && !f.most.empty()) return n + ": " + f.least + " to " + f.most;
     if (!f.least.empty()) return n + ": from " + f.least;
     if (!f.most.empty()) return n + ": up to " + f.most;
@@ -1072,4 +1073,75 @@ std::vector<std::vector<std::string>> ReportData::table(bool plain) const {
     return out;
 }
 
+
+// ---- filters of a whole dashboard ----
+
+bool BoardFilter::reaches(const Report& r) const { return use(r.sheet) && std::find(skips.begin(), skips.end(), r.id) == skips.end(); }
+ReportFilter BoardFilter::filter(const Use& u) const {
+    ReportFilter f;
+    f.field = u.pill();
+    f.values = values; f.exclude = exclude; f.least = least; f.most = most;
+    f.shown = true;
+    return f;
+}
+bool usable(const Workbook& wb, const BoardFilter::Use& u) {
+    if (!wb.sheet(u.sheet)) return false;
+    if (!u.field) return u.col >= 0;
+    const CalcField* f = wb.reports().field(u.field);
+    return f && f->sheet == u.sheet && !fieldInfo(wb, *f).total;
+}
+std::string boardFilterName(const Workbook& wb, const BoardFilter& f) {
+    if (!f.name.empty()) return f.name;
+    for (auto& u : f.uses) if (usable(wb, u)) return pillName(wb, u.sheet, u.pill());
+    return "Filter";
+}
+ColumnKind filterKind(const Workbook& wb, const BoardFilter::Use& u) {
+    const ColumnKind k = pillKind(wb, u.sheet, u.pill());
+    return k == ColumnKind::Date || k == ColumnKind::Number ? k : ColumnKind::Text;
+}
+std::vector<BoardFilter::Use> filterFields(const Workbook& wb, int sheet) {
+    std::vector<BoardFilter::Use> l;
+    for (int c : reportColumns(wb, sheet)) l.push_back({sheet, c, 0});
+    for (auto& f : wb.reports().fields) if (f.sheet == sheet) if (const FieldInfo i = fieldInfo(wb, f); i.error.empty() && !i.total) l.push_back({sheet, -1, f.id});
+    return l;
+}
+std::vector<BoardFilter::Use> matchingFields(const Workbook& wb, const std::vector<int>& reports, const BoardFilter::Use& first) {
+    std::vector<BoardFilter::Use> out{first};
+    const ColumnKind kind = filterKind(wb, first);
+    const std::string name = lower(trim(pillName(wb, first.sheet, first.pill())));
+    for (int id : reports) {
+        const Report* r = wb.reports().find(id);
+        if (!r || !wb.sheet(r->sheet) || std::any_of(out.begin(), out.end(), [&](auto& u) { return u.sheet == r->sheet; })) continue;
+        const auto all = filterFields(wb, r->sheet);
+        auto i = std::find_if(all.begin(), all.end(), [&](auto& u) { return lower(trim(pillName(wb, u.sheet, u.pill()))) == name && filterKind(wb, u) == kind; });
+        if (i == all.end() && kind == ColumnKind::Date) {
+            // Dates have other names elsewhere, such as Due and Paid on. The ones in use there are meant most likely
+            std::vector<Pill> used;
+            for (int other : reports) if (const Report* o = wb.reports().find(other); o && o->sheet == r->sheet) {
+                for (auto& f : o->filters) used.push_back(f.field);
+                for (int s = 0; s < int(Shelf::Filters); ++s) for (auto& p : *o->pills(Shelf(s))) used.push_back(p);
+            }
+            for (auto& p : used) if (i == all.end() && !p.total) i = std::find_if(all.begin(), all.end(), [&](auto& u) { return u.col == p.col && u.field == p.field && filterKind(wb, u) == kind; });
+        }
+        if (i != all.end()) out.push_back(*i);
+    }
+    return out;
+}
+std::vector<std::string> boardFilterValues(const Workbook& wb, const BoardFilter& f) {
+    std::vector<std::string> out;
+    std::set<std::string> had;
+    for (auto& u : f.uses) if (usable(wb, u)) for (auto& v : pillValues(wb, u.sheet, u.pill())) if (had.insert(lower(v)).second) out.push_back(v);
+    return out;
+}
+Report onBoard(const Workbook& wb, Report r, const std::vector<BoardFilter>& filters) {
+    std::vector<ReportFilter> more;
+    for (auto& f : filters) {
+        const BoardFilter::Use* u = f.use(r.sheet);
+        if (!u || !f.reaches(r) || !usable(wb, *u)) continue;
+        std::erase_if(r.filters, [&](auto& x) { return x.shown && !x.field.total && x.field.col == u->col && x.field.field == u->field; });
+        if (const ReportFilter x = f.filter(*u); x.active()) more.push_back(x);
+    }
+    r.filters.insert(r.filters.end(), more.begin(), more.end());
+    return r;
+}
 }  // namespace cells

@@ -41,7 +41,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.29.2_amd64.deb
+    sudo apt install ./cells_0.30.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -456,6 +456,12 @@ to another place, or open it to change what it shows. A change to a report sheet
 
 A filter with **Show it on dashboards** gets a button at the top of the page. What people choose there counts for all report sheets
 of the same data, and isn't saved.
+
+To filter several report sheets at once, also when their rows come from different sheets, choose **Edit** and then **Filter for the
+whole dashboard**. Choose what to filter by, such as a date. Cells looks for the column that goes with it in every other sheet on the
+page, such as Due in one and Paid on in another, and you can choose a different one, leave a sheet out, or untick single report
+sheets. The button that this adds can start with everything or with what you choose, such as this month. It takes the place of the
+filters that report sheets show here on the same column. Their other filters still count.
 
 Charts on dashboards from before version 0.26 stay as they were. **Make it a report sheet** turns one into a report sheet.
 
