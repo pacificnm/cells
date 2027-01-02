@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.29.
+kept in one SQLite file. Version 0.30.
 
 ## What works
 
@@ -41,7 +41,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.30.0_amd64.deb
+    sudo apt install ./cells_0.30.2_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -347,7 +347,8 @@ file** and pick the file. Cells copies its rows into a sheet, and does it again 
 
 - **Which file**: always the same one, or the newest file in the folder with a name such as `orders-*.xlsx`. Cells
   suggests the second when the name has a date in it.
-- **Columns**: all of them, or those you tick. They go to new columns, or to columns that the sheet already has.
+- **Columns**: all of them, or those you tick. They go to new columns, or to columns that the sheet already has,
+  also links to another sheet. Lookup columns are in gray in the list, because Cells fills them in through their link.
 - **Tells rows apart**: a column that is different in every row, such as an order number, or several that are together. Cells
   finds each row again by it, updates what changed and adds new rows at the bottom. Without one, each sync replaces all rows in order.
 - **Rows that are no longer in the file** stay, or are deleted if you choose so.
