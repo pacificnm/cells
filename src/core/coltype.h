@@ -11,8 +11,8 @@
 
 namespace cells {
 
-enum class Kind : uint8_t { Any, Text, Select, MultiSelect, LongText, Date, Checkbox, Phone, Email, Url, Currency, Percent, Whole, Decimal, Link, Created, CreatedBy, Modified, ModifiedBy, Lookup };
-constexpr int kKindCount = 20;
+enum class Kind : uint8_t { Any, Text, Select, MultiSelect, LongText, Date, Checkbox, Phone, Email, Url, Currency, Percent, Whole, Decimal, Link, Encrypted, Created, CreatedBy, Modified, ModifiedBy, Lookup };
+constexpr int kKindCount = 21;
 const char* kindName(Kind k);  // as saved in the file
 bool kindFromName(const std::string& s, Kind& out);
 
@@ -51,7 +51,7 @@ enum class Limits : uint8_t { None, Numbers, Dates, Characters, Digits, Choices 
 constexpr const char* kPhoneFormats[] = {"(###) ###-####", "###-###-####", "###.###.####", ""};  // the last leaves numbers as typed
 struct ColumnType {
     Kind kind = Kind::Any;
-    std::string format;           // for dates, phone numbers and numbers
+    std::string format;           // for dates, phone numbers and numbers. Encrypted columns: their lock; see vault.h
     std::vector<Option> options;  // in the order they sort
     int target = 0;               // for links: the sheet whose primary column has the names. Lookups: the sheet they show
     bool many = false;            // for links: several in one cell, with commas between them

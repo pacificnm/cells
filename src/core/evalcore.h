@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "vault.h"
 #include "eval.h"
 #include "format.h"
 #include "workbook.h"
@@ -66,10 +67,15 @@ struct Eval {
     int depth = 0;
     Vars vars{};
 
+    // Formulas get an error for an encrypted cell, also while the password is entered: their answers are saved as they are
+    static const Value& open(const Value& v) {
+        static const Value no = Value::error(Err::Value, "This cell is encrypted, so formulas can't use it");
+        return isSealed(v) ? no : v;
+    }
     Value at(const Op& o, int i, int j) const {
         if (o.kind == Op::Val || o.kind == Op::Fun) return single(o);
         if (o.kind == Op::Arr) return i < o.m->rows && j < o.m->cols ? o.m->at(i, j) : Value();
-        return wb->valueAt(o.sheet, o.r.r0 + i, o.r.c0 + j);
+        return open(wb->valueAt(o.sheet, o.r.r0 + i, o.r.c0 + j));
     }
     // Calls fn(i, j, value) for everything that isn't blank.
     template <class F> void each(const Op& o, F fn) const {
@@ -77,7 +83,7 @@ struct Eval {
         else if (o.kind == Op::Arr) {
             for (int i = 0; i < o.m->rows; ++i) for (int j = 0; j < o.m->cols; ++j) if (!o.m->at(i, j).isBlank()) fn(i, j, o.m->at(i, j));
         } else if (const Sheet* s = wb->sheet(o.sheet)) {
-            s->each(o.r, [&](int r, int c, const Cell& x) { if (!x.value.isBlank()) fn(r - o.r.r0, c - o.r.c0, x.value); });
+            s->each(o.r, [&](int r, int c, const Cell& x) { if (!x.value.isBlank()) fn(r - o.r.r0, c - o.r.c0, open(x.value)); });
         }
     }
     // Rows worth looking at: past this, a range on a sheet is blank.

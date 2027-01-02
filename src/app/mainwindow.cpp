@@ -50,6 +50,7 @@
 #include "interfaceview.h"
 #include "reportview.h"
 #include "parts.h"
+#include "passworddialog.h"
 #include "profiledialog.h"
 #include "sheetsync.h"
 #include "sheettabs.h"
@@ -583,6 +584,7 @@ void MainWindow::attach(std::unique_ptr<Workbook> wb, const QString& path) {
     reports_->setWorkbook(wb.get());
     sync_->setWorkbook(wb.get());
     std::swap(wb_, wb);
+    wb_->onLock = [this] { refresh(); };
     wb_->refused = [this] { refused_ = true; QTimer::singleShot(0, this, [this] { if (!wb_) return; refreshTabs(); say(whyNot()); }); };
     path_ = path;
     draft_ = path.startsWith(clean(draftsDir()) + "/", kPathCase);
@@ -1130,6 +1132,19 @@ void MainWindow::buildMenus() {
     });
     connect(data, &QMenu::aboutToHide, this, [=] { again->setEnabled(true); });
     data->addSeparator();
+    auto* key = act("klock", tr("Unloc&k encrypted columns..."), {}, [this] { toggleLock(); });
+    key->setObjectName("lockColumns");
+    auto* password = act("", tr("Change encryption &password..."), {}, [this] { if (commitEdit() && mayEdit() && wb_->encrypts()) { PasswordDialog d(this, wb_.get(), true); if (d.exec() == QDialog::Accepted) say(tr("The password is changed")); } });
+    password->setObjectName("changePassword");
+    data->addActions({key, password});
+    connect(data, &QMenu::aboutToShow, this, [=, this] {
+        const bool any = wb_ && wb_->encrypts();
+        key->setText(any && !wb_->locked() ? tr("Loc&k encrypted columns") : tr("Unloc&k encrypted columns..."));
+        key->setEnabled(any);
+        password->setEnabled(any);
+    });
+    connect(data, &QMenu::aboutToHide, this, [=] { key->setEnabled(true); password->setEnabled(true); });
+    data->addSeparator();
     data->addAction(act("", tr("&Recalculate everything"), QKeySequence("F9"), [this] { if (commitEdit()) { wb_->engine().newRound(); wb_->recalcAll(); refresh(); } }));
 
     auto* forms = menuBar()->addMenu(tr("For&ms"));
@@ -1306,6 +1321,7 @@ bool MainWindow::change(const std::function<void()>& fn, bool keepClip) {
 void MainWindow::fillAlong(bool down) {
     if (!commitEdit()) return;
     Range g = grid_->trimmed();
+    if (wb_->locked()) for (int c = g.c0; c <= g.c1; ++c) if (!readyToWrite(this, wb_.get(), grid_->sheet(), c)) return;
     std::vector<int> rows;
     if (grid_->arranged()) { rows = grid_->pickedRows(); if (rows.empty()) return; g.r0 = 0; g.r1 = int(rows.size()) - 1; }
     Range a = g;
@@ -1849,6 +1865,8 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
         m.addAction(t == types.end() || t->second.kind == Kind::Any ? tr("Column type...") : tr("Column type: %1...").arg(kindTitle(t->second.kind)), this, [this, g] { editColumn(g.c0); });
         m.addAction(wb_->sheet(grid_->sheet())->colAbout.count(g.c0) ? tr("Edit description...") : tr("Add description..."), this, [this, g] { editColumn(g.c0, true); })->setObjectName("columnDescription");
         if (t != types.end() && t->second.kind == Kind::Link && wb_->sheet(t->second.target)) m.addAction(tr("Add lookup columns..."), this, [this, g] { addLookups(g.c0); })->setObjectName("addLookups");
+        const bool sealed = t != types.end() && t->second.kind == Kind::Encrypted;
+        if (sealed) m.addAction(wb_->locked() ? tr("Unlock encrypted columns...") : tr("Lock encrypted columns"), this, [this] { toggleLock(); })->setObjectName("lockColumn");
         const bool first = wb_->sheet(grid_->sheet())->primary == g.c0;
         auto* key = m.addAction(first ? tr("Primary column") : tr("Make this the primary column"), this, [this, g] {
             change([&] { wb_->setPrimary(grid_->sheet(), g.c0); });
@@ -1857,7 +1875,7 @@ void MainWindow::cellMenu(const QPoint& at, int area) {
         key->setObjectName("makePrimary");
         key->setCheckable(first);
         key->setChecked(first);
-        key->setEnabled(!first);
+        key->setEnabled(!first && !sealed);
         m.addSeparator();
         const auto& sorts = wb_->sheet(grid_->sheet())->view.sortBy;
         if (std::any_of(sorts.begin(), sorts.end(), [&](auto& x) { return x.col == g.c0; })) m.addAction(tr("Stop sorting by this column"), this, [this, g] {
@@ -1992,7 +2010,16 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
 }
 void MainWindow::beginEdit(const QString& text, bool typing, bool inCell) {
     if (grid_->editing() || !wb_ || !mayEdit()) return;
-    before_ = qs(wb_->inputText(grid_->sheet(), grid_->row(), grid_->col()));
+    if (const int id = grid_->sheet(), r = grid_->row(), c = grid_->col(); !wb_->canOpen(id, c) || (isSealed(wb_->valueAt(id, r, c)) && wb_->locked())) {
+        QTimer::singleShot(0, this, [=, this] {  // not while the focus is on its way
+            if (!wb_ || grid_->sheet() != id || grid_->row() != r || grid_->col() != c) return;
+            const bool ok = askPassword(this, wb_.get());
+            grid_->setFocus();
+            if (ok && wb_->canOpen(id, c)) beginEdit(typing ? text : qs(wb_->editable(id, r, c)), typing, inCell);
+        });
+        return;
+    }
+    before_ = qs(wb_->editable(grid_->sheet(), grid_->row(), grid_->col()));
     active_ = inCell ? grid_->editor() : bar_;
     error_->hide();
     grid_->startEdit(text, typing, inCell);
@@ -2029,6 +2056,7 @@ void MainWindow::editColumn(int c, bool about) {
         const std::string had = columnAbout(*wb_, id, c);
         int left = 0;
         const int was = c;
+        if (!same && !takePassword(*wb_, *d, t)) return;
         change([&] {
             if (!same || !d->title().trimmed().isEmpty() || !d->about().isEmpty()) c = makeColumn(*wb_, id, c, t, more);
             wb_->setColumnTitle(id, c, ss(d->title()));
@@ -2038,13 +2066,21 @@ void MainWindow::editColumn(int c, bool about) {
             wb_->addLookups(id, c, more);
         });
         if (c != was && grid_->sheet() == id) grid_->select(grid_->row(), c);
-        if (!more.empty()) say(more.size() == 1 ? tr("Added 1 lookup column") : tr("Added %1 lookup columns").arg(more.size()));
+        if (left < 0) say(tr("The column wasn't changed"));
+        else if (!more.empty()) say(more.size() == 1 ? tr("Added 1 lookup column") : tr("Added %1 lookup columns").arg(more.size()));
         else if (!same) say(left ? (left == 1 ? tr("1 cell doesn't fit or breaks a rule and was left as it is") : tr("%1 cells don't fit or break a rule and were left as they are").arg(left))
                             : t.kind == Kind::Any ? tr("Column %1 can hold anything again").arg(qs(columnLabel(*wb_, id, c))) : tr("Column %1 is now: %2").arg(qs(columnLabel(*wb_, id, c)), kindTitle(t.kind)));
         else if (const std::string now = columnAbout(*wb_, id, c); now != had) say((now.empty() ? tr("Took away the description of column %1") : tr("Saved the description of column %1")).arg(qs(columnLabel(*wb_, id, c))));
     });
     d->open();
     if (about) d->editAbout();
+}
+void MainWindow::toggleLock() {
+    if (!wb_ || !wb_->encrypts() || !commitEdit()) return;
+    if (wb_->locked()) { if (askPassword(this, wb_.get())) say(tr("Encrypted columns can be read until you lock them or close the workbook")); return; }
+    if (form_ && form_->designing()) form_->flush();
+    wb_->lock();
+    say(tr("Encrypted columns are locked"));
 }
 void MainWindow::addLookups(int c) {
     if (!commitEdit() || findChild<LookupDialog*>()) return;
@@ -2079,6 +2115,7 @@ bool MainWindow::openCell(const QString& typed, bool typing) {
     // In the first of the columns at the end, and where the row is empty, typing moves them along
     if (t->kind == Kind::Lookup) { lookupHint(id, c); return true; }
     if (t->filled() && !x.value.isBlank() && (!typing || c != wb_->rowColumnsAt(id))) { say(tr("Cells fills in this column by itself")); return true; }
+    if (isSealed(x.value)) return false;
     if (x.formula || x.spilled || (typing && typed.startsWith('='))) return false;
     auto put = [this, id, r, c](Value v, const std::string& rich = {}) {
         setHere(id, r, c, [&] {
@@ -2216,7 +2253,7 @@ void MainWindow::showSelection() {
     const int id = grid_->sheet(), r = grid_->row(), c = grid_->col();
     if (!name_->hasFocus() || !grid_->editing()) name_->setText(qs(cellName(r, c)));
     if (!grid_->editing()) {
-        bar_->setText(qs(wb_->inputText(id, r, c)));
+        bar_->setText(qs(wb_->editable(id, r, c)));
         cancel_->setEnabled(false);
         accept_->setEnabled(false);
     }
@@ -2318,13 +2355,13 @@ void MainWindow::copy(bool cut) {
         const int r = part ? rows[i] : g.r0 + i;
         for (int c = g.c0; c <= g.c1; ++c) {
             if (c > g.c0) t += '\t';
-            QString x = qs(wb_->display(grid_->sheet(), r, c));
+            QString x = qs(wb_->reveal(grid_->sheet(), r, c));
             if (x.contains('\t') || x.contains('\n') || x.contains('"')) x = '"' + x.replace("\"", "\"\"") + '"';
             t += x;
         }
         t += '\n';
     }
-    if (height == 1 && g.c0 == g.c1) t = qs(wb_->display(grid_->sheet(), part ? rows[0] : g.r0, g.c0));
+    if (height == 1 && g.c0 == g.c1) t = qs(wb_->reveal(grid_->sheet(), part ? rows[0] : g.r0, g.c0));
     auto* m = new QMimeData;
     m->setText(t);
     clip_ = Clip{QUuid::createUuid().toString(), grid_->sheet(), part ? Range{rows.front(), g.c0, rows.back(), g.c1} : g, cut, part && !cut ? rows : std::vector<int>()};
@@ -2356,7 +2393,7 @@ static std::vector<QStringList> readTable(const QString& t) {
     return rows;
 }
 void MainWindow::putText(int id, int r, int c, const QString& x) {
-    if (!wb_->setInput(id, r, c, ss(x))) return;
+    if (const auto why = wb_->setInput(id, r, c, ss(x)); !why || *why == Workbook::kLocked) return;
     Cell t = wb_->sheet(id)->at(r, c);  // a formula Cells can't read stays as text
     t.formula = nullptr;
     t.value = Value::text(ss(x));
@@ -2373,6 +2410,11 @@ void MainWindow::paste(bool valuesOnly) {
     const int id = grid_->sheet();
     const Range to = grid_->selection();
     const bool own = clip_ && wb_->sheet(clip_->sheet) && QString::fromLatin1(m->data(kMime)) == clip_->token;
+    if (wb_->locked() && (own || m->hasText())) {
+        int w = own ? clip_->range.c1 - clip_->range.c0 + 1 : 1;
+        if (!own) for (auto& l : readTable(m->text())) w = std::max(w, int(l.size()));
+        for (int c = to.c0; c <= std::min(std::max(to.c0 + w - 1, grid_->trimmed().c1), kMaxCols - 1); ++c) if (!readyToWrite(this, wb_.get(), id, c)) return;
+    }
     if (own) {
         const Clip k = *clip_;
         const bool lists = !k.rows.empty() || grid_->arranged();

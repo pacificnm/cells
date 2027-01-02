@@ -185,6 +185,7 @@ bool Workbook::syncRows(int id, const SourceTable& t, const std::string& from, c
         return fail("The columns that tell the rows apart aren't all in this sheet any more. Choose them again in the settings.");
     for (auto& k : sheet(id)->sync.keys) if (placeOf(t, k) < 0) return fail("It doesn't have the columns that tell the rows apart.");
     if (checkKeys(t, sheet(id)->sync.keys).blank == int(t.rows.size())) return fail("None of its rows has anything in the columns that tell them apart, so nothing was changed.");
+    for (auto& [c, n] : sheet(id)->sync.cols) if (placeOf(t, n) >= 0 && !canOpen(id, c)) return fail("One of its columns is encrypted. Enter the password first, then sync again.");
     if (nextRow(*sheet(id)) + int64_t(t.rows.size()) > kMaxRows) return fail("The sheet has no room for all of its rows, so nothing was changed.");
     const auto signedBy = signer;
     signer = from;  // whose name goes on the rows
@@ -300,7 +301,7 @@ bool Workbook::syncRows(int id, const SourceTable& t, const std::string& from, c
             if (r < 0) continue;
             const Value& v = want[k][i];
             const Cell& now = s->at(r, c);
-            if (now.formula || !(now.value == v)) {
+            if (now.formula || !(now.value == v || (isSealed(now.value) && !v.isBlank() && vault_.reveal(now.value.str()) == valueToText(v)))) {
                 if (!e) s = e = touch(id);
                 Cell& x = e->edit(r, c);
                 x.value = v; x.formula = nullptr; x.rich = nullptr; x.spilled = false;

@@ -1,5 +1,6 @@
 #include "columndialog.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
@@ -11,6 +12,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
@@ -27,6 +29,7 @@
 #include "format.h"
 #include "form.h"
 #include "interface.h"
+#include "passworddialog.h"
 #include "theme.h"
 
 using namespace cells;
@@ -67,6 +70,7 @@ void openColumn(QWidget* parent, Workbook* wb, int sheet, int col, bool add, con
         ColumnType t = d->type();
         auto more = d->lookups();
         const bool same = (now == s->colType.end() ? ColumnType() : now->second) == t;
+        if (!same && !takePassword(*wb, *d, t)) return;
         change([&] {
             if (add) c = makeColumn(*wb, sheet, c, t, more);
             wb->setColumnTitle(sheet, c, ss(d->title()));
@@ -305,6 +309,24 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     uv->addWidget(show_);
     v->addWidget(lookupPart_);
 
+    // Encrypted columns
+    secretPart_ = new QWidget;
+    auto* sv = new QVBoxLayout(secretPart_);
+    sv->setContentsMargins(0, 4, 0, 0);
+    sv->setSpacing(6);
+    password_ = passwordLine("columnPassword");
+    passwordName_ = label(sv, {}, password_);
+    sv->addWidget(password_);
+    again_ = passwordLine("columnPasswordAgain");
+    againName_ = label(sv, tr("Password a&gain"), again_);
+    sv->addWidget(again_);
+    secretNote_ = new QLabel;
+    secretNote_->setObjectName("secretNote");
+    secretNote_->setWordWrap(true);
+    sv->addWidget(secretNote_);
+    for (auto* e : {password_, again_}) connect(e, &QLineEdit::textChanged, this, &ColumnDialog::check);
+    v->addWidget(secretPart_);
+
     // Rules
     v->addSpacing(6);
     auto* rulesHead = new QLabel(tr("Rules"));
@@ -413,6 +435,33 @@ ColumnDialog::ColumnDialog(QWidget* parent, const Workbook& wb, int sheet, int c
     kind_->setFocus();
 }
 bool ColumnDialog::primary() const { return primary_->isChecked(); }
+ColumnDialog::Ask ColumnDialog::asks() const {
+    const bool to = Kind(kind_->currentData().toInt()) == Kind::Encrypted, from = had_.kind == Kind::Encrypted;
+    if (to == from) return Ask::Nothing;
+    if (from) return wb_.canOpen(sheet_, col_) ? Ask::Nothing : Ask::Enter;
+    return !wb_.encrypts() ? Ask::New : wb_.unlocked() ? Ask::Nothing : Ask::Enter;
+}
+void ColumnDialog::accept() {
+    if (!save_->isEnabled()) return;
+    if (asks() == Ask::Enter) {
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const bool ok = Vault::fits(had_.kind == Kind::Encrypted ? had_.format : wb_.lockNow(), passwordText(password_->text()));
+        QApplication::restoreOverrideCursor();
+        if (!ok) { note_->setText(tr("That isn't the password.")); note_->show(); fit(false); password_->setFocus(); password_->selectAll(); return; }
+    }
+    QDialog::accept();
+}
+bool takePassword(Workbook& wb, const ColumnDialog& d, ColumnType& t) {
+    const auto asks = d.asks();
+    if (asks == ColumnDialog::Ask::Nothing) return true;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    bool ok = true;
+    if (asks == ColumnDialog::Ask::Enter) ok = wb.unlock(passwordText(d.password_->text()));
+    else ok = !(t.format = wb.newLock(passwordText(d.password_->text()))).empty();
+    QApplication::restoreOverrideCursor();
+    if (!ok) QMessageBox::warning(d.parentWidget(), ColumnDialog::tr("Encrypted column"), ColumnDialog::tr("The column wasn't changed: there isn't enough free memory to work out the key."));
+    return ok;
+}
 void ColumnDialog::showLook(const NumberLook& l) {
     symbol_->setEditText(qs(l.symbol));
     decimals_->setValue(l.decimals);
@@ -451,6 +500,7 @@ ColumnType ColumnDialog::type() const {
     ColumnType t;
     t.kind = Kind(kind_->currentData().toInt());
     if (t.dated()) t.format = ss(date_->currentData().toString()) + (time_->isChecked() ? " h:mm AM/PM" : "");
+    if (t.kind == Kind::Encrypted && had_.kind == t.kind) t.format = had_.format;
     if (t.kind == Kind::Phone) t.format = ss(phone_->currentData().toString());
     if (t.numeric()) t.setLook({ss(symbol_->currentText()), decimals_->value(), Negative(std::max(0, negative_->currentIndex())), commas_->isChecked()});
     if (t.kind == Kind::Link) { t.target = target_->currentData().toInt(); t.many = many_->isChecked(); }
@@ -490,6 +540,7 @@ void ColumnDialog::changed() {
         QT_TR_NOOP("Phone numbers, all written the same way."), QT_TR_NOOP("Email addresses that open a new message."), QT_TR_NOOP("Web addresses that open in your browser."),
         QT_TR_NOOP("Amounts of money."), QT_TR_NOOP("Percentages. Typing 45 gives 45%."), QT_TR_NOOP("Numbers without decimals."), QT_TR_NOOP("Numbers with a fixed number of decimals."),
         QT_TR_NOOP("Rows of another sheet, shown by the name in its primary column."),
+        QT_TR_NOOP("Text that is saved encrypted. It can be read only after the password is entered, and the password is not kept."),
         QT_TR_NOOP("When the row was added. Cells fills it in."), QT_TR_NOOP("Who added the row, by the name in their profile. Cells fills it in."),
         QT_TR_NOOP("When somebody last changed the row. Cells fills it in."), QT_TR_NOOP("Who last changed the row, by the name in their profile. Cells fills it in."),
         QT_TR_NOOP("A column of the rows that a link column links to. It follows them, and can't be typed in.")};
@@ -519,6 +570,14 @@ void ColumnDialog::changed() {
     for (auto* w : numberPart_->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) if (auto* l = qobject_cast<QLabel*>(w); w == decimals_ || (l && l->buddy() == decimals_)) w->setVisible(k != Kind::Whole);
     linkPart_->setVisible(k == Kind::Link);
     lookupPart_->setVisible(k == Kind::Lookup && via_->count());
+    const Ask ask = asks();
+    secretPart_->setVisible(ask != Ask::Nothing || (k == Kind::Encrypted && had_.kind != k));
+    for (QWidget* w : std::initializer_list<QWidget*>{password_, passwordName_}) w->setVisible(ask != Ask::Nothing);
+    for (QWidget* w : std::initializer_list<QWidget*>{again_, againName_}) w->setVisible(ask == Ask::New);
+    passwordName_->setText(ask == Ask::New ? tr("Pass&word, for all encrypted columns of this workbook") : tr("Pass&word of the encrypted columns"));
+    secretNote_->setVisible(k == Kind::Encrypted);
+    secretNote_->setText((ask == Ask::New ? tr("If you forget this password, nobody can read the column again.") + " " : QString()) + tr("Formulas, filters, search and the assistant can't read it. Encrypting clears the undo history. Copies of the workbook that you made earlier stay readable."));
+    primary_->setVisible(k != Kind::Encrypted);
     if (t.picks() && rows_.empty()) {
         for (auto& o : wb_.suggestType(sheet_, col_, k).options) rows_.push_back({o.name, o.name, o.color});
         if (rows_.empty()) rows_.push_back({{}, {}, kGroupColors[0]});
@@ -610,9 +669,18 @@ void ColumnDialog::check() {
     if (t.picks()) for (auto& r : rows_) if (const std::string n = cells::lower(trim(r.name)); !n.empty()) { if (std::find(names.begin(), names.end(), n) != names.end()) bad = tr("Two options are called %1. Give one of them another name.").arg(qs(trim(r.name))); names.push_back(n); }
     if (t.kind == Kind::Lookup && !via_->count()) bad = tr("This sheet has no link column yet. Make one first, with the type Link to another sheet.");
     else if (t.kind == Kind::Lookup && (t.via < 0 || t.show < 0)) bad = tr("Choose a link column and the column to show.");
+    if (t.kind == Kind::Encrypted && had_.kind != t.kind) bad = qs(wb_.whyNotEncrypt(sheet_, col_));
+    bool wait = false;  // for a password
+    if (const Ask ask = asks(); bad.isEmpty() && ask != Ask::Nothing) {
+        const QString a = password_->text(), b = again_->text();
+        if (ask == Ask::New && !a.isEmpty() && a.size() < kShortestPassword) bad = tr("The password needs at least %1 characters.").arg(kShortestPassword);
+        else if (ask == Ask::New && !b.isEmpty() && a != b) bad = tr("The two passwords aren't the same.");
+        wait = a.isEmpty() || (ask == Ask::New && a != b);
+    }
     if (bad.isEmpty()) bad = qs(t.badRules());
     if (const auto n = about().size(); bad.isEmpty() && n > kMaxAbout) bad = tr("The description is %1 characters too long.").arg(n - kMaxAbout);
-    save_->setEnabled(bad.isEmpty());
+    save_->setEnabled(bad.isEmpty() && !wait);
+    if (asks() != Ask::Nothing && had_.kind == Kind::Encrypted) { note_->setText(bad); note_->setVisible(!bad.isEmpty()); fit(false); return; }  // what the cells hold isn't known yet
     if (t.numeric()) {
         for (int i = 0; i < 4; ++i) {
             ColumnType q = t;

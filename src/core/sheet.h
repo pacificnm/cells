@@ -141,6 +141,7 @@ public:
     // Calls fn(r, c, before, after) for cells that differ.
     static void diff(const Sheet& a, const Sheet& b, const std::function<void(int, int, const Cell&, const Cell&)>& fn);
     bool sameLayout(const Sheet& o) const;
+    bool newLocks(const Sheet& before) const;  // whether a column became encrypted, or got another password
     // Moves cells, sizes and styles; not references. `ids`: for lines that come back, or else they are new.
     void shift(bool rows, int at, int count, const std::vector<Axis::Run>* ids = nullptr);
     void dropRows(const std::vector<std::pair<int, int>>& blocks);  // the same as shift() for each, from the bottom up: first row, count

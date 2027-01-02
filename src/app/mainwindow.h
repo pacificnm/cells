@@ -125,6 +125,7 @@ private:
     void tick(int r, int c);
     void goToRow(int sheet, int row);  // in its primary column
     void openLink(int r, int c);
+    void toggleLock();  // encrypted columns
     void addLookups(int link);  // asks which columns of the linked sheet to show beside it
     void lookupHint(int sheet, int c);
     // Runs one undoable change, then redraws.

@@ -483,6 +483,14 @@ void Workbook::apply(const Delta& d, How how, int* lost) {
 }
 
 Workbook::Step Workbook::finish() {
+    sealPlain();
+    bool locks = false;
+    for (auto& [id, snap] : step_.sheets) if (const auto i = sheets_.find(id); i != sheets_.end() && snap.before && i->second->newLocks(*snap.before)) {
+        locks = true;
+        const auto &was = snap.before->colType, &now = i->second->colType;
+        const auto sealed = [](const auto& m, int c) { const auto t = m.find(c); return t != m.end() && t->second.kind == Kind::Encrypted; };
+        i->second->view.remap([&](int c) { return sealed(now, c) && !sealed(was, c) ? -1 : c; });  // filters can have texts from it
+    }
     clearLookups();
     fillRowColumns();
     depth_ = 0;
@@ -501,6 +509,7 @@ Workbook::Step Workbook::finish() {
     s.reportsAfter = reports_;
     s.axesAfter = axes();
     save();
+    if (locks) { undo_.clear(); redo_.clear(); }
     return s;
 }
 static bool nothing(const Delta& d) {
@@ -905,7 +914,7 @@ std::string shortName(const std::string& s) {
     if (n.size() > 100) { n.resize(100); while (!n.empty() && (n.back() & 0xC0) == 0x80) n.pop_back(); if (!n.empty() && (n.back() & 0x80)) n.pop_back(); }
     return n.empty() ? "Someone" : n;
 }
-constexpr int kProtocol = 2, kSheetIds = 20;
+constexpr int kProtocol = 3, kSheetIds = 20;
 }  // namespace
 
 ShareHost::ShareHost(Workbook& wb) : wb_(wb), session_(randomName()) {

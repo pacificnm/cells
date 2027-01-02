@@ -75,6 +75,8 @@ inline const QHash<QString, QString>& iconPaths() {
         {"kcreatedby", R"(<circle cx="10" cy="8" r="3.500"/><path d="M3.500 20c0-4 2.800-6.500 6.500-6.500 1.300 0 2.500.3 3.500.9M18 14v6M15 17h6"/>)"},
         {"kmodified", R"(<circle cx="12" cy="12" r="8"/><path d="M12 7.500V12l3 2"/>)"},
         {"kmodifiedby", R"(<circle cx="10" cy="8" r="3.500"/><path d="M3.500 20c0-4 2.800-6.500 6.500-6.500 1 0 1.900.2 2.700.5M14 20l.5-2.500L19 13l2 2-4.500 4.500z"/>)"},
+        {"klock", R"(<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3M12 14.500v2"/>)"},
+        {"kunlock", R"(<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.700-1.500M12 14.500v2"/>)"},
         {"klookup", R"(<path d="M4 6h9M4 11h5M4 16h5"/><circle cx="15" cy="14" r="4"/><path d="m18 17 3 3"/>)"},
         {"krows", R"(<rect x="3" y="5" width="8" height="14" rx="1.500"/><path d="M3 10h8M14 12h7M18 9l3 3-3 3"/>)"},
         {"overview", R"(<path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M10 20v-6h4v6"/>)"},

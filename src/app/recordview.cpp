@@ -13,6 +13,7 @@
 #include "format.h"
 #include "formview.h"
 #include "parts.h"
+#include "passworddialog.h"
 #include "richtext.h"
 
 using namespace cells;
@@ -152,7 +153,7 @@ QWidget* RecordView::field(int col, int item, bool heading, bool side) {
         if (f.edits && plain) w = editor(f, true);
         else {
             auto* l = words({}, "recordTitle");
-            f.load = [this, l, col] { const std::string n = trim(wb_->display(sheet_, row_, col)); l->setText(n.empty() ? tr("No name") : qs(n)); };
+            f.load = [this, l, col] { const std::string n = trim(wb_->reveal(sheet_, row_, col)); l->setText(n.empty() ? tr("No name") : qs(n)); };
             w = l;
         }
         c->addWidget(w);
@@ -305,7 +306,7 @@ QWidget* RecordView::reader(Field& f) {
     f.load = [this, l, col, t] {
         const Cell& x = wb_->sheet(sheet_)->at(row_, col);
         bool red = false;
-        const std::string s = wb_->display(sheet_, row_, col, &red);
+        const std::string s = wb_->reveal(sheet_, row_, col, &red);
         const std::string link = linkOf(t.kind, s);
         const bool empty = trim(s).empty() && t.kind != Kind::Checkbox;
         if (x.rich) {
@@ -373,8 +374,8 @@ QWidget* RecordView::editor(Field& f, bool heading) {
     named(e);
     if (heading) { e->setObjectName("recordTitle"); e->setPlaceholderText(tr("No name")); }
     const QPointer<FieldLine> at = e;
-    e->typed = [this, col] { return wb_ ? qs(wb_->inputText(sheet_, row_, col)) : QString(); };
-    e->shown = [this, col] { return wb_ ? qs(wb_->display(sheet_, row_, col)) : QString(); };
+    e->typed = [this, col] { return wb_ ? qs(wb_->editable(sheet_, row_, col)) : QString(); };
+    e->shown = [this, col] { return wb_ ? qs(wb_->reveal(sheet_, row_, col)) : QString(); };
     f.give = e->give = [this, at, col] {
         if (!wb_ || !at || !at->isModified()) return;
         at->setModified(false);
@@ -382,6 +383,19 @@ QWidget* RecordView::editor(Field& f, bool heading) {
     };
     connect(e, &QLineEdit::returnPressed, this, [at] { at->give(); if (at) { at->setText(at->typed()); at->selectAll(); } });
     f.load = [this, at] { if (at) at->load(); };
+    if (t.kind == Kind::Encrypted) {
+        auto* all = new QWidget;
+        auto* row = new QHBoxLayout(all);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(4);
+        row->addWidget(e, 1);
+        auto* b = small("klock", tr("Enter the password to read and change this"));
+        b->setObjectName(QString("unlock%1").arg(col));
+        connect(b, &QToolButton::clicked, this, [this] { askPassword(window(), wb_); }, Qt::QueuedConnection);
+        f.load = [this, at, b, col] { if (!at || !wb_) return; const bool open = wb_->canOpen(sheet_, col); if (!open) at->setModified(false); at->setReadOnly(!open); b->setVisible(!open); at->load(); };
+        row->addWidget(b);
+        return all;
+    }
     const bool opens = t.kind == Kind::Email || t.kind == Kind::Url;
     if (heading || (t.kind != Kind::Date && !opens)) return e;
     auto* all = new QWidget;

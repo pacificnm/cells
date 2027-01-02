@@ -697,11 +697,12 @@ QFont GridView::fontFor(const Style& s) const {
 void GridView::drawCell(QPainter& p, const Cell& x, int r, int c, const QRect& box, int room) {
     const Style& st = wb_->styleAt(sheet_, r, c);
     bool red = false;
-    QString t = qs(wb_->display(sheet_, r, c, &red));
+    QString t = qs(wb_->reveal(sheet_, r, c, &red));
     if (t.isEmpty() || box.width() <= 0 || box.height() <= 0) return;  // a hidden row or column
     const Theme& th = Theme::current();
     p.setFont(fontFor(st));
-    p.setPen(st.color >= 0 ? QColor(QRgb(st.color)) : red || x.value.isError() ? th.neg : sh()->filledCol(c) && !sh()->lookupCol(c) ? th.mute : th.ink);
+    const bool shut = cells::isSealed(x.value) && t == cells::kMask;
+    p.setPen(shut ? th.mute : st.color >= 0 ? QColor(QRgb(st.color)) : red || x.value.isError() ? th.neg : sh()->filledCol(c) && !sh()->lookupCol(c) ? th.mute : th.ink);
     int h = st.align;
     if (!h) h = x.value.isNumber() ? 3 : x.value.isBool() || x.value.isError() ? 2 : 1;
     const int v = st.valign == 1 ? Qt::AlignTop : st.valign == 2 ? Qt::AlignBottom : Qt::AlignVCenter;
@@ -746,7 +747,7 @@ QRect GridView::cellButton() const {
     const Cell& x = s->at(cur_.y(), cur_.x());
     if (!t || x.formula || x.spilled || s->filledCol(cur_.x())) { if (!t || (t->kind != cells::Kind::Email && t->kind != cells::Kind::Url)) return {}; }
     using cells::Kind;
-    if (t->kind == Kind::Any || t->kind == Kind::Checkbox || t->kind == Kind::Phone || t->kind == Kind::Text || t->numeric()) return {};
+    if (t->kind == Kind::Any || t->kind == Kind::Checkbox || t->kind == Kind::Phone || t->kind == Kind::Text || t->kind == Kind::Encrypted || t->numeric()) return {};
     if ((t->kind == Kind::Email || t->kind == Kind::Url) && (!x.value.isText() || cells::linkOf(t->kind, x.value.str()).empty())) return {};
     const QRect q = cellRect(cur_.y(), cur_.x());
     const int z = std::min(int(20 * zoom_), q.height() - 6);
@@ -839,7 +840,7 @@ bool GridView::drawTyped(QPainter& p, const Cell& x, const cells::ColumnType& t,
     }
     if (t.kind == Kind::Date && r == cur_.y() && c == cur_.x()) if (const QRect b = cellButton(); !b.isEmpty()) {  // beside its button, if there is room
         const QRect left(box.topLeft(), QPoint(b.left() - 1, box.bottom()));
-        if (QFontMetrics(fontFor(st)).horizontalAdvance(qs(wb_->display(sheet_, r, c))) <= left.width() - 4) { drawCell(p, x, r, c, left, 0); return true; }
+        if (QFontMetrics(fontFor(st)).horizontalAdvance(qs(wb_->reveal(sheet_, r, c))) <= left.width() - 4) { drawCell(p, x, r, c, left, 0); return true; }
         return false;
     }
     QFont f = fontFor(st);
@@ -1112,7 +1113,7 @@ void GridView::paintEvent(QPaintEvent*) {
                     if (i.isEmpty()) continue;
                     const bool all = wholeC && on;
                     p.setOpacity(all ? 1 : 0.8);
-                    QPixmap px = icon(i == typeIcon(k) ? kindIcon(s->colType.at(k).kind) : QString(i == primaryIcon(k) ? "key" : "info")).pixmap(i.size(), p.device()->devicePixelRatioF(), QIcon::Normal, on ? QIcon::On : QIcon::Off);
+                    QPixmap px = icon(i == typeIcon(k) ? (s->colType.at(k).kind == cells::Kind::Encrypted && wb_->canOpen(sheet_, k) ? QString("kunlock") : kindIcon(s->colType.at(k).kind)) : QString(i == primaryIcon(k) ? "key" : "info")).pixmap(i.size(), p.device()->devicePixelRatioF(), QIcon::Normal, on ? QIcon::On : QIcon::Off);
                     if (all) { QPainter q(&px); q.setCompositionMode(QPainter::CompositionMode_SourceIn); q.fillRect(px.rect(), th.accInk); }
                     p.drawPixmap(i, px);
                     p.setOpacity(1);
@@ -1511,7 +1512,7 @@ void GridView::mouseDoubleClickEvent(QMouseEvent* e) {
     if (pencil_ != NoPencil) { mousePressEvent(e); return; }
     if (tickRect(cur_.y(), cur_.x()).adjusted(-3, -3, 3, 3).contains(pt)) { emit ticked(cur_.y(), cur_.x()); return; }  // the second of two quick clicks
     if (cellButton().contains(pt)) return;
-    emit editRequested(qs(wb_->inputText(sheet_, cur_.y(), cur_.x())), false);
+    emit editRequested(qs(wb_->editable(sheet_, cur_.y(), cur_.x())), false);
 }
 void GridView::contextMenuEvent(QContextMenuEvent* e) {
     if (editing_) return;
@@ -1571,7 +1572,8 @@ bool GridView::viewportEvent(QEvent* e) {
         else if (const auto* t = wb_->lookAt(sheet_, r, c); t && h->pos().x() >= headW() && h->pos().y() >= headH() && !arr_.groupAt(lineAt(h->pos().y())) && !v.isBlank()) {
             using cells::Kind;
             QString tip;
-            if (!t->fits(v)) tip = sh()->lookupCol(c) ? qs(v.isText() ? v.str() : std::string()).left(600) : qs(wb_->wrongAt(sheet_, r, c).value_or(std::string()));
+            if (cells::isSealed(v)) tip = wb_->reveal(sheet_, r, c) == cells::kMask ? tr("Encrypted. Double-click to enter the password") : qs(wb_->reveal(sheet_, r, c)).left(600);
+            else if (!t->fits(v)) tip = sh()->lookupCol(c) ? qs(v.isText() ? v.str() : std::string()).left(600) : qs(wb_->wrongAt(sheet_, r, c).value_or(std::string()));
             else if (t->kind == Kind::Email || t->kind == Kind::Url) tip = tr("%1\nCtrl+click to open").arg(qs(v.str()));
             else if (t->kind == Kind::Link) {
                 const QString sheet = qs(wb_->sheetName(t->target));
@@ -1643,7 +1645,7 @@ void GridView::keyPressEvent(QKeyEvent* e) {
             return;
         }
         case Qt::Key_Delete: case Qt::Key_Backspace: emit clearRequested(); return;
-        case Qt::Key_F2: emit editRequested(qs(wb_->inputText(sheet_, cur_.y(), cur_.x())), false); return;
+        case Qt::Key_F2: emit editRequested(qs(wb_->editable(sheet_, cur_.y(), cur_.x())), false); return;
         case Qt::Key_Escape: march_.clear(); viewport()->update(); emit escaped(); return;
         default: break;
     }
@@ -1761,7 +1763,7 @@ void GridView::autoFit(bool rows, int from, int to, bool growOnly) {
         if (x.value.isBlank()) return;
         const Style& st = wb_->styleAt(sheet_, r, c);
         const QFontMetrics fm(fontFor(st));
-        const QString t = qs(wb_->display(sheet_, r, c));
+        const QString t = qs(wb_->reveal(sheet_, r, c));
         int& n = need[rows ? r : c];
         if (const auto* type = wb_->lookAt(sheet_, r, c); type && (x.value.isText() || type->kind == cells::Kind::Link) && !x.value.isError()) {
             const int width = cols_.size(c);

@@ -37,6 +37,7 @@
 #include "aipanel.h"
 #include "boardfilter.h"
 #include "celleditors.h"
+#include "columndialog.h"
 #include "fakeai.h"
 #include "formview.h"
 #include "functionspanel.h"
@@ -47,6 +48,7 @@
 #include "mainwindow.h"
 #include "recordview.h"
 #include "parts.h"
+#include "passworddialog.h"
 #include "profiledialog.h"
 #include "richtext.h"
 #include "sheetsync.h"
@@ -215,6 +217,22 @@ class UiTests : public QObject {
     }
     void answer(const QString& button) { QTimer::singleShot(100, this, [button] { auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if (!m) return; for (auto* b : m->buttons()) if (b->text() == button) { b->click(); return; } }); }
     void dialogShot(QWidget* d, const QString& n) { if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) { QTest::qWait(60); d->grab().save(s + "/" + n + ".png"); } }
+
+    // The next password window: types this in it. An empty text closes it
+    void password(const QString& t, int times = 1) {
+        QTimer::singleShot(120, w, [=, this] {
+            auto* d = qobject_cast<PasswordDialog*>(QApplication::activeModalWidget());
+            if (!d) { qWarning("no password window came"); return; }
+            ++asked;
+            if (t.isEmpty()) { d->reject(); return; }
+            auto* e = d->findChild<QLineEdit*>("passwordNow");
+            for (int i = 1; i < times; ++i) { e->setText("not the password"); d->findChild<QPushButton*>("passwordOk")->click(); if (!d->isVisible() || e->selectedText().isEmpty()) qWarning("a wrong password was taken"); }
+            if (times > 1) dialogShot(d, "encrypted-unlock");
+            e->setText(t);
+            d->findChild<QPushButton*>("passwordOk")->click();
+        });
+    }
+    int asked = 0;
 
 private slots:
     void init() {
@@ -2421,6 +2439,73 @@ private slots:
         }
         QApplication::setFont(was);
     }
+    void encryptedColumn() {
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        const QString mask = QString::fromUtf8(kMask);
+        asked = 0;
+        b.begin();
+        const char* rows[][4] = {{"Router", "admin", "blue-Heron-52", "Hall closet"}, {"Alarm panel", "owner", "7391", "Front door"}, {"Backup drive", "", "maple tree lane 8", "Desk drawer"}};
+        for (int c = 0; c < 4; ++c) { b.setColumnTitle(s, c, std::array{"Account", "User", "Secret", "Place"}[c]); for (int r = 0; r < 3; ++r) if (*rows[r][c]) b.setInput(s, r, c, rows[r][c]); }
+        b.commit();
+        g()->refresh();
+        const auto shownIn = [&](int r, int c) { return qs(b.reveal(s, r, c)); };
+        // The first one asks for a new password, twice
+        w->editColumn(2); settle();
+        auto* d = w->findChild<ColumnDialog*>("columnDialog");
+        QVERIFY(d);
+        auto* kind = d->findChild<QComboBox*>("columnKind");
+        const auto choose = [&](ColumnDialog* x, Kind k) { auto* box = x->findChild<QComboBox*>("columnKind"); box->setCurrentIndex(box->findData(int(k))); };
+        auto* save = d->findChild<QPushButton*>("columnSave");
+        if (!save) for (auto* x : d->findChildren<QPushButton*>()) if (x->isDefault()) save = x;
+        QVERIFY(save);
+        choose(d, Kind::Encrypted);
+        QCOMPARE(kind->currentText(), QString("Encrypted"));
+        auto *one = d->findChild<QLineEdit*>("columnPassword"), *two = d->findChild<QLineEdit*>("columnPasswordAgain");
+        QVERIFY(one->isVisible() && two->isVisible() && !save->isEnabled()); QCOMPARE(one->echoMode(), QLineEdit::Password);
+        QTest::keyClicks(one, "short"); QVERIFY(!save->isEnabled()); one->clear(); QTest::keyClicks(one, "garden gate 9"); QVERIFY(!save->isEnabled()); QTest::keyClicks(two, "garden gate 8"); QVERIFY(!save->isEnabled()); two->clear(); QTest::keyClicks(two, "garden gate 9"); QVERIFY(save->isEnabled());
+        dialogShot(d, "encrypted-column");
+        save->click(); settle();
+        QCOMPARE(shown(0, 2), mask); QCOMPARE(shownIn(0, 2), QString("blue-Heron-52")); QVERIFY(!b.locked());
+        w->goTo("C1"); shot("encrypted-open");
+        w->copy(false); QCOMPARE(QApplication::clipboard()->text(), QString("blue-Heron-52"));
+        put("C4", "=not a formula"); QCOMPARE(shownIn(3, 2), QString("=not a formula")); w->goTo("C4"); QTest::keyClick(g(), Qt::Key_Delete); QVERIFY(b.valueAt(s, 3, 2).isBlank());
+        // Locked from the Data menu
+        QVERIFY(w->findChild<QAction*>("lockColumns")); w->findChild<QAction*>("lockColumns")->trigger();
+        QVERIFY(b.locked()); QCOMPARE(shownIn(0, 2), mask); w->goTo("C1"); shot("encrypted-locked"); w->copy(false); QCOMPARE(QApplication::clipboard()->text(), mask);
+        // Typing asks for it. Giving up changes nothing
+        password(""); w->goTo("C2"); QTest::keyClick(g(), Qt::Key_F2); QTest::qWait(250); QCOMPARE(asked, 1); QVERIFY(!g()->editing()); QVERIFY(b.locked());
+        password("garden gate 9", 2); QTest::keyClick(g(), Qt::Key_F2); QTRY_VERIFY_WITH_TIMEOUT(g()->editing(), 15000); QCOMPARE(asked, 2); QCOMPARE(shownIn(1, 2), QString("7391"));
+        w->activateWindow(); QVERIFY(QTest::qWaitForWindowActive(w)); QTRY_VERIFY(QApplication::focusWidget()); QVERIFY(QApplication::focusWidget() != g()); QVERIFY(g()->editing());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_End); type("x"); QCOMPARE(shownIn(1, 2), QString("7391x")); b.undo(); QCOMPARE(shownIn(1, 2), QString("7391"));
+        // Pasting into it
+        b.lock(); QApplication::clipboard()->setText("a1\nb2"); password(""); w->goTo("C5"); w->paste(false); QVERIFY(b.valueAt(s, 4, 2).isBlank());
+        password("garden gate 9"); w->paste(false); QCOMPARE(shownIn(5, 2), QString("b2")); QCOMPARE(asked, 4); QVERIFY(isSealed(b.valueAt(s, 5, 2)));
+        // The assistant never sees it, and can't change the type
+        { AiTools t; t.wb = &b; t.sheet = w->assistant()->sheet; t.change = w->assistant()->change; bool bad = false;
+          const auto run = [&](const char* n, const char* a) { return t.run(n, QJsonDocument::fromJson(a).object(), &bad); };
+          QString r = run("read_cells", R"j({"range":"A1:D3"})j"); QVERIFY2(r.contains("(encrypted)") && r.contains("Router") && !r.contains("Heron"), qPrintable(r));
+          r = run("find_cells", R"j({"text":"Heron"})j"); QVERIFY2(!r.contains("!C"), qPrintable(r)); r = run("describe_workbook", "{}"); QVERIFY2(!r.contains("Heron") && !r.contains("cells-"), qPrintable(r));
+          run("set_column", R"j({"column":"C","type":"any"})j"); QVERIFY(bad); bad = false; run("set_column", R"j({"column":"D","type":"encrypted"})j"); QVERIFY(bad); QVERIFY(b.sheet(s)->colType.at(2).kind == Kind::Encrypted && !b.sheet(s)->colType.count(3)); }
+        // A second column takes the same password
+        w->editColumn(3); settle(); d = w->findChild<ColumnDialog*>("columnDialog"); choose(d, Kind::Encrypted); QVERIFY(!d->findChild<QLineEdit*>("columnPassword")->isVisible()); d->accept(); settle(); QCOMPARE(shownIn(0, 3), QString("Hall closet")); QCOMPARE(b.sheet(s)->colType.at(3).format, b.sheet(s)->colType.at(2).format);
+        // Changing the password
+        { bool ran = false; QTimer::singleShot(150, w, [&] { auto* p = qobject_cast<PasswordDialog*>(QApplication::activeModalWidget()); if (!p) return; ran = true; p->findChild<QLineEdit*>("passwordNow")->setText("garden gate 9"); auto* n = p->findChild<QLineEdit*>("passwordNext"); QTest::keyClicks(n, "harbor light 3"); QTest::keyClicks(p->findChild<QLineEdit*>("passwordAgain"), "harbor light 3"); dialogShot(p, "encrypted-change"); p->findChild<QPushButton*>("passwordOk")->click(); if (p->isVisible()) p->reject(); });
+          w->findChild<QAction*>("changePassword")->trigger(); QVERIFY(ran); }
+        b.lock(); QVERIFY(!b.unlock("garden gate 9")); QVERIFY(b.locked());
+        // Readable again: the window asks for the password, and a wrong one doesn't close it
+        w->editColumn(3); settle(); d = w->findChild<ColumnDialog*>("columnDialog"); choose(d, Kind::Text); one = d->findChild<QLineEdit*>("columnPassword"); QVERIFY(one->isVisible() && !d->findChild<QLineEdit*>("columnPasswordAgain")->isVisible());
+        QTest::keyClicks(one, "garden gate 9"); d->accept(); QVERIFY(d->isVisible()); one->clear(); QTest::keyClicks(one, "harbor light 3"); d->accept(); settle(); QCOMPARE(shown(0, 3), QString("Hall closet")); QCOMPARE(shown(0, 2), mask);
+        // A form asks when it is sent
+        b.lock(); QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->formButton().center()); QVERIFY(formNow()); settle();
+        inForm<QLineEdit>("answer0")->setText("Safe"); emit inForm<QLineEdit>("answer0")->textEdited("Safe"); QTest::keyClicks(inForm<QLineEdit>("answer2"), "left 12 right 30");
+        const int rowsWere = b.sheet(s)->used().r1; password(""); QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton); QCOMPARE(b.sheet(s)->used().r1, rowsWere);
+        password("harbor light 3"); QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton); settle(); QCOMPARE(b.sheet(s)->used().r1, rowsWere + 1); QCOMPARE(shownIn(rowsWere + 1, 2), QString("left 12 right 30"));
+        // A record on a page: readable only when open
+        { RecordView r([](const std::function<void()>& fn) { fn(); return true; }); PageItem i; i.col = 2; b.lock(); r.open(&b, s, 0, {i}, true); r.resize(500, 200); r.show(); settle(); auto* open = r.findChild<QToolButton*>("unlock2"); QVERIFY(open && open->isVisible()); auto* e = r.findChild<QWidget*>("field2"); QVERIFY(e);
+          QVERIFY(b.unlock("harbor light 3")); r.sync(); settle(); QVERIFY(!open->isVisible()); }
+    }
+
     void columnWindowFits() {
         QApplication::clipboard()->setText("Pay From\tDue\nAccount 1\tsoon\nAccount 2\tlater");
         w->goTo("A1"); w->paste(false);

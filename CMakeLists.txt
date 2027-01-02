@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(cells VERSION 0.31.0 LANGUAGES C CXX)
+project(cells VERSION 0.32.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,14 +35,23 @@ endif()
 find_package(SQLite3 3.37 REQUIRED)
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)  # unpacks Excel workbooks
+find_path(SODIUM_INCLUDE_DIR sodium.h)  # encrypted columns, and sharing
+find_library(SODIUM_LIBRARY NAMES sodium libsodium)
+if(NOT SODIUM_INCLUDE_DIR OR NOT SODIUM_LIBRARY)
+  message(FATAL_ERROR "Cells needs libsodium.\n"
+    "  Debian and Ubuntu: sudo apt install libsodium-dev\n"
+    "  Mac: brew install libsodium\n"
+    "  Windows: vcpkg install libsodium")
+endif()
 
 add_library(cells_core STATIC
-  src/core/value.cpp src/core/formula.cpp src/core/format.cpp src/core/sheet.cpp
+  src/core/value.cpp src/core/vault.cpp src/core/formula.cpp src/core/format.cpp src/core/sheet.cpp
   src/core/eval.cpp src/core/script.cpp src/core/storage.cpp src/core/workbook.cpp src/core/arrange.cpp src/core/coltype.cpp src/core/form.cpp src/core/chart.cpp src/core/keys.cpp src/core/report.cpp src/core/interface.cpp src/core/profile.cpp src/core/sync.cpp src/core/sharing.cpp
   src/core/fn_math.cpp src/core/fn_statistics.cpp src/core/fn_text.cpp src/core/fn_dates.cpp src/core/fn_lookup.cpp
   src/core/fn_money.cpp src/core/fn_engineering.cpp src/core/zip.cpp src/core/xlsx.cpp)
 target_include_directories(cells_core PUBLIC src/core)
-target_link_libraries(cells_core PUBLIC cells_quickjs SQLite::SQLite3 Threads::Threads ZLIB::ZLIB)
+target_include_directories(cells_core SYSTEM PUBLIC ${SODIUM_INCLUDE_DIR})
+target_link_libraries(cells_core PUBLIC cells_quickjs SQLite::SQLite3 Threads::Threads ZLIB::ZLIB ${SODIUM_LIBRARY})
 if(MSVC)
   target_compile_options(cells_core PUBLIC /utf-8 PRIVATE /W4 /wd4244 /wd4267 /wd4996)  # /utf-8 also for what uses it, such as the tests
 else()

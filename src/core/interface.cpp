@@ -227,7 +227,7 @@ std::vector<int> pageRows(const Workbook& wb, const Page& p, const std::string& 
         const ColumnType* t = wb.lookType(p.sheet, p.sortCol);
         std::vector<std::pair<Value, int>> keys;
         keys.reserve(rows.size());
-        for (int r : rows) { const Value& v = s->at(r, p.sortCol).value; keys.emplace_back(t ? t->order(v) : v, r); }
+        for (int r : rows) { const Value& v = heldAt(*s, r, p.sortCol); keys.emplace_back(t ? t->order(v) : v, r); }
         std::stable_sort(keys.begin(), keys.end(), [&](auto& a, auto& b) {
             if (a.first.isBlank() || b.first.isBlank()) return !a.first.isBlank() && b.first.isBlank();  // blanks last, either way
             const int d = compareValues(a.first, b.first);
@@ -287,7 +287,7 @@ void setField(Workbook& wb, int id, int row, int col, const Answer& a) {
         x.value = a.text.empty() ? Value() : Value::text(a.text);
         x.rich = a.rich.empty() ? nullptr : std::make_shared<const std::string>(a.rich);
         wb.setCell(id, row, col, x);
-    } else wb.setInput(id, row, col, !a.text.empty() && a.text[0] == '=' ? "'" + a.text : a.text);
+    } else wb.setInput(id, row, col, !a.text.empty() && a.text[0] == '=' && !(t && t->kind == Kind::Encrypted) ? "'" + a.text : a.text);
 }
 
 }  // namespace cells

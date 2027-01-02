@@ -34,6 +34,12 @@ const std::vector<OpName>& opsFor(ColumnKind k) {
     static const std::vector<OpName> yes = {{Match::Is, "is"}, {Match::Empty, "is empty"}, {Match::NotEmpty, "is not empty"}};
     return k == ColumnKind::Number ? number : k == ColumnKind::Date ? date : k == ColumnKind::Bool ? yes : text;
 }
+// Nothing in an encrypted column can be compared, and a value to compare with would be readable in the file
+static const std::vector<OpName>& opsAt(const Workbook& wb, int sheet, int col) {
+    static const std::vector<OpName> sealed = {{Match::NotEmpty, QT_TRANSLATE_NOOP("ViewPanel", "is not empty")}, {Match::Empty, QT_TRANSLATE_NOOP("ViewPanel", "is empty")}};
+    const auto* t = wb.lookType(sheet, col);
+    return t && t->kind == Kind::Encrypted ? sealed : opsFor(columnKind(wb, sheet, col));
+}
 QString opText(Match m, ColumnKind k) {
     for (auto kind : {k, ColumnKind::Date, ColumnKind::Number, ColumnKind::Text}) for (auto& o : opsFor(kind)) if (o.op == m) return QCoreApplication::translate("ViewPanel", o.text);
     return {};
@@ -152,7 +158,7 @@ void ViewPanel::addCondition(int set) {
     flush();
     auto& l = list(set);
     const int c = l.empty() ? firstColumn() : l.back().col;
-    l.push_back({c, opsFor(columnKind(*wb_, sheet_, c)).front().op, {}});
+    l.push_back({c, opsAt(*wb_, sheet_, c).front().op, {}});
     focus_ = QString("value%1.%2").arg(set).arg(l.size() - 1);
     apply(true);
 }
@@ -226,7 +232,7 @@ void ViewPanel::addRow(QVBoxLayout* to, int set, int i) {
         flush();
         Condition& x = list(set)[i];
         if (x.col == col) return;
-        const auto& ops = opsFor(columnKind(*wb_, sheet_, col));
+        const auto& ops = opsAt(*wb_, sheet_, col);
         x.col = col;
         x.value.clear();
         if (std::none_of(ops.begin(), ops.end(), [&](auto& o) { return o.op == x.op; })) x.op = ops.front().op;
@@ -235,7 +241,7 @@ void ViewPanel::addRow(QVBoxLayout* to, int set, int i) {
     auto* op = new QComboBox;
     op->setObjectName("op" + id);
     op->setAccessibleName(tr("How to compare"));
-    for (auto& o : opsFor(kind)) op->addItem(QCoreApplication::translate("ViewPanel", o.text), int(o.op));
+    for (auto& o : opsAt(*wb_, sheet_, c.col)) op->addItem(QCoreApplication::translate("ViewPanel", o.text), int(o.op));
     if (op->findData(int(c.op)) < 0) op->addItem(opText(c.op, kind), int(c.op));
     op->setCurrentIndex(op->findData(int(c.op)));
     op->setMaxVisibleItems(12);

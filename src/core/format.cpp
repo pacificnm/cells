@@ -1,5 +1,7 @@
 #include "format.h"
 
+#include "vault.h"
+
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -356,7 +358,7 @@ static bool condition(const std::string& s, double n, bool& holds, bool& negativ
 
 std::string formatValue(const Value& v, const std::string& fmt, bool* red) {
     if (red) *red = false;
-    if (v.isBlank() || v.isBool() || v.isError()) return valueToText(v);
+    if (v.isBlank() || v.isBool() || v.isError() || isSealed(v)) return valueToText(v);
     const bool gen = fmt.empty() || lower(fmt) == "general" || fmt == "@";
     if (v.isText()) {
         if (gen) return v.str();
@@ -528,7 +530,7 @@ std::string editText(const Value& v, const std::string& fmt) {
         std::snprintf(b, sizeof b, "%.17g", v.num());
         return b;
     }
-    if (v.isText() && fmt != "@") {
+    if (v.isText() && fmt != "@" && !isSealed(v)) {
         // Text that would be read as something else keeps its apostrophe.
         const Input i = parseInput(v.str());
         if (!i.value.isText() || v.str()[0] == '\'' || v.str()[0] == '=') return "'" + v.str();

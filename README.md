@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.31.
+kept in one SQLite file. Version 0.32.
 
 ## What works
 
@@ -13,6 +13,7 @@ kept in one SQLite file. Version 0.31.
   checkboxes, phone numbers, email addresses, web addresses, currency, percentages, whole and decimal
   numbers, and links to the rows of another sheet
 - Lookup columns, which show other columns of the linked rows and follow every change
+- Encrypted columns, which can be read only after you enter their password
 - Created, Created By, Last Modified and Modified By in every sheet, filled in by Cells
 - Column titles of your own in place of the letters (double-click a column header). Row 1 is a row like any other, and
   any row of names can become the titles (right-click its number)
@@ -41,7 +42,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.31.0_amd64.deb
+    sudo apt install ./cells_0.32.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -51,7 +52,7 @@ leaves your workbooks and your profile alone. To make the package yourself, buil
 ## Build and run
 
 You need CMake 3.21, a C++20 compiler, Qt 6.4 or later (Widgets, Network, Svg and WebSockets), SQLite 3.37
-or later, zlib and libsodium. Without WebSockets and libsodium, add `-DCELLS_SHARING=OFF`: Cells then has no Share and Join. QtKeychain is optional: without it, API keys are forgotten when Cells closes. CMake downloads QuickJS-ng, which runs the JavaScript functions.
+or later, zlib and libsodium. Without WebSockets, add `-DCELLS_SHARING=OFF`: Cells then has no Share and Join. QtKeychain is optional: without it, API keys are forgotten when Cells closes. CMake downloads QuickJS-ng, which runs the JavaScript functions.
 
 **Linux (Ubuntu 24.04)**: built and tested here.
 
@@ -229,6 +230,7 @@ a gray tag in a select. The column can go back to **Anything** at any time.
 - **Link to another sheet**: choose rows of another sheet by the name in its primary column. A new name adds a row there. Ctrl+click a link to go to its row. When a name changes in that sheet, the links change with it.
   If that sheet has a filter on, only the rows it shows can be chosen. Links that were already made stay.
 - **Lookup**: shows another column of the linked rows. See below.
+- **Encrypted**: text that can be read only after you enter a password. See below.
 
 Every sheet has a **primary column**, marked with a key: the first one, until you right-click another column header and
 choose **Make this the primary column**. If two rows have the same name, links go to the first. A name worked out by a
@@ -248,6 +250,28 @@ in the header's right-click menu move the selected columns by one place.
 The title, type, rules, description, width and formatting go along. Formulas, filters, groups, summaries, links, lookups,
 forms and pages keep using the same columns. Some formulas depend on the order itself: `=SUM(B:C)` can't follow a
 column that leaves the two, and `VLOOKUP` counts columns. Cells says how many answers changed, and Undo takes the move back.
+
+### Encrypted columns
+
+Right-click a column header, choose **Column type** and then **Encrypted**. The first time, you choose a password of at least 8
+characters, and it opens every encrypted column of the workbook. Cells makes the key from it and keeps neither: when the
+workbook is opened again its encrypted columns show dots, until you double-click a cell or choose **Data > Unlock encrypted
+columns** and enter the password. **Lock encrypted columns** hides them again before you close the workbook. **Change
+encryption password** is in the same menu.
+
+- **A forgotten password can't be recovered**, by you or anyone else.
+- The cells are encrypted in the file, in the undo history and in what is sent when you share the workbook. Other people who share
+  it need the password too, and have to have Cells 0.32 or later.
+- Formulas, lookups, sorting, groups, reports, search and the assistant never get what the cells say, also while you can read it.
+  Filters can only ask whether a cell is empty.
+- Encrypting a column clears the undo history and cleans the old text out of the file. It can't reach copies of the workbook you
+  made before, the Excel file the data came from, or what a disk still holds of files that were deleted or replaced.
+- While the columns are unlocked, the key and what is on screen are in the computer's memory, and what you copy is readable on the
+  clipboard.
+- Titles, which cells are empty, and about how long each text is can be seen without the password. Someone who can change the file
+  can't read or make up texts, but could swap or remove encrypted cells.
+- Cells before 0.32 doesn't open a workbook with encrypted columns.
+- The cells are encrypted with XChaCha20-Poly1305 and the key is made with Argon2id, both from libsodium.
 
 ### Lookup columns
 

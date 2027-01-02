@@ -1,5 +1,7 @@
 #include "arrange.h"
 
+#include "vault.h"
+
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -64,7 +66,7 @@ void View::setColor(int col, const std::string& label, int color) {
 const Value& heldAt(const Sheet& s, int r, int c) {
     static const Value no = Value::boolean(false);
     const Value& v = s.at(r, c).value;
-    if (!v.isBlank()) return v;
+    if (!v.isBlank()) return masked(v);
     const ColumnType* t = s.typeAt(r, c);
     return t && t->kind == Kind::Checkbox ? no : v;
 }

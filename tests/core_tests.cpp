@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <set>
 
@@ -1579,10 +1580,65 @@ static void syncSpeed() {
     for (int r = 49999; r >= 0; r -= 100) t.rows.erase(t.rows.begin() + r); go("500 rows gone");
 }
 
+static std::string readAll(const std::string& p) { std::ifstream f(p, std::ios::binary); return {std::istreambuf_iterator<char>(f), {}}; }
+static void encrypted() {
+    namespace fs = std::filesystem;
+    const std::string file = (fs::temp_directory_path() / "cells_encrypted.cells").string();
+    fs::remove(file);
+    const std::string pw = "correct horse \xC3\xA9", word = "Zanzibar-4417", mask = kMask;
+    std::string err, lock;
+    auto type = [](Kind k, std::string f = {}) { ColumnType t; t.kind = k; t.format = std::move(f); return t; };
+    int s = 0;
+    {
+        Workbook w; OK(w.create(file, &err)); s = w.addSheet("Staff");
+        w.setInput(s, 0, 0, "Ann"); w.setInput(s, 1, 0, "Ben"); w.setInput(s, 2, 0, "Cat");
+        w.setInput(s, 0, 1, word); w.setInput(s, 1, 1, "1234.5678901"); w.setInput(s, 2, 1, "=1+1"); w.setInput(s, 0, 2, "=B1&\"!\""); w.setInput(s, 1, 2, "=COUNTA(B1:B3)");
+        for (int r = 3; r < 400; ++r) w.setInput(s, r, 1, word + std::to_string(r));  // enough for pages that become free
+        Condition c; c.col = 1; c.op = Match::Is; c.value = word; View v = w.sheet(s)->view; v.conditions = {c}; w.setView(s, v);
+        OK(w.flush(&err)); OK(readAll(file).find(word) != std::string::npos);
+        // Nothing happens without a key
+        EQ(std::to_string(w.setColumnType(s, 1, type(Kind::Encrypted))), "-1"); EQ(w.display(s, 0, 1), word); OK(!w.encrypts()); OK(!w.locked());
+        lock = w.newLock(pw); OK(!lock.empty()); OK(lock.find(pw) == std::string::npos);
+        OK(w.setColumnType(s, 1, type(Kind::Encrypted, lock)) >= 0); OK(w.encrypts()); OK(!w.locked());
+        // On screen, and for everything else
+        EQ(w.reveal(s, 0, 1), word); EQ(w.editable(s, 1, 1), "1234.5678901"); EQ(w.reveal(s, 2, 1), "2"); EQ(w.display(s, 0, 1), mask); EQ(w.inputText(s, 0, 1), mask); EQ(w.display(s, 0, 2), "#VALUE!"); EQ(w.display(s, 1, 2), "3"); OK(isSealed(w.valueAt(s, 0, 1)));
+        OK(!(w.valueAt(s, 3, 1) == w.valueAt(s, 4, 1))); OK(!w.canUndo()); OK(w.sheet(s)->view.conditions.empty());
+        OK(w.flush(&err)); EQ(err, ""); OK(readAll(file).find(word) == std::string::npos); OK(readAll(file).find("1234.567") == std::string::npos); OK(readAll(file).find(pw) == std::string::npos);
+        // Typing, with what would be a formula kept as it is. The same again is not a change
+        OK(!w.setInput(s, 0, 1, "=secret")); EQ(w.reveal(s, 0, 1), "=secret"); const auto at = w.lastChange(); w.setInput(s, 0, 1, "=secret"); OK(w.lastChange() == at); w.undo(); EQ(w.reveal(s, 0, 1), word); w.redo(); EQ(w.reveal(s, 0, 1), "=secret");
+        w.setInput(s, 0, 1, mask); EQ(w.reveal(s, 0, 1), "=secret"); w.setInput(s, 1, 1, ""); OK(w.valueAt(s, 1, 1).isBlank()); w.undo();
+        // Locked: what is there can be cleared, but not read or written
+        w.lock(); OK(w.locked()); EQ(w.reveal(s, 0, 1), mask); EQ(w.editable(s, 0, 1), mask); { const auto e = w.setInput(s, 0, 1, "x"); EQ(e ? *e : "", Workbook::kLocked); }
+        EQ(std::to_string(w.setColumnType(s, 1, type(Kind::Any))), "-1"); OK(!w.unlock("wrong password")); OK(w.locked()); OK(w.unlock(pw)); EQ(w.reveal(s, 0, 1), "=secret");
+        OK(w.flush(&err)); OK(readAll(file).find("secret") == std::string::npos);
+    }
+    {   // Closed and opened again: locked
+        Workbook w; OK(w.open(file, &err)); EQ(err, ""); OK(w.locked()); EQ(w.reveal(s, 0, 1), mask); EQ(w.sheet(s)->colType.at(1).format, lock);
+        // A second column takes the same lock. A new password opens both, the old one neither
+        OK(w.unlock(pw)); w.setInput(s, 0, 3, "'0042"); OK(w.setColumnType(s, 3, type(Kind::Encrypted)) >= 0); EQ(w.sheet(s)->colType.at(3).format, lock);
+        OK(!w.changePassword("nope nope", "another one")); OK(w.changePassword(pw, "another one")); OK(!(w.sheet(s)->colType.at(1).format == lock)); EQ(w.reveal(s, 0, 1), "=secret"); w.lock(); OK(!w.unlock(pw)); OK(w.unlock("another one")); EQ(w.reveal(s, 0, 3), "0042"); OK(!w.canUndo());
+        // Back to an ordinary column: numbers only where that loses nothing
+        OK(w.setColumnType(s, 1, type(Kind::Any)) >= 0); EQ(w.display(s, 0, 1), "=secret"); OK(w.valueAt(s, 1, 1).isNumber()); EQ(valueToText(w.valueAt(s, 1, 1)), "1234.5678901"); OK(w.setColumnType(s, 3, type(Kind::Any)) >= 0); EQ(w.display(s, 0, 3), "0042"); OK(!w.encrypts());
+        w.undo(); EQ(w.reveal(s, 0, 3), "0042"); OK(isSealed(w.valueAt(s, 0, 3))); w.redo();
+        // A cell somebody moved or changed doesn't open
+        OK(w.setColumnType(s, 3, type(Kind::Encrypted, w.newLock(pw))) >= 0); { const std::string x = w.valueAt(s, 0, 3).str(); Vault v; OK(v.unlock(w.lockNow(), pw)); EQ(v.reveal(x).value_or("?"), "0042"); std::string y = x; y[y.size() - 6] = y[y.size() - 6] == 'A' ? 'B' : 'A'; OK(!v.reveal(y)); OK(!v.reveal(x.substr(0, x.size() - 8))); v.clear(); OK(!v.reveal(x)); }
+        OK(w.flush(&err));
+    }
+    {   // The primary column moves on, unless another sheet has its texts
+        Workbook w; const int a = w.addSheet("People"), b = w.addSheet("Jobs"); w.setInput(a, 0, 0, "Ann"); w.setInput(a, 0, 1, "12"); w.setInput(b, 0, 0, "x");
+        lock = w.newLock(pw); ColumnType l = type(Kind::Link); l.target = a; w.setColumnType(b, 1, l); OK(!w.whyNotEncrypt(a, 0).empty()); EQ(std::to_string(w.setColumnType(a, 0, type(Kind::Encrypted, lock))), "-1"); EQ(w.display(a, 0, 0), "Ann");
+        w.setColumnType(b, 1, {}); OK(w.setColumnType(a, 0, type(Kind::Encrypted, lock)) >= 0); EQ(std::to_string(w.sheet(a)->primary), "1"); w.setPrimary(a, 0); EQ(std::to_string(w.sheet(a)->primary), "1");
+        // Lookups, sorting and moved rows
+        w.setInput(a, 1, 0, "Bea"); w.setInput(a, 1, 1, "7"); w.setInput(b, 1, 1, "=People!A1"); EQ(w.display(b, 1, 1), "#VALUE!"); w.insertLines(a, true, 0, 1); EQ(w.reveal(a, 1, 0), "Ann"); w.moveColumns(a, 0, 1, 2); EQ(w.reveal(a, 1, 2), "Ann"); OK(w.sheet(a)->colType.at(2).kind == Kind::Encrypted);
+    }
+    fs::remove(file);
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "encrypted") { Workbook::rowColumnsByDefault = false; encrypted(); std::cout << passed << " passed, " << failed << " failed\n"; return failed ? 1 : 0; }
     if (argc > 1 && std::string(argv[1]) == "sync") { Workbook::rowColumnsByDefault = false; syncs(); syncSpeed(); std::cout << passed << " passed, " << failed << " failed\n"; return failed ? 1 : 0; }
     Workbook::rowColumnsByDefault = false;  // the other tests count their own columns
-    rowColumns(CELLS_TEST_DATA); lookups(); linkFilter(); movedColumns(); syncs();
+    rowColumns(CELLS_TEST_DATA); lookups(); linkFilter(); movedColumns(); syncs(); encrypted();
     operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); reports(); scripts(); borders(); files(); profiles(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) { speed(); reportSpeed(); syncSpeed(); }
     std::cout << passed << " passed, " << failed << " failed\n";

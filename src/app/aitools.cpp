@@ -26,6 +26,7 @@ How to work:
 - Formulas work as in Excel: they start with =, use commas between arguments, and point at other sheets as Sheet!A1 or 'My sheet'!A1. Use list_functions when you aren't sure that a function exists.
 - Text that you write is read as if it were typed into the cell, so 5% and 3/14/2027 become a percentage and a date. Put ' in front to keep text as it is, for example '00123.
 - A column is named by its title, which shows in its header where the letter would be. Row 1 is a row like any other. When you make a table, put the names in the titles with set_column and start the data in row 1. Never write a row of names. If a sheet has names in its first row, use_row_as_titles moves them to the titles.
+- Cells in columns of the type encrypted read as (encrypted). You never get to see them, and formulas can't use them either.
 - People see a column's title and not its letter, so call columns by their titles when you talk to them. Formulas and tools use letters.
 - You can make and change everything in the workbook: sheets, columns with types, rules, links and lookups, filters and groups, forms that add rows, interfaces with pages (overviews, calendars, cards, details, dashboards), report sheets with visuals, calculated fields and custom functions. Work in that order: the sheets and their columns first, because forms, pages and reports use them, then reports, and then the dashboards they go on.
 - Related things belong in sheets of their own, joined with link columns, and a column with a few fixed values is a select.
@@ -187,6 +188,7 @@ static int64_t size(const Range& g) { return int64_t(g.r1 - g.r0 + 1) * (g.c1 - 
 // The exact value, except for dates, which read better the way they show.
 static QString plain(const Workbook& wb, int id, int r, int c) {
     const Value& v = wb.valueAt(id, r, c);
+    if (isSealed(v)) return "(encrypted)";  // also while the person can read it
     if (v.isNumber() && !isDateFormat(wb.styleAt(id, r, c).format)) return qs(numberToText(v.num()));
     return oneLine(qs(v.isNumber() ? wb.display(id, r, c) : v.isError() ? errText(v.err()) : valueToText(v)));
 }
@@ -552,6 +554,7 @@ QString AiTools::columnSettings(const QJsonObject& in) {
     if (in.contains("type")) {
         Kind k;
         if (!kindFromName(ss(in["type"].toString()), k)) throw QString("type has to be one of: %1.").arg(kinds().join(", "));
+        if (k != t.kind && (k == Kind::Encrypted || t.kind == Kind::Encrypted)) throw QString("Only the person can encrypt a column or make it readable again, because it takes their password. Tell them to right-click its header and choose Column type.");
         if (k != t.kind) { const auto had = t.options; t = wb->suggestType(id, c, k); if (t.picks() && !had.empty()) t.options = had; if (now != s->colType.end()) t.takeRules(now->second); }
     }
     if (looks) {

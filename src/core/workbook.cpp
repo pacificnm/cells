@@ -255,7 +255,7 @@ Sheet* Workbook::touch(int id) {
 // Whether sheets came or went. Only another order changes no links.
 bool Workbook::sheetsDiffer(const std::vector<int>& a, const std::vector<int>& b) { return a != b && !std::is_permutation(a.begin(), a.end(), b.begin(), b.end()); }
 void Workbook::commit() {
-    if (depth_ == 1) { fitTypes(); clearLookups(); noteRows(); followNames(); fillRowColumns(); }
+    if (depth_ == 1) { sealPlain(); fitTypes(); clearLookups(); noteRows(); followNames(); fillRowColumns(); }
     if (--depth_) return;
     Step s = std::move(step_);
     step_ = {};
@@ -292,6 +292,7 @@ void Workbook::commit() {
     redo_.clear();
     save();
     if (onChange) tell(undo_.back());
+    for (auto& [id, old] : before) if (const Sheet* now = sheet(id); old && now && now->newLocks(*old)) { undo_.clear(); redo_.clear(); break; }  // it has what was readable
     std::vector<int> touched;
     for (auto& [id, old] : before) touched.push_back(id);
     roomForSpills(touched);
@@ -491,6 +492,19 @@ std::optional<std::string> Workbook::setInput(int id, int r, int c, const std::s
     Cell x;
     x.style = s->at(r, c).style;
     const ColumnType* type = s->typeAt(r, c);
+    const Value& now = s->at(r, c).value;
+    if (!text.empty() && ((type && type->kind == Kind::Encrypted) || isSealed(now))) {  // kept as typed, also after an =
+        if (text == kMask && isSealed(now)) return {};
+        const std::string lock = type && type->kind == Kind::Encrypted ? type->format : lockNow();
+        const auto sealed = vault_.seal(lock, text);
+        if (!sealed) return kLocked;
+        if (isSealed(now) && vault_.reveal(now.str()) == text) return {};
+        x.value = Value::text(*sealed);
+        begin();
+        touch(id)->set(r, c, std::move(x));
+        commit();
+        return {};
+    }
     const Style st = styleAt(id, r, c);
     std::string suggest;
     if (text.size() > 1 && text[0] == '=' && (st.format != "@" || type)) {
@@ -734,6 +748,107 @@ const std::string& Workbook::formatAt(const Sheet& s, int r, int c) const {
     if (t->numeric()) return t->kind == Kind::Whole && !t->fits(s.at(r, c).value) ? general : t->format;  // shows what it really is
     return t->dated() && !isDateFormat(f) ? t->format : f;
 }
+// ---- encrypted columns ----
+
+static bool encrypted(const Sheet& s, int c) { const auto i = s.colType.find(c); return i != s.colType.end() && i->second.kind == Kind::Encrypted; }
+std::string Workbook::lockNow() const {
+    std::string any;
+    for (int id : order_) for (auto& [c, t] : sheets_.at(id)->colType) if (t.kind == Kind::Encrypted) { if (vault_.open(t.format)) return t.format; if (any.empty()) any = t.format; }
+    return any;
+}
+bool Workbook::locked() const {
+    for (auto& [id, s] : sheets_) for (auto& [c, t] : s->colType) if (t.kind == Kind::Encrypted && !vault_.open(t.format)) return true;
+    return false;
+}
+bool Workbook::canOpen(int id, int col) const { const Sheet* s = sheet(id); return !s || !encrypted(*s, col) || vault_.open(s->colType.at(col).format); }
+bool Workbook::unlock(const std::string& password) {
+    std::set<std::string> all;  // several, if people who share the workbook each chose one at the same moment
+    for (auto& [id, s] : sheets_) for (auto& [c, t] : s->colType) if (t.kind == Kind::Encrypted && !vault_.open(t.format)) all.insert(t.format);
+    bool any = false;
+    for (auto& l : all) any = vault_.unlock(l, password) || any;
+    if (any && onLock) onLock();
+    return any;
+}
+void Workbook::lock() { vault_.clear(); if (onLock) onLock(); }
+bool Workbook::changePassword(const std::string& now, const std::string& next) {
+    std::map<std::string, std::string> locks;
+    for (auto& [id, s] : sheets_) for (auto& [c, t] : s->colType) if (t.kind == Kind::Encrypted) locks[t.format];
+    for (auto& [old, fresh] : locks) {
+        if (!vault_.unlock(old, now)) continue;
+        fresh = vault_.relock(old, next);
+        if (fresh.empty()) return false;
+    }
+    if (std::none_of(locks.begin(), locks.end(), [](auto& l) { return !l.second.empty(); })) return false;
+    begin();
+    for (int id : order_) for (int c : [&] { std::vector<int> l; for (auto& [c, t] : sheets_.at(id)->colType) if (t.kind == Kind::Encrypted && !locks[t.format].empty()) l.push_back(c); return l; }()) {
+        ColumnType& t = touch(id)->colType[c];
+        t.format = locks[t.format];
+    }
+    commit();
+    if (onLock) onLock();
+    return true;
+}
+std::string Workbook::whyNotEncrypt(int id, int col) const {
+    const Sheet* s = sheet(id);
+    if (!s) return "That sheet is gone.";
+    if (s->primary == col) for (int o : order_) for (auto& [c, t] : sheets_.at(o)->colType) if (t.kind == Kind::Link && t.target == id)
+        return "This is the primary column, and " + columnLabel(*this, o, c) + " in " + sheetName(o) + " links to it, so its texts are there too. Make another column the primary one first.";
+    if (const auto n = s->sync.cols.find(col); n != s->sync.cols.end()) for (auto& k : s->sync.keys) if (lower(k) == lower(n->second))
+        return "Syncing tells the rows apart by this column, so it has to stay readable.";
+    return {};
+}
+std::string Workbook::reveal(int id, int r, int c, bool* red) const {
+    const Value& v = valueAt(id, r, c);
+    if (isSealed(v)) if (auto t = vault_.reveal(v.str())) { if (red) *red = false; return *t; }
+    return display(id, r, c, red);
+}
+std::string Workbook::editable(int id, int r, int c) const {
+    const Value& v = valueAt(id, r, c);
+    if (isSealed(v)) if (auto t = vault_.reveal(v.str())) return *t;
+    return inputText(id, r, c);
+}
+std::string Workbook::plainText(const Sheet& s, int r, int c) const {
+    const Value& v = s.at(r, c).value;
+    return v.isText() ? v.str() : editText(v, formatAt(s, r, c));
+}
+void Workbook::forget(int id, int col) {
+    Sheet* s = touch(id);
+    const auto drop = [col](int c) { return c == col ? -1 : c; };
+    s->view.remap(drop);
+    for (auto& f : s->forms) for (auto& q : f.items) { if (!q.section && q.col == col) { q.start.clear(); q.only.clear(); } q.when.remap(drop); }
+    for (auto& f : faces_) for (auto& p : f.pages) {
+        for (auto& x : p.items) if (x.type == PageItem::Plot && x.chart.sheet == id) x.chart.filter.remap(drop);
+        for (auto& x : p.filters) std::erase_if(x.uses, [&](auto& u) { return u.sheet == id && u.col == col; });
+        std::erase_if(p.filters, [](auto& x) { return x.uses.empty(); });
+        if (p.sheet != id) continue;
+        p.filter.remap(drop);
+        for (auto& x : p.items) x.when.remap(drop);
+    }
+    for (auto& r : reports_.sheets) if (r.sheet == id) std::erase_if(r.filters, [&](auto& f) { return f.field.col == col; });
+}
+void Workbook::sealPlain() {
+    static const Sheet none;
+    for (auto& [id, snap] : step_.sheets) {
+        const auto i = sheets_.find(id);
+        if (i == sheets_.end()) continue;
+        Sheet& s = *i->second;
+        if (std::none_of(s.colType.begin(), s.colType.end(), [](auto& t) { return t.second.kind == Kind::Encrypted; })) continue;
+        std::vector<std::tuple<int, int, Value>> hit;
+        const bool still = std::none_of(step_.ops.begin(), step_.ops.end(), [&, id = id](auto& o) { return o.sheet == id; });  // no line moved
+        Sheet::diff(snap.before ? *snap.before : none, s, [&](int r, int c, const Cell& a, const Cell& b) {
+            if (b.spilled || (!b.formula && !b.rich && (b.value.isBlank() || b.value.isError() || isSealed(b.value))) || !encrypted(s, c) || r < s.nameRows) return;
+            Value v = b.value;
+            if (!v.isBlank() && !v.isError() && !isSealed(v)) {
+                // What comes from another computer has to end up the same on all of them, so it isn't encrypted here
+                const auto sealed = exact_ ? std::nullopt : vault_.seal(s.colType.at(c).format, plainText(s, r, c));
+                v = sealed ? Value::text(*sealed) : still && isSealed(a.value) ? a.value : Value();
+            }
+            hit.emplace_back(r, c, std::move(v));
+        });
+        for (auto& [r, c, v] : hit) { Cell& x = s.edit(r, c); x.value = v; x.formula = nullptr; x.rich = nullptr; }
+    }
+}
+
 void Workbook::fitTypes() {
     names_.clear();
     for (auto& [id, snap] : step_.sheets) {
@@ -745,7 +860,7 @@ void Workbook::fitTypes() {
         std::map<int, std::unordered_map<std::string, Value>> known;  // long columns repeat a few options
         std::map<int, std::unordered_set<std::string>> had;           // by column, options that were there before but aren't on the list
         Sheet::diff(*snap.before, s, [&](int r, int c, const Cell& a, const Cell& b) {
-            if (b.formula || b.spilled || b.value.isBlank() || (a.value == b.value && !a.formula)) return;
+            if (b.formula || b.spilled || b.value.isBlank() || (a.value == b.value && !a.formula) || isSealed(b.value)) return;
             const ColumnType* t = s.typeAt(r, c);
             if (!t) return;
             const std::string shown = b.value.isText() ? b.value.str() : display(id, r, c);
@@ -803,7 +918,7 @@ const ColumnType* Workbook::lookType(int id, int col) const {
     if (link->many) {  // one cell can have several
         if (t.kind == Kind::Select) t.kind = Kind::MultiSelect;
         else if (t.kind == Kind::Link) t.many = true;
-        else if (!t.picks() && t.kind != Kind::Link && t.kind != Kind::LongText && t.kind != Kind::Text) t = {};
+        else if (!t.picks() && t.kind != Kind::Link && t.kind != Kind::Encrypted && t.kind != Kind::LongText && t.kind != Kind::Text) t = {};
     }
     return &(have->second = std::move(t));
 }
@@ -902,7 +1017,7 @@ bool Workbook::fillLookups(std::vector<CellKey>& seeds, bool stuck) {
                     if (v.isBlank() && box) v = Value::boolean(false);
                     if (v.isBlank() || (v.isText() && v.str().empty())) continue;
                     if (v.isError()) return Answer{v, {}};
-                    texts.push_back(v.isText() ? v.str() : v.isBool() ? valueToText(v) : display(t.target, p.row, t.show));
+                    texts.push_back(v.isText() ? masked(v).str() : v.isBool() ? valueToText(v) : display(t.target, p.row, t.show));
                     a = {std::move(v), formatAt(*to, p.row, t.show)};
                 }
                 if (texts.size() > 1) a = {Value::text(ColumnType::join(texts)), {}};
@@ -1061,7 +1176,7 @@ int Workbook::addRow(int id, const std::string& name) {
 }
 void Workbook::setPrimary(int id, int col) {
     const Sheet* s = sheet(id);
-    if (!s || col < 0 || col >= kMaxCols || s->primary == col) return;
+    if (!s || col < 0 || col >= kMaxCols || s->primary == col || (s->colType.count(col) && s->colType.at(col).kind == Kind::Encrypted)) return;
     begin();
     touch(id)->primary = col;
     commit();
@@ -1096,7 +1211,7 @@ ColumnType Workbook::suggestType(int id, int col, Kind kind) const {
         std::unordered_set<std::string> seen;
         if (t.picks()) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
             if (x.value.isBlank() || x.value.isError() || t.options.size() >= 200) return;
-            const std::string shown = display(id, r, col);
+            const std::string shown = reveal(id, r, col);
             if (seen.insert(shown).second) for (auto& p : t.parts(shown)) if (p.size() <= 200 && t.option(p) < 0) t.add(p);
         });
     }
@@ -1108,16 +1223,17 @@ int Workbook::misfits(int id, int col, const ColumnType& t) const {
     std::unordered_map<std::string, bool> known;
     if (const Sheet* s = sheet(id)) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
         if (x.value.isBlank()) return;
-        const std::string shown = display(id, r, col);
+        const std::string shown = reveal(id, r, col);
+        const Value value = isSealed(x.value) ? Value::text(shown) : x.value;
         if (t.kind == Kind::Link) {
             const auto [k, fresh] = known.try_emplace(shown);
             if (fresh) { k->second = true; for (auto& p : linkParts(t, shown)) k->second = k->second && p.row >= 0; }
             n += !k->second;
             return;
         }
-        if (!t.picks()) { n += !t.fits(x.formula ? x.value : t.convert(x.value, shown)); return; }
+        if (!t.picks()) { n += !t.fits(x.formula ? x.value : t.convert(value, shown)); return; }
         const auto [k, fresh] = known.try_emplace(shown);
-        if (fresh) k->second = t.fits(t.convert(x.value, shown));
+        if (fresh) k->second = t.fits(t.convert(value, shown));
         n += !k->second;
     });
     return n;
@@ -1133,8 +1249,8 @@ int Workbook::ruleBreakers(int id, int col, const ColumnType& t) const {
     s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
         if (x.value.isBlank()) return;
         full[r] = true;
-        const std::string shown = display(id, r, col);
-        const Value v = x.formula ? x.value : t.convert(x.value, shown);
+        const std::string shown = reveal(id, r, col);
+        const Value v = x.formula ? x.value : t.convert(isSealed(x.value) ? Value::text(shown) : x.value, shown);
         n += t.fits(v) && t.breaks(v, choices(*this, t, shown));
     });
     if (t.rules.required) s->each({s->nameRows, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int, const Cell& x) {
@@ -1173,6 +1289,16 @@ std::optional<std::string> Workbook::wrongAt(int id, int r, int c) const {
 }
 int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::string, std::string>& renamed) {
     if (!sheet(id) || col < 0 || col >= kMaxCols) return 0;
+    {
+        const auto now = sheet(id)->colType.find(col);
+        const bool was = now != sheet(id)->colType.end() && now->second.kind == Kind::Encrypted;
+        if (was && t.kind == Kind::Encrypted) t.format = now->second.format;
+        else if (was && !vault_.open(now->second.format)) return -1;
+        else if (t.kind == Kind::Encrypted) {
+            if (encrypts()) t.format = lockNow();
+            if (!vault_.open(t.format) || !whyNotEncrypt(id, col).empty()) return -1;
+        }
+    }
     t.tidy();
     begin();
     std::optional<Quiet> quiet(std::in_place, *this);  // a new type isn't a change to every row
@@ -1185,10 +1311,32 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
     for (auto& [a, b] : renamed) names[lower(trim(a))] = trim(b);
     std::vector<std::pair<int, Value>> hit;
     std::unordered_map<std::string, Value> known;
-    if (t.kind != Kind::Any) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
-        if (x.formula || x.spilled || x.value.isBlank()) return;
+    const bool opens = old.kind == Kind::Encrypted && t.kind != Kind::Encrypted;
+    if (t.kind == Kind::Encrypted) {
+        if (old.kind != Kind::Encrypted) {
+            s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& x) {
+                if (!x.spilled && !x.value.isBlank() && !x.value.isError() && !isSealed(x.value)) hit.emplace_back(r, Value::text(*vault_.seal(t.format, plainText(*s, r, col))));
+                else if (x.formula || x.rich) hit.emplace_back(r, x.value);
+            });
+            forget(id, col);
+            if (s->primary == col) for (int c = 0, n = columnsInUse(*this, id); c < n; ++c) if (c != col && !s->filledCol(c) && !(s->colType.count(c) && s->colType.at(c).kind == Kind::Encrypted)) { s->primary = c; break; }
+        }
+    } else if (t.kind != Kind::Any || opens) s->each({s->nameRows, col, kMaxRows - 1, col}, [&](int r, int, const Cell& cell) {
+        if (cell.formula || cell.spilled || cell.value.isBlank()) return;
+        Cell x = cell;
         std::string shown = display(id, r, col);
-        if (!t.picks()) { if (Value v = t.kind == Kind::Link ? linkValue(t, x.value, shown) : t.convert(x.value, shown); !(v == x.value) || (x.rich && t.kind != Kind::LongText)) hit.emplace_back(r, v); return; }
+        if (isSealed(x.value)) {
+            const auto plain = opens ? vault_.reveal(x.value.str()) : std::nullopt;
+            if (!plain) return;  // it stays as it is
+            shown = *plain;
+            x.value = Value::text(shown);
+            if (t.kind == Kind::Any) {  // a number again, if that loses nothing
+                const Value n = parseInput(shown).value;
+                hit.emplace_back(r, !n.isText() && !n.isError() && valueToText(n) == shown ? n : x.value);
+                return;
+            }
+        }
+        if (!t.picks()) { if (Value v = t.kind == Kind::Link ? linkValue(t, x.value, shown) : t.convert(x.value, shown); !(v == cell.value) || (x.rich && t.kind != Kind::LongText)) hit.emplace_back(r, v); return; }
         const auto [k, fresh] = known.try_emplace(shown);
         if (fresh) {
             Value v = x.value.isText() ? x.value : Value::text(shown);
@@ -1199,9 +1347,9 @@ int Workbook::setColumnType(int id, int col, ColumnType t, const std::map<std::s
             }
             k->second = x.value.isError() ? x.value : t.convert(v, valueToText(v));
         }
-        if (!(k->second == x.value) || x.rich) hit.emplace_back(r, k->second);
+        if (!(k->second == cell.value) || x.rich) hit.emplace_back(r, k->second);
     });
-    for (auto& [r, v] : hit) { Cell& x = s->edit(r, col); x.value = v; x.rich = nullptr; }
+    for (auto& [r, v] : hit) { Cell& x = s->edit(r, col); x.value = v; x.rich = nullptr; if (t.kind == Kind::Encrypted) x.formula = nullptr; }
     if (t == ColumnType()) s->colType.erase(col); else s->colType[col] = t;
     if (t.kind == Kind::Date || t.numeric()) restyle(id, {0, col, kMaxRows - 1, col}, [&](Style& x) { x.format = t.format; });
     if (!names.empty()) for (auto& c : s->view.colors) if (c.col == col) if (const auto n = names.find(c.value); n != names.end()) c.value = lower(n->second);
@@ -1475,7 +1623,7 @@ void Workbook::sortRange(int id, const Range& g0, int byCol, bool asc) {
     std::unordered_map<std::string, Value> known;
     for (int r = g.r0; r <= g.r1; ++r) {
         rows.push_back(r);
-        const Value& v = cur->at(r, byCol).value;
+        const Value& v = masked(cur->at(r, byCol).value);
         const ColumnType* t = cur->typeAt(r, byCol);
         if (t && t->picks() && v.isText()) { const auto [k, fresh] = known.try_emplace(v.str()); if (fresh) k->second = t->order(v); by.push_back(k->second); }
         else if (t && t->kind == Kind::Checkbox && v.isBlank()) {  // not checked, unless the whole row is empty
@@ -1713,6 +1861,7 @@ std::string Workbook::inputText(int id, int r, int c) const {
     const Sheet* s = sheet(id);
     if (!s) return {};
     const Cell& x = s->at(r, c);
+    if (isSealed(x.value)) return kMask;
     if (x.formula) return "=" + printFormula(x.formula, [this](int i) { return sheetName(i); });
     if (const ColumnType* t = s->typeAt(r, c); t && t->textual() && x.value.isText()) return x.value.str()[0] == '=' || x.value.str()[0] == '\'' ? "'" + x.value.str() : x.value.str();
     return editText(x.value, formatAt(*s, r, c));
@@ -1729,7 +1878,7 @@ std::vector<CellKey> Workbook::find(int id, const std::string& text, bool matchC
     if (!s || text.empty()) return out;
     const std::string t = matchCase ? text : lower(text);
     s->each({0, 0, kMaxRows - 1, kMaxCols - 1}, [&](int r, int c, const Cell& x) {
-        if (x.value.isBlank() && !x.formula) return;
+        if ((x.value.isBlank() && !x.formula) || isSealed(x.value)) return;
         std::string a = display(id, r, c), b = x.formula ? inputText(id, r, c) : std::string();
         if (!matchCase) { a = lower(a); b = lower(b); }
         if (matches(a, t, whole) || (x.formula && matches(b, t, whole))) out.push_back(key(id, r, c));
