@@ -351,11 +351,13 @@ QString AiTools::readDesign(const QJsonObject& in) const {
     if (kind == "view") {
         const Sheet* s = wb->sheet(sheetOf(in));
         QJsonObject o = conditionsTo(s->view);
-        QJsonArray by, sums, colors;
+        QJsonArray by, sums, colors, sorts;
+        for (auto& g : s->view.sortBy) { QJsonObject x{{"column", letter(g.col)}}; put(x, "descending", g.descending); sorts.append(x); }
         for (auto& g : s->view.groupBy) { QJsonObject x{{"column", letter(g.col)}}; put(x, "descending", g.descending); by.append(x); }
         for (auto& x : s->view.summaries) sums.append(QJsonObject{{"column", letter(x.col)}, {"calculation", calcName(x.calc)}});
         for (auto& x : s->view.colors) colors.append(QJsonObject{{"column", letter(x.col)}, {"value", qs(x.value)}, {"color", colorText(x.color)}});
         if (!o.contains("filters")) o["filters"] = QJsonArray();
+        o["sort_by"] = sorts;
         o["group_by"] = by;
         if (!sums.isEmpty()) o["summaries"] = sums;
         if (!colors.isEmpty()) o["group_colors"] = colors;

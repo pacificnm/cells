@@ -32,6 +32,7 @@
 #include "columndialog.h"
 #include "format.h"
 #include "parts.h"
+#include "passworddialog.h"
 #include "richtext.h"
 #include "theme.h"
 #include "viewpanel.h"
@@ -513,6 +514,7 @@ QWidget* FormView::input(int i, Field& field) {
     if (t.kind == Kind::Percent) e->setPlaceholderText("%");
     if (t.kind == Kind::Email) e->setPlaceholderText("name@example.com");
     if (t.kind == Kind::Url) e->setPlaceholderText("https://");
+    if (t.kind == Kind::Encrypted) e->setPlaceholderText(tr("Encrypted when it goes into the sheet"));
     if (t.kind != Kind::Date) return e;
     e->setPlaceholderText(tr("Type a date, or choose one"));
     auto* all = new QWidget;
@@ -725,6 +727,11 @@ void FormView::build() {
 bool FormView::submit() {
     if (designing_ || page_ != Filling || f().items.empty()) return false;
     const auto shown = shownItems(*wb_, sheet_, f(), answers_);
+    for (size_t i = 0; i < shown.size(); ++i) if (const FormItem& q = f().items[i]; shown[i] && !q.section) if (const auto a = answers_.find(q.col); a != answers_.end() && !trim(a->second.text).empty() && !wb_->canOpen(sheet_, q.col)) {
+        const QPointer<FormView> here = this;
+        if (!askPassword(window(), wb_) || !here) return false;
+        return submit();
+    }
     QWidget *first = nullptr, *at = nullptr;
     bool any = false, bad = false;
     for (auto& x : fields_) {
@@ -1061,7 +1068,7 @@ void FormView::sideForItem(QVBoxLayout* v) {
                 l->openAt(l->where());
             });
             v->addWidget(p);
-        } else m.text(tr("Filled in from the start"), "setStart", q.start, [this, check](const std::string& s) { item().start = s; check(); }, t.kind == Kind::Date ? tr("a date, or today") : QString());
+        } else if (t.kind != Kind::Encrypted) m.text(tr("Filled in from the start"), "setStart", q.start, [this, check](const std::string& s) { item().start = s; check(); }, t.kind == Kind::Date ? tr("a date, or today") : QString());
         v->addWidget(wrong);
         check();
         m.tick(tr("People can't change it"), "setLocked", q.locked, [this](bool y) { item().locked = y; });

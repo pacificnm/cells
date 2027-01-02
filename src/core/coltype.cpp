@@ -11,7 +11,7 @@
 
 namespace cells {
 
-static const char* const kNames[kKindCount] = {"any", "text", "select", "multi_select", "long_text", "date", "checkbox", "phone", "email", "url", "currency", "percent", "whole_number", "decimal", "link", "created", "created_by", "last_modified", "modified_by", "lookup"};
+static const char* const kNames[kKindCount] = {"any", "text", "select", "multi_select", "long_text", "date", "checkbox", "phone", "email", "url", "currency", "percent", "whole_number", "decimal", "link", "encrypted", "created", "created_by", "last_modified", "modified_by", "lookup"};
 const char* kindName(Kind k) { return kNames[int(k)]; }
 bool kindFromName(const std::string& s, Kind& out) {
     for (int i = 0; i < kKindCount; ++i) if (s == kNames[i]) { out = Kind(i); return true; }
@@ -270,7 +270,7 @@ bool ColumnType::fits(const Value& v) const {
         case Kind::Checkbox: return v.isBool();
         case Kind::Currency: case Kind::Percent: case Kind::Decimal: return v.isNumber();
         case Kind::Whole: return v.isNumber() && std::abs(v.num() - std::round(v.num())) <= 1e-9 * std::max(1.0, std::abs(v.num()));
-        case Kind::Text: case Kind::LongText: case Kind::Link: return true;
+        case Kind::Text: case Kind::LongText: case Kind::Link: case Kind::Encrypted: return true;
         case Kind::Select: return option(valueToText(v)) >= 0;
         case Kind::MultiSelect: for (auto& p : parts(valueToText(v))) if (option(p) < 0) return false; return true;
         case Kind::Phone: {
@@ -411,7 +411,7 @@ Value ColumnType::order(const Value& v) const {
 void ColumnType::tidy() {
     if (!picks()) options.clear();
     if (kind != Kind::Link) { if (kind != Kind::Lookup) target = 0, via = show = -1; many = false; } else via = show = -1;
-    if (numeric()) setLook(look()); else if (!dated() && kind != Kind::Phone) format.clear();
+    if (numeric()) setLook(look()); else if (!dated() && kind != Kind::Phone && kind != Kind::Encrypted) format.clear();
     if (filled()) { rules = {}; if (dated() && !isDateFormat(format)) format = "m/d/yyyy h:mm AM/PM"; }
     if (kind == Kind::Date && !isDateFormat(format)) format = "m/d/yyyy";
     if (!looks()) rules.loose = false;

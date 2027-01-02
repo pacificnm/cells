@@ -483,6 +483,14 @@ void Workbook::apply(const Delta& d, How how, int* lost) {
 }
 
 Workbook::Step Workbook::finish() {
+    sealPlain();
+    bool locks = false;
+    for (auto& [id, snap] : step_.sheets) if (const auto i = sheets_.find(id); i != sheets_.end() && snap.before && i->second->newLocks(*snap.before)) {
+        locks = true;
+        const auto &was = snap.before->colType, &now = i->second->colType;
+        const auto sealed = [](const auto& m, int c) { const auto t = m.find(c); return t != m.end() && t->second.kind == Kind::Encrypted; };
+        i->second->view.remap([&](int c) { return sealed(now, c) && !sealed(was, c) ? -1 : c; });  // filters can have texts from it
+    }
     clearLookups();
     fillRowColumns();
     depth_ = 0;
@@ -492,7 +500,7 @@ Workbook::Step Workbook::finish() {
     std::unordered_map<int, std::shared_ptr<const Sheet>> before;
     for (auto& [id, snap] : s.sheets) before[id] = snap.before;
     if (scripts_ != s.scriptsBefore) reloadScripts();
-    settle(before, order_ != s.orderBefore);
+    settle(before, sheetsDiffer(s.orderBefore, order_));
     for (auto& [id, snap] : s.sheets) { snap.base = nullptr; if (const Sheet* now = sheet(id)) { snap.after = std::make_shared<Sheet>(*now); s.focus = id; } }
     s.undone.clear();
     s.orderAfter = order_;
@@ -501,6 +509,7 @@ Workbook::Step Workbook::finish() {
     s.reportsAfter = reports_;
     s.axesAfter = axes();
     save();
+    if (locks) { undo_.clear(); redo_.clear(); }
     return s;
 }
 static bool nothing(const Delta& d) {
@@ -561,7 +570,7 @@ void Workbook::setState(const State& s) {
     for (auto& [id, x] : s.sheets) before.try_emplace(id, nullptr);
     sheets_.clear();
     for (auto& [id, x] : s.sheets) sheets_[id] = std::make_shared<Sheet>(*x);
-    const bool structure = order_ != s.order, scripts = scripts_ != s.scripts;
+    const bool structure = sheetsDiffer(s.order, order_), scripts = scripts_ != s.scripts;
     order_ = s.order; scripts_ = s.scripts; faces_ = s.faces; reports_ = s.reports;
     if (scripts) reloadScripts();
     settle(before, structure);
@@ -905,7 +914,7 @@ std::string shortName(const std::string& s) {
     if (n.size() > 100) { n.resize(100); while (!n.empty() && (n.back() & 0xC0) == 0x80) n.pop_back(); if (!n.empty() && (n.back() & 0x80)) n.pop_back(); }
     return n.empty() ? "Someone" : n;
 }
-constexpr int kProtocol = 2, kSheetIds = 20;
+constexpr int kProtocol = 3, kSheetIds = 20;
 }  // namespace
 
 ShareHost::ShareHost(Workbook& wb) : wb_(wb), session_(randomName()) {

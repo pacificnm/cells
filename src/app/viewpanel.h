@@ -1,4 +1,4 @@
-// The box under the Filter and Group buttons, where the rules for a sheet are made.
+// The box under the Sort, Filter and Group buttons, where the rules for a sheet are made.
 #pragma once
 #include <QFrame>
 #include <functional>
@@ -12,7 +12,7 @@ class QVBoxLayout;
 class ViewPanel : public QFrame {
     Q_OBJECT
 public:
-    enum Mode { Filter, Group };
+    enum Mode { Filter, Group, Sort };
     explicit ViewPanel(QWidget* parent);
     // Opens under `button`. `col` is the column that a first rule starts with.
     void open(cells::Workbook* wb, int sheet, Mode mode, QWidget* button, int col);
@@ -26,6 +26,7 @@ public:
     QString about;          // what the conditions do
     void addCondition(int set = -1);  // -1: not in a set
     void addGroup(int col);
+    void addSort(int col);
 
 signals:
     void viewChanged(const cells::View& v);
@@ -48,6 +49,8 @@ private:
     QWidget* columnBox(int col, const QString& name, const std::function<void(int)>& fn);
     QString columnName(int c) const;
     int firstColumn() const;
+    QWidget* orderBox(int col, bool descending, const QString& name, const std::function<void(bool)>& fn);
+    QWidget* columnList(const QString& name, const QString& what, const std::function<void(int)>& fn);
 
     cells::Workbook* wb_ = nullptr;
     int sheet_ = 0, col_ = 0, columns_ = 0;

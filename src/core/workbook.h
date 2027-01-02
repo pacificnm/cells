@@ -13,6 +13,7 @@
 #include "report.h"
 #include "script.h"
 #include "sheet.h"
+#include "vault.h"
 
 namespace cells {
 
@@ -97,6 +98,8 @@ public:
     void setNameRows(int sheet, int rows);  // see Sheet::nameRows
     // Turns what the column holds into this type where it can, and leaves the rest. Returns how many
     // cells don't fit. `renamed` has new names for options, by their old ones.
+    // An encrypted column has to be open to become something else, and a column to become encrypted needs a lock in its type or
+    // one that is open here. If not, nothing changes and it returns -1. Encrypting clears the undo history.
     int setColumnType(int sheet, int col, ColumnType t, const std::map<std::string, std::string>& renamed = {});
     // Columns beside a link column that show these columns of the sheet it links to. Returns where they are.
     std::vector<int> addLookups(int sheet, int link, std::vector<int> shows);
@@ -106,6 +109,22 @@ public:
     const ColumnType* lookType(int sheet, int col) const;
     const ColumnType* lookAt(int sheet, int r, int c) const { return typeAt(sheet, r, c) ? lookType(sheet, c) : nullptr; }
     std::string lookupText(int sheet, int col) const;       // "Price in Products, through Item"; empty if something is gone
+    // ---- encrypted columns: see vault.h. One password for the workbook ----
+    static constexpr const char* kLocked = "This column is encrypted. Enter its password first.";
+    bool encrypts() const { return !lockNow().empty(); }      // some column is encrypted
+    bool locked() const;                                      // and the password for one of them hasn't been entered
+    bool unlocked() const { return vault_.open(lockNow()); }   // a new encrypted column needs no password
+    bool canOpen(int sheet, int col) const;                   // whether the column isn't encrypted, or can be read and typed in now
+    std::string lockNow() const;                              // that of the encrypted columns, if possible one that is open
+    std::string newLock(const std::string& password) { return vault_.make(password); }  // for the first encrypted column
+    bool unlock(const std::string& password);                 // false: it is the password of none of them
+    void lock();
+    bool changePassword(const std::string& now, const std::string& next);
+    std::string whyNotEncrypt(int sheet, int col) const;      // what stands in the way, as a sentence, or nothing
+    std::string reveal(int sheet, int r, int c, bool* red = nullptr) const;  // as display(), with encrypted cells readable if they can be
+    std::string editable(int sheet, int r, int c) const;      // the same for inputText()
+    std::function<void()> onLock;                             // after unlock() and lock()
+
     int addRow(int sheet, const std::string& name);  // below the others, with this in its primary column
     void setPrimary(int sheet, int col);  // links to this sheet change to the names in that column
     void setFreeze(int sheet, int rows, int cols);
@@ -275,11 +294,16 @@ private:
     void clearLookups();  // no formulas where a lookup goes
     bool fillLookups(std::vector<CellKey>& seeds, bool stuck);  // gives the cells that changed
     void noteCol(int sheet, int col) { if (lookups_ && lastCol_ != std::pair(sheet, col)) moved_.insert(lastCol_ = {sheet, col}); }
+    void sealPlain();  // nothing readable stays in an encrypted column
+    void forget(int sheet, int col);  // texts that filters, forms and pages have from a column
+    std::string plainText(const Sheet& s, int r, int c) const;  // all of what a cell says, to encrypt it
+    Vault vault_;
     void fitTypes();  // changed cells follow the type of their column
     void followNames();  // links follow a row whose name changed
     Value linkValue(const ColumnType& t, const Value& v, const std::string& shown) const;
     std::string nameAt(const Sheet& s, int r) const;
     int apply(const Step& s, bool forward);
+    static bool sheetsDiffer(const std::vector<int>& a, const std::vector<int>& b);
     void settle(const std::unordered_map<int, std::shared_ptr<const Sheet>>& before, bool all);
     void link(CellKey k, const ExprPtr& e, bool on);
     template <class F> void eachUser(CellKey k, F fn) const;

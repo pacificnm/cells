@@ -26,6 +26,7 @@ How to work:
 - Formulas work as in Excel: they start with =, use commas between arguments, and point at other sheets as Sheet!A1 or 'My sheet'!A1. Use list_functions when you aren't sure that a function exists.
 - Text that you write is read as if it were typed into the cell, so 5% and 3/14/2027 become a percentage and a date. Put ' in front to keep text as it is, for example '00123.
 - A column is named by its title, which shows in its header where the letter would be. Row 1 is a row like any other. When you make a table, put the names in the titles with set_column and start the data in row 1. Never write a row of names. If a sheet has names in its first row, use_row_as_titles moves them to the titles.
+- Cells in columns of the type encrypted read as (encrypted). You never get to see them, and formulas can't use them either.
 - People see a column's title and not its letter, so call columns by their titles when you talk to them. Formulas and tools use letters.
 - You can make and change everything in the workbook: sheets, columns with types, rules, links and lookups, filters and groups, forms that add rows, interfaces with pages (overviews, calendars, cards, details, dashboards), report sheets with visuals, calculated fields and custom functions. Work in that order: the sheets and their columns first, because forms, pages and reports use them, then reports, and then the dashboards they go on.
 - Related things belong in sheets of their own, joined with link columns, and a column with a few fixed values is a select.
@@ -93,7 +94,7 @@ QJsonArray AiTools::cells_() {
              {{"sheet", sheet}, {"range", ::text("Such as A1:D20.")}, {"to", ::text("The top left cell of the new place, such as H1.")}, {"to_sheet", ::text("Sheet name. Leave out for the same sheet.")}, {"move", flag("Move the cells instead of copying them. Formulas that use them follow.")}}, {"range", "to"}),
         tool("replace_text", "Replaces a text in all the cells of a sheet, also inside formulas.",
              {{"sheet", sheet}, {"find", ::text("The text to replace.")}, {"with", ::text("The new text.")}, {"match_case", flag("Capitals have to match.")}, {"whole_cell", flag("Only where the text is all there is in the cell.")}}, {"find", "with"}),
-        tool("sort_range", "Sorts whole rows of a range by one column.",
+        tool("sort_range", "Sorts whole rows of a range by one column. This moves the cells. To only show the rows in another order, use sort_by of set_view.",
              {{"sheet", sheet}, {"range", ::text("All columns that belong together, such as A1:F50.")}, {"column", ::text("Column letter to sort by.")}, {"descending", flag("Largest or Z first.")}}, {"range", "column"}),
         tool("change_rows_or_columns", "Inserts, deletes, hides, shows or resizes entire rows or columns, or moves columns. References in formulas are adjusted.",
              {{"sheet", sheet}, {"action", oneOf({"insert", "delete", "move", "hide", "show", "resize"}, "What to do. Only columns can move.")}, {"kind", oneOf({"rows", "columns"}, "What to insert or delete.")},
@@ -119,10 +120,11 @@ QJsonArray AiTools::cells_() {
              {{"sheet", sheet}, {"row", whole("The row number.")}}, {"row"}),
         tool("change_sheet", "Adds, renames, copies, moves or deletes a sheet, keeps its top rows and first columns in place while scrolling (freeze), or brings back the columns with who added and changed each row (add_row_history).",
              {{"action", oneOf({"add", "rename", "copy", "move", "delete", "freeze", "add_row_history"}, "What to do.")}, {"sheet", ::text("The sheet. Not for add.")}, {"name", ::text("The new name.")}, {"position", whole("For move: 1 is the first tab.")}, {"rows", whole("For freeze: how many rows. 0 for none.")}, {"columns", whole("For freeze: how many columns. 0 for none.")}}, {"action"}),
-        tool("set_view", "Sets which rows show and how they are grouped. Replaces the sheet's filter and groups. No cell changes. Use empty lists to show everything.",
+        tool("set_view", "Sets which rows show, how they are grouped and in which order. Replaces the sheet's filter and groups, and its sort if sort_by is given. No cell changes. Use empty lists to show everything.",
              {{"sheet", sheet}, {"match", oneOf({"all", "any"}, "Whether a row has to match every condition or any of them.")},
               {"filters", conditions("The conditions.")}, {"filter_groups", groupsOfConditions()},
               {"group_by", listOf(object({{"column", ::text("Column letter.")}, {"descending", flag("Z first.")}}, {"column"}), "Up to three columns.")},
+              {"sort_by", listOf(object({{"column", ::text("Column letter.")}, {"descending", flag("Largest or Z first.")}}, {"column"}), "The order of the rows, the most important column first, up to ten. Inside each group if there are groups. Leave out to keep what is there, [] for the order of the sheet.")},
               {"group_colors", listOf(object({{"column", ::text("Column letter.")}, {"value", ::text("As the cells show it. \"\" for blank cells.")}, {"color", ::text("Such as #2D7FF9, or automatic.")}}, {"column", "value", "color"}), "Colors of groups that should change. Groups have a color by themselves.")},
               {"summary_rows", flag("Whether each group ends with a row of summaries.")},
               {"summaries", listOf(object({{"column", ::text("Column letter.")}, {"calculation", oneOf(calcs(), "For columns of dates, min is the earliest, max the latest and range the days between.")}}, {"column", "calculation"}), "What the summary row under each group works out, one for each column. Leave out to keep what is there.")}},
@@ -186,6 +188,7 @@ static int64_t size(const Range& g) { return int64_t(g.r1 - g.r0 + 1) * (g.c1 - 
 // The exact value, except for dates, which read better the way they show.
 static QString plain(const Workbook& wb, int id, int r, int c) {
     const Value& v = wb.valueAt(id, r, c);
+    if (isSealed(v)) return "(encrypted)";  // also while the person can read it
     if (v.isNumber() && !isDateFormat(wb.styleAt(id, r, c).format)) return qs(numberToText(v.num()));
     return oneLine(qs(v.isNumber() ? wb.display(id, r, c) : v.isError() ? errText(v.err()) : valueToText(v)));
 }
@@ -255,6 +258,7 @@ QString AiTools::overview(const QJsonObject& in) const {
             for (int c : s->view.filterCols()) l << qs(colName(c));
             o += QString("  A filter on %1 shows %2 of %3 rows.\n").arg(l.join(", ")).arg(a.matching).arg(a.total);
         }
+        for (auto& g : s->view.sortBy) o += QString("  Shown in the order of %1%2.\n").arg(qs(colName(g.col)), QString(g.descending ? ", largest or Z first" : ""));
         for (auto& g : s->view.groupBy) o += QString("  Grouped by %1.\n").arg(qs(colName(g.col)));
         if (!s->view.groupBy.empty() && s->view.summaryRow) for (auto& g : s->view.summaries) o += QString("  Each group shows the %1 of column %2.\n").arg(calcName(g.calc), qs(colName(g.col)));
         if (o.size() > room) return o.left(room) + "\n(There is more. Read the sheets you need.)";
@@ -469,6 +473,7 @@ QString AiTools::view(const QJsonObject& in) {
         v.colors = now.colors;
         v.summaries = now.summaries;
         v.summaryRow = now.summaryRow;
+        v.sortBy = now.sortBy;
     }
     if (in.contains("summaries")) {
         v.summaries.clear();
@@ -487,8 +492,11 @@ QString AiTools::view(const QJsonObject& in) {
         v.groupBy.push_back({column(x.isString() ? x : o["column"], id), o["descending"].toBool()});
     }
     if (v.groupBy.size() > size_t(kMaxGroupBy)) throw QString("Rows can be grouped by three columns at most.");
+    if (in.contains("sort_by")) v.sortBy.clear();
+    for (const QJsonValue x : in["sort_by"].toArray()) v.sortBy.push_back({column(x.isString() ? x : x["column"], id), x["descending"].toBool()});
+    if (v.sortBy.size() > size_t(kMaxSortBy)) throw QString("Rows can be sorted by ten columns at most.");
     change([&] { wb->setView(id, v); });
-    if (!v.filters()) return v.groupBy.empty() ? QString("Every row shows, with no groups.") : QString("Grouped.");
+    if (!v.filters()) return (v.groupBy.empty() ? QString("Every row shows, with no groups.") : QString("Grouped.")) + (v.sortBy.empty() ? "" : " Sorted.");
     std::set<std::string> closed;
     const auto a = arrange(*wb, id, {}, closed);
     return QString("%1 of %2 rows show.").arg(a.matching).arg(a.total);
@@ -546,6 +554,7 @@ QString AiTools::columnSettings(const QJsonObject& in) {
     if (in.contains("type")) {
         Kind k;
         if (!kindFromName(ss(in["type"].toString()), k)) throw QString("type has to be one of: %1.").arg(kinds().join(", "));
+        if (k != t.kind && (k == Kind::Encrypted || t.kind == Kind::Encrypted)) throw QString("Only the person can encrypt a column or make it readable again, because it takes their password. Tell them to right-click its header and choose Column type.");
         if (k != t.kind) { const auto had = t.options; t = wb->suggestType(id, c, k); if (t.picks() && !had.empty()) t.options = had; if (now != s->colType.end()) t.takeRules(now->second); }
     }
     if (looks) {
@@ -734,7 +743,7 @@ QString AiTools::describe(const QString& t, const QJsonObject& in, bool done) co
     if (t == "clear_cells") return (done ? tr("Cleared %1") : tr("Clear %1")).arg(where);
     if (t == "format_cells") return (done ? tr("Formatted %1") : tr("Format %1")).arg(where);
     if (t == "sort_range") return (done ? tr("Sorted %1 by column %2") : tr("Sort %1 by column %2")).arg(where, in["column"].toString().left(5));
-    if (t == "set_view") return done ? tr("Changed the filter and groups") : tr("Change the filter and groups");
+    if (t == "set_view") return done ? tr("Changed the filter, groups and sort") : tr("Change the filter, groups and sort");
     if (t == "use_row_as_titles") return (done ? tr("Used row %1 as column titles") : tr("Use row %1 as column titles")).arg(in["row"].toInt());
     if (t == "set_column") return (done ? tr("Changed column %1") : tr("Change column %1")).arg(in["column"].toString().left(5));
     if (t == "change_rows_or_columns") {

@@ -51,6 +51,7 @@ private:
         std::optional<Reports> reports;
         std::vector<int> pages;  // ids of the pages in there that changed
         bool scripts = false;
+        bool scrub = false;  // a column became encrypted: what was readable has to leave the file
         std::vector<Script> scriptRows;
     };
     void run();
@@ -62,6 +63,7 @@ private:
     mutable std::mutex mu_;
     std::condition_variable wake_, idle_;
     std::deque<Job> jobs_;
+    bool scrub_ = false;  // still to do
     bool stop_ = false, working_ = false;
     std::string error_;
 

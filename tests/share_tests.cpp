@@ -237,6 +237,26 @@ static void people() {
     Workbook::person.clear();
 }
 
+static void secrets() {  // people type the password on their own computer; only encrypted texts travel
+    Room r;
+    set(r.wb, "A1", "Ann"); set(r.wb, "B1", "1234-5678"); set(r.wb, "B2", "first");
+    r.start();
+    auto& a = r.sit("Ann"); auto& b = r.sit("Ben");
+    r.settle();
+    { View v; v.conditions = {{1, Match::Contains, "first"}}; a.wb->setView(1, v); }
+    ColumnType t; t.kind = Kind::Encrypted; t.format = r.wb.newLock("password one"); OK(r.wb.setColumnType(1, 1, t) >= 0);
+    for (auto& s : r.seats) for (auto& m : s->down) { std::string raw = m; OK(raw.find("1234-5678") == std::string::npos); }
+    set(*b.wb, "B2", "typed meanwhile");  // readable, and it arrives after the column was encrypted
+    r.settle(); ALIKE(r, "encrypted"); EQ(valueToText(r.wb.valueAt(1, 1, 1)) == "typed meanwhile" ? "readable" : "", ""); OK(!a.wb->canUndo()); OK(a.wb->sheet(1)->view.conditions.empty());
+    OK(a.wb->locked()); EQ(a.wb->reveal(1, 0, 1), kMask); { const auto e = a.wb->setInput(1, 0, 1, "x"); EQ(e.value_or(""), Workbook::kLocked); }
+    OK(!a.wb->unlock("password two")); OK(a.wb->unlock("password one")); EQ(a.wb->reveal(1, 0, 1), "1234-5678"); OK(b.wb->locked());
+    set(*a.wb, "B3", "from Ann"); r.settle(); ALIKE(r, "typed"); EQ(r.wb.reveal(1, 2, 1), "from Ann"); EQ(b.wb->reveal(1, 2, 1), kMask);
+    // Another password: who was in stays in, and the old one is of no use
+    OK(r.wb.changePassword("password one", "password two")); r.settle(); ALIKE(r, "new password"); EQ(a.wb->reveal(1, 2, 1), "from Ann"); OK(!b.wb->unlock("password one")); OK(b.wb->unlock("password two")); EQ(b.wb->reveal(1, 2, 1), "from Ann");
+    // Two people encrypt a first column at the same moment
+    OK(r.wb.setColumnType(1, 1, {}) >= 0); r.settle(); ALIKE(r, "readable again"); EQ(get(*b.wb, "B1"), "1234-5678");
+    ColumnType u = t; t.format = a.wb->newLock("password one"); u.format = b.wb->newLock("password two"); OK(a.wb->setColumnType(1, 0, t) >= 0); OK(b.wb->setColumnType(1, 1, u) >= 0); r.settle(); ALIKE(r, "two at once"); EQ(get(r.wb, "A1") + get(r.wb, "B1"), std::string(kMask) + kMask);
+}
 static void breaks() {
     Room r;
     set(r.wb, "A1", "one"); r.start();
@@ -329,7 +349,7 @@ int main(int argc, char** argv) {
     const auto t = std::chrono::steady_clock::now();
     eager = argc > 4;
     if (argc > 2) { for (int s = std::atoi(argv[1]); s < std::atoi(argv[2]) && !failed; ++s) anything(unsigned(s), argc > 3 ? std::atoi(argv[3]) : 200); }
-    else { axes(); together(); columnsAndPages(); people(); breaks(); for (unsigned s = 1; s <= 12 && !failed; ++s) anything(s, 150); }
+    else { axes(); together(); columnsAndPages(); people(); secrets(); breaks(); for (unsigned s = 1; s <= 12 && !failed; ++s) anything(s, 150); }
     std::cout << passed << " passed, " << failed << " failed, " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count() << " s\n";
     std::error_code ec;
     fs::remove_all(dir(), ec);

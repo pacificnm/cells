@@ -37,6 +37,7 @@ class QPushButton;
 class QSplitter;
 class QMenuBar;
 class QTabBar;
+class SheetTabs;
 class QToolButton;
 class StripLabel;
 
@@ -60,7 +61,7 @@ public:
     GridView* grid() const { return grid_; }
     FormulaEdit* formulaBar() const { return bar_; }
     FunctionsPanel* functions() const { return panel_; }
-    QTabBar* tabs() const { return tabs_; }
+    QTabBar* tabs() const;
     QString problem() const;  // what is wrong with the formula being typed
     bool commitEdit(int dRow = 0, int dCol = 0);
     void cancelEdit();
@@ -73,7 +74,7 @@ public:
     AiPanel* assistant() const { return ai_; }
     void showAssistant(bool on);
     ViewPanel* viewPanel() const { return viewPanel_; }
-    void showViewPanel(int mode, int col = -1);  // 0 filter, 1 group. A column starts a rule for it
+    void showViewPanel(int mode, int col = -1);  // 0 filter, 1 group, 2 sort. A column starts a rule for it
     void numberStyle(const std::string& format, int decimals);  // a format, or more or fewer decimals
     void editColumn(int col, bool about = false);  // its type, options and title
     FormView* openForm(bool design = false, int which = 0);  // the form of the open sheet
@@ -88,7 +89,7 @@ public:
     bool leaveForm();  // false if the person stays there
     bool sheetsOn() const { return !facesOn_ && !reportsOn_; }  // or a form over them
     bool inSheets() const { return sheetsOn() && !form_; }
-    void clearRules(bool filters, bool groups);
+    void clearRules(bool filters, bool groups, bool sorts = false);
     void allowScripts();
     SheetSync* sync() const { return sync_; }
     SyncDialog* syncDialog(const QString& file = {});  // keeps the open sheet, or a new one, the same as an Excel file
@@ -124,6 +125,7 @@ private:
     void tick(int r, int c);
     void goToRow(int sheet, int row);  // in its primary column
     void openLink(int r, int c);
+    void toggleLock();  // encrypted columns
     void addLookups(int link);  // asks which columns of the linked sheet to show beside it
     void lookupHint(int sheet, int c);
     // Runs one undoable change, then redraws.
@@ -222,7 +224,7 @@ private:
     FormulaEdit* active_ = nullptr;  // where typing goes
     FunctionsPanel* panel_;
     AiPanel* ai_;
-    QTabBar* tabs_;
+    SheetTabs* tabs_;
     QSplitter* split_;
     QFrame *notice_, *namesNotice_, *syncBar_;
     StripLabel* syncText_;
@@ -241,7 +243,7 @@ private:
     QVBoxLayout* middle_;  // the sheet, the interface or the form
     std::vector<QWidget*> sheetParts_;   // hidden while an interface or a form shows
     std::vector<QAction*> sheetActs_;    // and what can't be done then
-    QToolButton *filterButton_, *groupButton_;
+    QToolButton *filterButton_, *groupButton_, *sortButton_;
     QToolButton *cancel_, *accept_, *zoomButton_;
     QFontComboBox* font_;
     QComboBox *size_, *format_;

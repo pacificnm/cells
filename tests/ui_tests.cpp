@@ -37,6 +37,7 @@
 #include "aipanel.h"
 #include "boardfilter.h"
 #include "celleditors.h"
+#include "columndialog.h"
 #include "fakeai.h"
 #include "formview.h"
 #include "functionspanel.h"
@@ -47,6 +48,7 @@
 #include "mainwindow.h"
 #include "recordview.h"
 #include "parts.h"
+#include "passworddialog.h"
 #include "profiledialog.h"
 #include "richtext.h"
 #include "sheetsync.h"
@@ -216,6 +218,22 @@ class UiTests : public QObject {
     void answer(const QString& button) { QTimer::singleShot(100, this, [button] { auto* m = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); if (!m) return; for (auto* b : m->buttons()) if (b->text() == button) { b->click(); return; } }); }
     void dialogShot(QWidget* d, const QString& n) { if (const auto s = qEnvironmentVariable("CELLS_SHOTS"); !s.isEmpty()) { QTest::qWait(60); d->grab().save(s + "/" + n + ".png"); } }
 
+    // The next password window: types this in it. An empty text closes it
+    void password(const QString& t, int times = 1) {
+        QTimer::singleShot(120, w, [=, this] {
+            auto* d = qobject_cast<PasswordDialog*>(QApplication::activeModalWidget());
+            if (!d) { qWarning("no password window came"); return; }
+            ++asked;
+            if (t.isEmpty()) { d->reject(); return; }
+            auto* e = d->findChild<QLineEdit*>("passwordNow");
+            for (int i = 1; i < times; ++i) { e->setText("not the password"); d->findChild<QPushButton*>("passwordOk")->click(); if (!d->isVisible() || e->selectedText().isEmpty()) qWarning("a wrong password was taken"); }
+            if (times > 1) dialogShot(d, "encrypted-unlock");
+            e->setText(t);
+            d->findChild<QPushButton*>("passwordOk")->click();
+        });
+    }
+    int asked = 0;
+
 private slots:
     void init() {
         QFile::remove(Prefs::file(Prefs::folder()));  // the test's own, see main
@@ -327,6 +345,59 @@ private slots:
         type("");
         QCOMPARE(shown(0, 2), "40");
         QCOMPARE(g()->row(), 1);
+    }
+    // A dragged tab only changes the workbook when it is dropped, and the sheet isn't drawn again on the way
+    void draggedTabs() {
+        auto& b = w->workbook();
+        const int one = sheet();
+        for (const char* n : {"Two", "Three", "Four"}) b.addSheet(n);
+        QTest::keyClick(w, Qt::Key_F11, Qt::ShiftModifier);  // adds a fifth, and the tabs catch up
+        const auto was = b.order();
+        QCOMPARE(int(was.size()), 5);
+        auto* t = w->tabs();
+        t->setCurrentIndex(0);
+        put("A1", "=SHEET()"); put("A2", "=Two!A1+1");
+        QCOMPARE(shown(0, 0), "1");
+        settle();
+        struct Draws : QObject { int n = 0; bool eventFilter(QObject*, QEvent* e) override { n += e->type() == QEvent::Paint; return false; } } draws;
+        vp()->installEventFilter(&draws);
+        const auto move = [&](int x) { const QPointF p(x, t->height() / 2); QMouseEvent e(QEvent::MouseMove, p, t->mapToGlobal(p), Qt::NoButton, Qt::LeftButton, {}); QApplication::sendEvent(t, &e); QCoreApplication::processEvents(); };
+        const auto slide = [&](int from, int to) {
+            const int a = t->tabRect(from).center().x(), z = t->tabRect(to).center().x();
+            QTest::mousePress(t, Qt::LeftButton, {}, {a, t->height() / 2});
+            QCoreApplication::processEvents();
+            draws.n = 0;
+            for (int k = 1; k <= 30; ++k) move(a + (z - a) * k / 30);
+        };
+        const auto drop = [&](int at) { QTest::mouseRelease(t, Qt::LeftButton, {}, {t->tabRect(at).center().x(), t->height() / 2}); };
+        const auto tabs = [&] { std::vector<int> o; for (int i = 0; i < t->count(); ++i) o.push_back(t->tabData(i).toInt()); return o; };
+        const auto undo = [&] { QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); };
+        const std::vector<int> then{was[1], was[2], was[3], was[0], was[4]};
+        const uint64_t last = b.lastChange();
+        slide(0, 3);
+        QCOMPARE(tabs(), then);
+        QCOMPARE(b.order(), was); QCOMPARE(b.lastChange(), last); QCOMPARE(draws.n, 0);
+        drop(3);
+        QCOMPARE(b.order(), then); QCOMPARE(t->tabText(3), "Sheet1"); QCOMPARE(t->currentIndex(), 3); QCOMPARE(sheet(), one);
+        QCOMPARE(shown(0, 0), "4"); QCOMPARE(shown(1, 0), "1");
+        QTest::qWait(400);  // until the tab has settled
+        // One step to take back
+        undo(); QCOMPARE(b.order(), was); QCOMPARE(tabs(), was); QCOMPARE(shown(0, 0), "1");
+        QTest::keyClick(g(), Qt::Key_Y, Qt::ControlModifier); QCOMPARE(b.order(), then);
+        undo(); t->setCurrentIndex(0); settle();
+        // There and back is no change
+        const uint64_t now = b.lastChange();
+        slide(0, 2); for (int k = 30; k >= 0; --k) move(t->tabRect(0).center().x() + k * 4);
+        drop(0); QCOMPARE(b.order(), was); QCOMPARE(b.lastChange(), now); QTest::qWait(400);
+        // Another sheet's tab: it opens, and is the one that moves
+        slide(3, 1); drop(1); QCOMPARE(sheet(), was[3]); QCOMPARE(b.order(), (std::vector<int>{was[0], was[3], was[1], was[2], was[4]})); QTest::qWait(400);
+        undo(); QCOMPARE(tabs(), was);
+        // A change by keyboard on the way comes after the drop
+        t->setCurrentIndex(0); settle();
+        slide(0, 3); undo(); QCOMPARE(b.order(), was); QCOMPARE(tabs(), was); drop(3); QCOMPARE(b.order(), was); QTest::qWait(400);
+        // Where nothing may change, the tabs go back
+        b.readOnly = true; t->setCurrentIndex(0); settle();
+        slide(0, 3); drop(3); QCOMPARE(b.order(), was); QTRY_COMPARE(tabs(), was); b.readOnly = false; QTest::qWait(400);
     }
     void linkedSheets() {
         put("A1", "10");
@@ -708,6 +779,42 @@ private slots:
         QCOMPARE(topButton("groupButton")->text(), "Grouped by State");
         shot("group-titles");
     }
+    void sortRows() {
+        tasks();
+        QVERIFY(topButton("sortButton")->mapTo(w, QPoint()).x() < topButton("filterButton")->mapTo(w, QPoint()).x());
+        QTest::mouseClick(topButton("sortButton"), Qt::LeftButton);
+        shot("sort-choose");
+        auto* l = part<QListWidget>("sortColumns");
+        QVERIFY(l); QCOMPARE(l->count(), 5);
+        QTest::mouseClick(l->viewport(), Qt::LeftButton, {}, l->visualItemRect(l->item(1)).center());
+        QCOMPARE(lines(), "1 3 6 2 4 7 9 5 8"); QCOMPARE(shown(2, 0), "Sand deck");  // nothing moved
+        QCOMPARE(topButton("sortButton")->text(), "Sorted by Status");
+        press("addSort"); choose("sort1", "Hours"); choose("sortOrder1", "Largest first");
+        QCOMPARE(lines(), "1 6 3 4 7 2 9 5 8"); QCOMPARE(topButton("sortButton")->text(), "Sorted by 2 columns");
+        shot("sort-two");
+        press("sortUp1"); QCOMPARE(lines(), "1 4 7 2 6 5 3 9 8"); QVERIFY(!part<QToolButton>("sortUp0")->isEnabled());
+        press("removeSort1"); choose("sortOrder0", "Smallest first"); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4");
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->cellRect(0, 0).center()); QVERIFY(!w->viewPanel()->isVisible());
+        // Keys follow the order on screen, and copying too
+        click(7, 0); QTest::keyClick(g(), Qt::Key_Down); QCOMPARE(g()->row(), 8); QTest::keyClick(g(), Qt::Key_Down); QCOMPARE(g()->row(), 2);
+        click(7, 0); click(2, 0, Qt::ShiftModifier); w->copy(false); QCOMPARE(QApplication::clipboard()->text().trimmed(), "Call plumber\nOil hinges\nSand deck");
+        // A changed row waits until the person leaves it
+        click(7, 3); type("7", Qt::Key_Tab); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4"); click(8, 0); QCOMPARE(lines(), "1 9 3 5 6 2 7 8 4");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4");
+        // New rows stay next to the one they were added to until then
+        click(4, 0); pick("Insert row below"); QCOMPARE(lines(), "1 9 10 3 5 6 7 2 8 4"); QCOMPARE(g()->row(), 5);
+        type("New", Qt::Key_Tab); QCOMPARE(lines(), "1 9 10 3 5 6 7 2 8 4"); click(0, 0); QCOMPARE(lines(), "1 9 10 3 5 7 2 8 4 6");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4");
+        click(4, 0); click(5, 0, Qt::ShiftModifier); pick("Insert 2 rows above"); QCOMPARE(lines(), "1 10 11 3 5 6 7 8 2 9 4");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4");
+        // With a filter and groups, from the menu of a column, and cleared
+        w->showViewPanel(1, 1); w->showViewPanel(0, 3); QCOMPARE(lines(), "1 [Done 2] 3 6 [Open 4] 9 2 7 4 [Waiting 2] 8 5"); choose("op-1.0", "≤"); write("value-1.0", "3");
+        QCOMPARE(lines(), "1 [Done 2] 3 6 [Open 2] 9 2 [Waiting 2] 8 5"); w->viewPanel()->shut();
+        shot("sort-filter-group");
+        w->showViewPanel(ViewPanel::Sort, 2); QCOMPARE(w->workbook().sheet(sheet())->view.sortBy.size(), size_t(2)); shot("sort-in-groups"); press("clear"); QVERIFY(w->workbook().sheet(sheet())->view.sortBy.empty());
+        w->viewPanel()->shut(); QCOMPARE(topButton("sortButton")->text(), "Sort"); QVERIFY(!topButton("sortButton")->isChecked());
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); w->clearRules(true, true, true); QCOMPARE(lines(), "all");
+    }
     void groupSummaries() {
         tasks();
         w->workbook().setInput(sheet(), 0, 5, "Paid"); w->workbook().setInput(sheet(), 0, 6, "Ready");
@@ -793,6 +900,7 @@ private slots:
                     for (int k = rnd(3); k > 0; --k) v.conditions.push_back({rnd(6), ops[rnd(7)], values[rnd(7)]});
                     if (rnd(4) == 0) v.sets.push_back({rnd(2) == 0, {{rnd(6), ops[rnd(7)], values[rnd(7)]}}});
                     for (int k = rnd(4); k > 0; --k) v.groupBy.push_back({rnd(6), rnd(2) == 0});
+                    for (int k = rnd(3); k > 0; --k) v.sortBy.push_back({rnd(6), rnd(2) == 0});
                     v.summaryRow = rnd(4) != 0; for (int k = rnd(3); k > 0; --k) v.setSummary(rnd(6), Calc(rnd(kCalcCount)));
                     w->workbook().setView(sheet(), v); g()->refresh();
                     break;
@@ -829,7 +937,7 @@ private slots:
         b.commit();
         QElapsedTimer t;
         t.start();
-        b.setView(sheet(), {true, {{2, Match::Greater, "100"}}, {}, {{1, false}}});
+        b.setView(sheet(), {true, {{2, Match::Greater, "100"}}, {}, {{1, false}}, {}, {}, true, {{3, true}, {4, false}}});
         g()->refresh();
         { View v = b.sheet(sheet())->view; for (int c = 0; c < 10; ++c) v.setSummary(c, Calc(1 + c)); b.setView(sheet(), v); g()->refresh(); vp()->repaint(); }
         qInfo() << "ms to filter and group 50,000 rows:" << t.elapsed();
@@ -2331,6 +2439,73 @@ private slots:
         }
         QApplication::setFont(was);
     }
+    void encryptedColumn() {
+        Workbook& b = w->workbook();
+        const int s = sheet();
+        const QString mask = QString::fromUtf8(kMask);
+        asked = 0;
+        b.begin();
+        const char* rows[][4] = {{"Router", "admin", "blue-Heron-52", "Hall closet"}, {"Alarm panel", "owner", "7391", "Front door"}, {"Backup drive", "", "maple tree lane 8", "Desk drawer"}};
+        for (int c = 0; c < 4; ++c) { b.setColumnTitle(s, c, std::array{"Account", "User", "Secret", "Place"}[c]); for (int r = 0; r < 3; ++r) if (*rows[r][c]) b.setInput(s, r, c, rows[r][c]); }
+        b.commit();
+        g()->refresh();
+        const auto shownIn = [&](int r, int c) { return qs(b.reveal(s, r, c)); };
+        // The first one asks for a new password, twice
+        w->editColumn(2); settle();
+        auto* d = w->findChild<ColumnDialog*>("columnDialog");
+        QVERIFY(d);
+        auto* kind = d->findChild<QComboBox*>("columnKind");
+        const auto choose = [&](ColumnDialog* x, Kind k) { auto* box = x->findChild<QComboBox*>("columnKind"); box->setCurrentIndex(box->findData(int(k))); };
+        auto* save = d->findChild<QPushButton*>("columnSave");
+        if (!save) for (auto* x : d->findChildren<QPushButton*>()) if (x->isDefault()) save = x;
+        QVERIFY(save);
+        choose(d, Kind::Encrypted);
+        QCOMPARE(kind->currentText(), QString("Encrypted"));
+        auto *one = d->findChild<QLineEdit*>("columnPassword"), *two = d->findChild<QLineEdit*>("columnPasswordAgain");
+        QVERIFY(one->isVisible() && two->isVisible() && !save->isEnabled()); QCOMPARE(one->echoMode(), QLineEdit::Password);
+        QTest::keyClicks(one, "short"); QVERIFY(!save->isEnabled()); one->clear(); QTest::keyClicks(one, "garden gate 9"); QVERIFY(!save->isEnabled()); QTest::keyClicks(two, "garden gate 8"); QVERIFY(!save->isEnabled()); two->clear(); QTest::keyClicks(two, "garden gate 9"); QVERIFY(save->isEnabled());
+        dialogShot(d, "encrypted-column");
+        save->click(); settle();
+        QCOMPARE(shown(0, 2), mask); QCOMPARE(shownIn(0, 2), QString("blue-Heron-52")); QVERIFY(!b.locked());
+        w->goTo("C1"); shot("encrypted-open");
+        w->copy(false); QCOMPARE(QApplication::clipboard()->text(), QString("blue-Heron-52"));
+        put("C4", "=not a formula"); QCOMPARE(shownIn(3, 2), QString("=not a formula")); w->goTo("C4"); QTest::keyClick(g(), Qt::Key_Delete); QVERIFY(b.valueAt(s, 3, 2).isBlank());
+        // Locked from the Data menu
+        QVERIFY(w->findChild<QAction*>("lockColumns")); w->findChild<QAction*>("lockColumns")->trigger();
+        QVERIFY(b.locked()); QCOMPARE(shownIn(0, 2), mask); w->goTo("C1"); shot("encrypted-locked"); w->copy(false); QCOMPARE(QApplication::clipboard()->text(), mask);
+        // Typing asks for it. Giving up changes nothing
+        password(""); w->goTo("C2"); QTest::keyClick(g(), Qt::Key_F2); QTest::qWait(250); QCOMPARE(asked, 1); QVERIFY(!g()->editing()); QVERIFY(b.locked());
+        password("garden gate 9", 2); QTest::keyClick(g(), Qt::Key_F2); QTRY_VERIFY_WITH_TIMEOUT(g()->editing(), 15000); QCOMPARE(asked, 2); QCOMPARE(shownIn(1, 2), QString("7391"));
+        w->activateWindow(); QVERIFY(QTest::qWaitForWindowActive(w)); QTRY_VERIFY(QApplication::focusWidget()); QVERIFY(QApplication::focusWidget() != g()); QVERIFY(g()->editing());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_End); type("x"); QCOMPARE(shownIn(1, 2), QString("7391x")); b.undo(); QCOMPARE(shownIn(1, 2), QString("7391"));
+        // Pasting into it
+        b.lock(); QApplication::clipboard()->setText("a1\nb2"); password(""); w->goTo("C5"); w->paste(false); QVERIFY(b.valueAt(s, 4, 2).isBlank());
+        password("garden gate 9"); w->paste(false); QCOMPARE(shownIn(5, 2), QString("b2")); QCOMPARE(asked, 4); QVERIFY(isSealed(b.valueAt(s, 5, 2)));
+        // The assistant never sees it, and can't change the type
+        { AiTools t; t.wb = &b; t.sheet = w->assistant()->sheet; t.change = w->assistant()->change; bool bad = false;
+          const auto run = [&](const char* n, const char* a) { return t.run(n, QJsonDocument::fromJson(a).object(), &bad); };
+          QString r = run("read_cells", R"j({"range":"A1:D3"})j"); QVERIFY2(r.contains("(encrypted)") && r.contains("Router") && !r.contains("Heron"), qPrintable(r));
+          r = run("find_cells", R"j({"text":"Heron"})j"); QVERIFY2(!r.contains("!C"), qPrintable(r)); r = run("describe_workbook", "{}"); QVERIFY2(!r.contains("Heron") && !r.contains("cells-"), qPrintable(r));
+          run("set_column", R"j({"column":"C","type":"any"})j"); QVERIFY(bad); bad = false; run("set_column", R"j({"column":"D","type":"encrypted"})j"); QVERIFY(bad); QVERIFY(b.sheet(s)->colType.at(2).kind == Kind::Encrypted && !b.sheet(s)->colType.count(3)); }
+        // A second column takes the same password
+        w->editColumn(3); settle(); d = w->findChild<ColumnDialog*>("columnDialog"); choose(d, Kind::Encrypted); QVERIFY(!d->findChild<QLineEdit*>("columnPassword")->isVisible()); d->accept(); settle(); QCOMPARE(shownIn(0, 3), QString("Hall closet")); QCOMPARE(b.sheet(s)->colType.at(3).format, b.sheet(s)->colType.at(2).format);
+        // Changing the password
+        { bool ran = false; QTimer::singleShot(150, w, [&] { auto* p = qobject_cast<PasswordDialog*>(QApplication::activeModalWidget()); if (!p) return; ran = true; p->findChild<QLineEdit*>("passwordNow")->setText("garden gate 9"); auto* n = p->findChild<QLineEdit*>("passwordNext"); QTest::keyClicks(n, "harbor light 3"); QTest::keyClicks(p->findChild<QLineEdit*>("passwordAgain"), "harbor light 3"); dialogShot(p, "encrypted-change"); p->findChild<QPushButton*>("passwordOk")->click(); if (p->isVisible()) p->reject(); });
+          w->findChild<QAction*>("changePassword")->trigger(); QVERIFY(ran); }
+        b.lock(); QVERIFY(!b.unlock("garden gate 9")); QVERIFY(b.locked());
+        // Readable again: the window asks for the password, and a wrong one doesn't close it
+        w->editColumn(3); settle(); d = w->findChild<ColumnDialog*>("columnDialog"); choose(d, Kind::Text); one = d->findChild<QLineEdit*>("columnPassword"); QVERIFY(one->isVisible() && !d->findChild<QLineEdit*>("columnPasswordAgain")->isVisible());
+        QTest::keyClicks(one, "garden gate 9"); d->accept(); QVERIFY(d->isVisible()); one->clear(); QTest::keyClicks(one, "harbor light 3"); d->accept(); settle(); QCOMPARE(shown(0, 3), QString("Hall closet")); QCOMPARE(shown(0, 2), mask);
+        // A form asks when it is sent
+        b.lock(); QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->formButton().center()); QVERIFY(formNow()); settle();
+        inForm<QLineEdit>("answer0")->setText("Safe"); emit inForm<QLineEdit>("answer0")->textEdited("Safe"); QTest::keyClicks(inForm<QLineEdit>("answer2"), "left 12 right 30");
+        const int rowsWere = b.sheet(s)->used().r1; password(""); QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton); QCOMPARE(b.sheet(s)->used().r1, rowsWere);
+        password("harbor light 3"); QTest::mouseClick(inForm<QPushButton>("formSubmit"), Qt::LeftButton); settle(); QCOMPARE(b.sheet(s)->used().r1, rowsWere + 1); QCOMPARE(shownIn(rowsWere + 1, 2), QString("left 12 right 30"));
+        // A record on a page: readable only when open
+        { RecordView r([](const std::function<void()>& fn) { fn(); return true; }); PageItem i; i.col = 2; b.lock(); r.open(&b, s, 0, {i}, true); r.resize(500, 200); r.show(); settle(); auto* open = r.findChild<QToolButton*>("unlock2"); QVERIFY(open && open->isVisible()); auto* e = r.findChild<QWidget*>("field2"); QVERIFY(e);
+          QVERIFY(b.unlock("harbor light 3")); r.sync(); settle(); QVERIFY(!open->isVisible()); }
+    }
+
     void columnWindowFits() {
         QApplication::clipboard()->setText("Pay From\tDue\nAccount 1\tsoon\nAccount 2\tlater");
         w->goTo("A1"); w->paste(false);
@@ -2504,7 +2679,9 @@ private slots:
         run("set_view", R"j({"filters":[],"group_by":[{"column":"B"}],"summaries":[{"column":"D","calculation":"average"},{"column":"E","calculation":"max"}]})j");
         QVERIFY(!bad); QVERIFY(w->workbook().sheet(sheet())->view.summary(3) == Calc::Average && w->workbook().sheet(sheet())->view.summary(4) == Calc::Max);
         run("set_view", R"j({"filters":[],"group_by":[{"column":"B"}],"summaries":[{"column":"D","calculation":"most"}]})j"); QVERIFY(bad);
-        run("set_view", R"j({"filters":[],"group_by":[]})j");
+        run("set_view", R"j({"filters":[],"group_by":[],"sort_by":[{"column":"D","descending":true},{"column":"A"}]})j"); QVERIFY(!bad); QCOMPARE(w->workbook().sheet(sheet())->view.sortBy.size(), size_t(2));
+        run("set_view", R"j({"filters":[],"group_by":[]})j"); QCOMPARE(w->workbook().sheet(sheet())->view.sortBy.size(), size_t(2));  // left out: stays
+        run("set_view", R"j({"filters":[],"group_by":[],"sort_by":[]})j"); QVERIFY(w->workbook().sheet(sheet())->view.sortBy.empty());
         QVERIFY(w->workbook().sheet(sheet())->view.summary(3) == Calc::Average);  // kept for the next time
         QCOMPARE(lines(), QString("all"));
         run("change_rows_or_columns", R"j({"action":"insert","kind":"rows","at":1,"count":2})j");
@@ -4494,6 +4671,31 @@ private slots:
         d->findChild<QComboBox*>("syncInto")->setCurrentIndex(1); settle(); t = d->findChild<QTableWidget*>("syncColumns"); for (int i = 0; i < 5; ++i) QCOMPARE(static_cast<QComboBox*>(t->cellWidget(i, 2))->currentText(), t->item(i, 0)->text());
         shots(d, "sync-into");
         QTest::mouseClick(d->findChild<QPushButton*>("syncOk"), Qt::LeftButton); settle(); QCOMPARE(int(b->sheet(s)->sync.cols.size()), 5); QCOMPARE(shown(1, 2), QString("Lost")); QCOMPARE(b->sheet(s)->used().r1, 3);
+        // Links to another sheet are offered, and lookups are there too, in gray with the reason
+        {
+            b->begin(); const int people = b->addSheet("People"), firms = b->addSheet("Firms"), jobs = b->addSheet("Jobs");
+            b->setInput(people, 0, 0, "Ann"); b->setInput(people, 1, 0, "Bob"); b->setInput(firms, 0, 0, "North"); b->setInput(firms, 0, 1, "Ann"); b->setColumnTitle(firms, 1, "Owner");
+            const auto link = [&](int s, int c, int to) { ColumnType x; x.kind = Kind::Link; x.target = to; b->setColumnType(s, c, x); };
+            link(firms, 1, people); link(jobs, 1, firms); for (int c = 0; c < 3; ++c) b->setColumnTitle(jobs, c, std::vector<std::string>{"No", "Firm", "Firm Owner"}[c]);
+            ColumnType look; look.kind = Kind::Lookup; look.target = firms; look.via = 1; look.show = 1; b->setColumnType(jobs, 2, look); b->commit();
+            put("jobs.xlsx", {{"No", "Firm", "Owner"}, {"J-1", "north", "bob"}, {"J-2", "North", "Ann"}});
+            w->goTo("Jobs!A1"); settle(); d = w->syncDialog(folder.filePath("jobs.xlsx")); QVERIFY(d); d->findChild<QComboBox*>("syncInto")->setCurrentIndex(1); settle(); t = d->findChild<QTableWidget*>("syncColumns");
+            auto* firm = static_cast<QComboBox*>(t->cellWidget(1, 2)); auto* owner = static_cast<QComboBox*>(t->cellWidget(2, 2)); auto* note = d->findChild<QLabel*>("syncNote");
+            QCOMPARE(firm->currentText(), QString("Firm")); QCOMPARE(owner->currentIndex(), 0);
+            const int gray = owner->findText("Firm Owner (lookup, filled in by Cells)"); QStringList all; for (int i = 0; i < owner->count(); ++i) all << owner->itemText(i); QVERIFY2(gray > 0, qPrintable(all.join(" / ")));
+            QVERIFY(!(owner->model()->flags(owner->model()->index(gray, 0)) & Qt::ItemIsEnabled)); QCOMPARE(owner->itemData(gray, Qt::ToolTipRole).toString(), QString("Shows Owner in Firms, through Firm"));
+            QVERIFY2(note->text().contains("Firm Owner is a lookup"), qPrintable(note->text())); settle(); QVERIFY(note->height() >= note->heightForWidth(note->width()));
+            shots(d, "sync-lookup"); if (qEnvironmentVariableIsSet("CELLS_SHOTS")) { owner->showPopup(); settle(); shots(owner->view()->window(), "sync-lookup-list"); owner->hidePopup(); }
+            t->item(2, 0)->setCheckState(Qt::Unchecked); QVERIFY(!note->text().contains("lookup")); d->reject(); settle();
+            // As a link of its own it can be chosen, and names are found, also those that a filter hides
+            link(jobs, 2, people); { View v; v.conditions = {{0, Match::Is, "Ann"}}; b->setView(people, v); }
+            d = w->syncDialog(folder.filePath("jobs.xlsx")); QVERIFY(d); d->findChild<QComboBox*>("syncInto")->setCurrentIndex(1); settle(); t = d->findChild<QTableWidget*>("syncColumns");
+            owner = static_cast<QComboBox*>(t->cellWidget(2, 2)); QVERIFY(owner->findText("Firm Owner") > 0); owner->setCurrentIndex(owner->findText("Firm Owner")); QVERIFY(!d->findChild<QLabel*>("syncNote")->text().contains("lookup"));
+            QTest::mouseClick(d->findChild<QPushButton*>("syncOk"), Qt::LeftButton); settle();
+            QCOMPARE(shown(0, 1) + "|" + shown(0, 2) + "|" + shown(1, 2), QString("North|Bob|Ann"));
+            // A column that was synced and became a lookup since isn't copied again beside it
+            b->setColumnType(jobs, 2, look); d = w->syncDialog(); QVERIFY(d); settle(); t = d->findChild<QTableWidget*>("syncColumns"); QCOMPARE(t->item(2, 0)->checkState(), Qt::Unchecked); QCOMPARE(static_cast<QComboBox*>(t->cellWidget(2, 2))->currentIndex(), 0); d->reject(); settle();
+        }
         // Closing while a file is being read
         SheetSync::patience = 3000; put("orders.xlsx", one, -200); QTest::qWait(200); QElapsedTimer clock; clock.start(); w->close(); settle(); QVERIFY(clock.elapsed() < 1500);
     }

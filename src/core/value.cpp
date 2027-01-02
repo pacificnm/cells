@@ -1,5 +1,7 @@
 #include "value.h"
 
+#include "vault.h"
+
 #include <cmath>
 #include <cstdio>
 #include <cwctype>
@@ -89,7 +91,7 @@ std::string numberToText(double n) {
 std::string valueToText(const Value& v) {
     switch (v.type()) {
         case Value::Type::Number: return numberToText(v.num());
-        case Value::Type::Text: return v.str();
+        case Value::Type::Text: return masked(v).str();
         case Value::Type::Bool: return v.boolean() ? "TRUE" : "FALSE";
         case Value::Type::Error: return errText(v.err());
         default: return {};

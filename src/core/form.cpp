@@ -112,7 +112,7 @@ Value answerValue(const Workbook& wb, int id, int col, const Answer& a) {
     if (trim(a.text).empty()) return {};
     const ColumnType t = formType(wb, id, col);
     if (t.kind == Kind::Any && a.text[0] == '=') return Value::text(a.text);
-    if (t.kind == Kind::LongText) return Value::text(a.text);
+    if (t.kind == Kind::LongText || t.kind == Kind::Encrypted) return Value::text(a.text);
     return t.read(guard(a.text));
 }
 std::vector<int> columnsBefore(const Form& f, int item) {
@@ -146,6 +146,7 @@ std::optional<std::string> problem(const Workbook& wb, int id, const FormItem& q
     if (q.section) return {};
     const ColumnType t = formType(wb, id, q.col);
     const Value v = answerValue(wb, id, q.col, a);
+    if (t.kind == Kind::Encrypted && !v.isBlank() && !wb.canOpen(id, q.col)) return Workbook::kLocked;
     if (auto why = wb.wrong(t, v, a.text)) return why;  // the column's own rules
     if (t.picks() && !q.only.empty()) for (auto& p : t.parts(valueToText(v))) {
         auto is = [&](const std::string& o) { return lower(o) == lower(p); };
@@ -178,7 +179,7 @@ int submitForm(Workbook& wb, int id, const Form& f, const Answers& answers) {
             x.value = p.v;
             x.rich = std::make_shared<const std::string>(p.a.rich);
             wb.setCell(id, row, p.col, x);
-        } else wb.setInput(id, row, p.col, guard(!typed && p.t.kind != Kind::Any ? editText(p.v, p.t.format) : p.a.text));
+        } else wb.setInput(id, row, p.col, p.t.kind == Kind::Encrypted ? p.a.text : guard(!typed && p.t.kind != Kind::Any ? editText(p.v, p.t.format) : p.a.text));
     }
     for (auto& [c, e] : formulas) { Cell x = s->at(row, c); x.formula = e; x.value = {}; wb.setCell(id, row, c, x); }
     wb.commit();

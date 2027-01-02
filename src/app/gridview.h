@@ -54,6 +54,8 @@ public:
     std::vector<int> rowsFrom(int row, int count) const;  // rows that show, from this one down
     int stepRow(int row, int by) const;                 // to another row that shows
     void release() { held_ = -1; }  // rows go where they belong at the next refresh
+    // New rows were added above or below this one. A sort leaves them there until the person leaves them.
+    void keepBeside(int from, int to, int row);
     void hold(int row);         // after typing: keep the row where it is until the person leaves it
     void keep(int from, int to);  // new empty rows show even if they don't match
     void openGroups(bool open);
@@ -220,6 +222,8 @@ private:
     cells::View view_;      // the filter and groups that arr_ was made with
     std::set<int> keep_;    // rows that show although they don't match
     int held_ = -1;         // the row being filled in, while nothing moves
+    struct { int from = 0, to = -1, row = 0; std::shared_ptr<const cells::Axis> ids; } added_;  // new rows, and the one they belong next to
+    void placeAdded();
     std::map<int, std::set<std::string>> closed_;  // each sheet's closed groups
     double zoom_ = 1;
     Drag drag_ = None;

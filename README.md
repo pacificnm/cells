@@ -1,7 +1,7 @@
 # Cells
 
 A free, open source spreadsheet for the desktop. C++ and Qt, with every workbook
-kept in one SQLite file. Version 0.29.
+kept in one SQLite file. Version 0.32.
 
 ## What works
 
@@ -13,12 +13,13 @@ kept in one SQLite file. Version 0.29.
   checkboxes, phone numbers, email addresses, web addresses, currency, percentages, whole and decimal
   numbers, and links to the rows of another sheet
 - Lookup columns, which show other columns of the linked rows and follow every change
+- Encrypted columns, which can be read only after you enter their password
 - Created, Created By, Last Modified and Modified By in every sheet, filled in by Cells
 - Column titles of your own in place of the letters (double-click a column header). Row 1 is a row like any other, and
   any row of names can become the titles (right-click its number)
 - An assistant that answers questions about the workbook and makes changes, with Claude, OpenAI, Gemini,
   Mistral, OpenRouter, Ollama, LM Studio or anything else that speaks OpenAI's chat format
-- Filters built from conditions, and rows grouped by up to three columns
+- Filters built from conditions, rows grouped by up to three columns, and a sort by as many as ten
 - Forms: a page of questions for each sheet, that adds a row when it is filled in
 - Interfaces: pages made from your sheets, as an overview, a calendar, cards, details or a dashboard
 - Reports: sheets that each build one visual by dragging fields onto Columns, Rows, Color, Size and Label, with calculated
@@ -41,7 +42,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.30.0_amd64.deb
+    sudo apt install ./cells_0.32.0_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -51,7 +52,7 @@ leaves your workbooks and your profile alone. To make the package yourself, buil
 ## Build and run
 
 You need CMake 3.21, a C++20 compiler, Qt 6.4 or later (Widgets, Network, Svg and WebSockets), SQLite 3.37
-or later, zlib and libsodium. Without WebSockets and libsodium, add `-DCELLS_SHARING=OFF`: Cells then has no Share and Join. QtKeychain is optional: without it, API keys are forgotten when Cells closes. CMake downloads QuickJS-ng, which runs the JavaScript functions.
+or later, zlib and libsodium. Without WebSockets, add `-DCELLS_SHARING=OFF`: Cells then has no Share and Join. QtKeychain is optional: without it, API keys are forgotten when Cells closes. CMake downloads QuickJS-ng, which runs the JavaScript functions.
 
 **Linux (Ubuntu 24.04)**: built and tested here.
 
@@ -151,7 +152,7 @@ goes to the others as it is made. The cell each person is in has a colored outli
 - If two people change the same cell, the change that reaches the host last stays. If you type in a row that somebody is just
   deleting, it isn't saved, and Cells says so.
 - Undo takes back your own changes, and leaves cells that somebody else has changed since.
-- Filters and groups are your own. **Use this filter and grouping for everyone** in the Data menu gives them to the others.
+- Sorts, filters and groups are your own. **Use this sort, filter and grouping for everyone** in the Data menu gives them to the others.
 - While the person who shares has a question from Cells open, such as the Column type window, changes from others wait until it is closed.
 - A workbook's own functions are off on each computer until that person allows them, and again after somebody changes them.
 - The Share window lists who has access. Removing somebody also cancels the invite they used, so they can't come back with it.
@@ -229,6 +230,7 @@ a gray tag in a select. The column can go back to **Anything** at any time.
 - **Link to another sheet**: choose rows of another sheet by the name in its primary column. A new name adds a row there. Ctrl+click a link to go to its row. When a name changes in that sheet, the links change with it.
   If that sheet has a filter on, only the rows it shows can be chosen. Links that were already made stay.
 - **Lookup**: shows another column of the linked rows. See below.
+- **Encrypted**: text that can be read only after you enter a password. See below.
 
 Every sheet has a **primary column**, marked with a key: the first one, until you right-click another column header and
 choose **Make this the primary column**. If two rows have the same name, links go to the first. A name worked out by a
@@ -248,6 +250,28 @@ in the header's right-click menu move the selected columns by one place.
 The title, type, rules, description, width and formatting go along. Formulas, filters, groups, summaries, links, lookups,
 forms and pages keep using the same columns. Some formulas depend on the order itself: `=SUM(B:C)` can't follow a
 column that leaves the two, and `VLOOKUP` counts columns. Cells says how many answers changed, and Undo takes the move back.
+
+### Encrypted columns
+
+Right-click a column header, choose **Column type** and then **Encrypted**. The first time, you choose a password of at least 8
+characters, and it opens every encrypted column of the workbook. Cells makes the key from it and keeps neither: when the
+workbook is opened again its encrypted columns show dots, until you double-click a cell or choose **Data > Unlock encrypted
+columns** and enter the password. **Lock encrypted columns** hides them again before you close the workbook. **Change
+encryption password** is in the same menu.
+
+- **A forgotten password can't be recovered**, by you or anyone else.
+- The cells are encrypted in the file, in the undo history and in what is sent when you share the workbook. Other people who share
+  it need the password too, and have to have Cells 0.32 or later.
+- Formulas, lookups, sorting, groups, reports, search and the assistant never get what the cells say, also while you can read it.
+  Filters can only ask whether a cell is empty.
+- Encrypting a column clears the undo history and cleans the old text out of the file. It can't reach copies of the workbook you
+  made before, the Excel file the data came from, or what a disk still holds of files that were deleted or replaced.
+- While the columns are unlocked, the key and what is on screen are in the computer's memory, and what you copy is readable on the
+  clipboard.
+- Titles, which cells are empty, and about how long each text is can be seen without the password. Someone who can change the file
+  can't read or make up texts, but could swap or remove encrypted cells.
+- Cells before 0.32 doesn't open a workbook with encrypted columns.
+- The cells are encrypted with XChaCha20-Poly1305 and the key is made with Argon2id, both from libsodium.
 
 ### Lookup columns
 
@@ -317,9 +341,13 @@ Ctrl+Shift+7 draws a line around the selection and Ctrl+Shift+- takes all lines 
 An edge belongs to both cells next to it. Where two imported cells disagree, the heavier line shows. Sorting
 leaves borders where they are, as Excel does.
 
-## Filters and groups
+## Sort, filters and groups
 
-**Filter**, above the grid, shows only the rows that match your conditions. Match all of them or
+**Sort**, above the grid, shows the rows in the order of a column. Add more columns to decide between rows that are the same
+in the first, and use the arrow to put one earlier. Each has its own direction, and empty cells come last. The order follows
+every change: a row you change or add goes to its place when you leave it. With groups, the rows are sorted inside each group.
+
+**Filter** shows only the rows that match your conditions. Match all of them or
 any of them, and add a condition group to mix the two. Text, numbers, dates and TRUE/FALSE
 columns each have their own comparisons, and dates understand words such as `today`, `3 days ago`
 and `the past week`. A condition with no value yet is left out.
@@ -334,9 +362,10 @@ are checked for check boxes, and for most columns how many cells are filled, emp
 group, uses only the rows that match the filter, and still shows when the group is closed. Summaries aren't cells, so formulas
 can't refer to them. The Group box and the **Data** menu can hide the rows.
 
-Neither one moves or deletes anything: row numbers stay with their rows, and formulas give the same
+None of the three moves or deletes anything: row numbers stay with their rows, and formulas give the same
 answers. Copying, clearing, filling, formatting and deleting rows leave hidden rows alone. Formatting a
-whole column covers all of it. Sorting puts whole rows in a new order, hidden ones too. A row you
+whole column covers all of it. **Move rows into order** in the **Data** menu, also in the toolbar, is the one that
+moves the cells themselves: whole rows, hidden ones too. A row you
 are filling in stays where it is until you leave it. The rules are saved with the sheet and can be
 undone. Which groups are closed isn't saved. `SUBTOTAL` doesn't skip rows that a filter hides.
 
@@ -347,7 +376,8 @@ file** and pick the file. Cells copies its rows into a sheet, and does it again 
 
 - **Which file**: always the same one, or the newest file in the folder with a name such as `orders-*.xlsx`. Cells
   suggests the second when the name has a date in it.
-- **Columns**: all of them, or those you tick. They go to new columns, or to columns that the sheet already has.
+- **Columns**: all of them, or those you tick. They go to new columns, or to columns that the sheet already has,
+  also links to another sheet. Lookup columns are in gray in the list, because Cells fills them in through their link.
 - **Tells rows apart**: a column that is different in every row, such as an order number, or several that are together. Cells
   finds each row again by it, updates what changed and adds new rows at the bottom. Without one, each sync replaces all rows in order.
 - **Rows that are no longer in the file** stay, or are deleted if you choose so.

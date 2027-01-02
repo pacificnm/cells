@@ -13,7 +13,7 @@
 namespace cells {
 
 static constexpr int kAppId = 0x43454C4C;  // "CELL"
-static constexpr int kVersion = 1;
+static constexpr int kVersion = 2;  // 2: some column is encrypted. Before that Cells would lose its lock, and with it what the cells say
 
 static const char* const kSchema = R"(
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT) STRICT;
@@ -285,9 +285,9 @@ std::unique_ptr<Storage> Storage::open(const std::string& path, bool create, con
     sqlite3_db_config(db, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr);
     sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_TRIGGER, 0, nullptr);
     sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_VIEW, 0, nullptr);
-    sql(db, "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON;");
+    sql(db, "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=TRUNCATE; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;");
     if (create) {
-        const std::string head = "BEGIN EXCLUSIVE; PRAGMA application_id=" + std::to_string(kAppId) + "; PRAGMA user_version=" + std::to_string(kVersion) + ";";
+        const std::string head = "BEGIN EXCLUSIVE; PRAGMA application_id=" + std::to_string(kAppId) + "; PRAGMA user_version=1;";
         if (!sql(db, head.c_str()) || !sql(db, kSchema) || !sql(db, "COMMIT")) return fail(std::string("Cells couldn't create this file: ") + sqlite3_errmsg(db));
     } else {
         if (!sql(db, "BEGIN IMMEDIATE; COMMIT")) {
@@ -377,6 +377,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             if (kind == "set") { sets[{i->first, q.num(1)}] = v.sets.size(); v.sets.push_back({op != "any", {}}); continue; }
             if (col < 0 || col >= kMaxCols) continue;
             if (kind == "group") { if (v.groupBy.size() < kMaxGroupBy) v.groupBy.push_back({int(col), op == "desc"}); continue; }
+            if (kind == "sort") { if (v.sortBy.size() < kMaxSortBy) v.sortBy.push_back({int(col), op == "desc"}); continue; }
             if (kind == "color") {
                 if (op.size() == 7 && op[0] == '#' && op.find_first_not_of("0123456789abcdef", 1) == op.npos) v.setColor(int(col), q.text(6), int(std::strtol(op.c_str() + 1, nullptr, 16)));
                 continue;
@@ -717,6 +718,7 @@ void Storage::save(const Workbook& wb) {
         const Sheet& before = old == saved_.end() ? none : *old->second;
         Sheet::diff(before, *s, [&, id = id](int r, int c, const Cell&, const Cell& now) { j.cells.push_back({id, r, c, now, now.spilled ? wb.filledBy(id, r, c).value_or(0) : 0}); });
         Sheet::diffLogs(before, *s, [&, id = id](int r, const RowLog& l) { j.logs.emplace_back(id, r, l); });
+        if (s->newLocks(before)) j.scrub = true;
         if (!before.sameLayout(*s)) j.layouts.push_back(std::make_shared<Sheet>(*s));
         if (!(before.forms == s->forms)) j.forms.push_back(std::make_shared<Sheet>(*s));
     }
@@ -908,6 +910,7 @@ bool Storage::write(const Job& j, std::string& error) {
             for (auto& c : g.conditions) if (!put("condition", at, c.col, matchName(c.op), c.value)) return fail();
         }
         for (auto& g : v.groupBy) if (!put("group", -1, g.col, g.descending ? "desc" : "asc", {})) return fail();
+        for (auto& g : v.sortBy) if (!put("sort", -1, g.col, g.descending ? "desc" : "asc", {})) return fail();
         for (auto& g : v.colors) { char hex[8]; std::snprintf(hex, sizeof hex, "#%06x", unsigned(g.color) & 0xFFFFFF); if (!put("color", -1, g.col, hex, g.value)) return fail(); }
         for (auto& g : v.summaries) if (!put("summary", -1, g.col, calcName(g.calc), {})) return fail();
         if (!v.summaryRow && !put("summary_row", -1, -1, "off", {})) return fail();
@@ -1043,7 +1046,12 @@ bool Storage::write(const Job& j, std::string& error) {
         Stmt s(db_, "INSERT INTO script (id, name, source) VALUES (?, ?, ?)");
         for (auto& x : j.scriptRows) { s.bind(1, x.id); s.bind(2, x.name); s.bind(3, x.source); if (!s.exec()) return fail(); }
     }
-    return sql(db_, "COMMIT") || fail();
+    if (j.scrub && !sql(db_, "PRAGMA user_version=2")) return fail();
+    if (!sql(db_, "COMMIT")) return fail();
+    // Pages that aren't used any more can still hold old cells. Nothing is lost if it can't be done now, so it isn't a failure to save
+    scrub_ = scrub_ || j.scrub;
+    if (scrub_ && sql(db_, "VACUUM")) scrub_ = false;
+    return true;
 }
 
 bool Storage::flush(std::string* error) {

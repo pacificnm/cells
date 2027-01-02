@@ -18,6 +18,10 @@ class QScrollArea;
 class QSpinBox;
 class QVBoxLayout;
 
+class ColumnDialog;
+// After the window closed: opens the encrypted columns, or makes the key for the first one. False if that fails.
+bool takePassword(cells::Workbook& wb, const ColumnDialog& d, cells::ColumnType& t);
+
 class ColumnDialog : public QDialog {
     Q_OBJECT
 public:
@@ -29,6 +33,9 @@ public:
     void editAbout();       // starts there
     void setKind(cells::Kind k);
     std::vector<int> lookups() const;  // for links: columns of the other sheet to add beside it
+    enum class Ask { Nothing, New, Enter };
+    Ask asks() const;      // whether the chosen type needs a password: a new one, or the one that encrypted columns have
+    void accept() override;
     bool primary() const;  // whether it should be the sheet's primary column
 
 protected:
@@ -54,8 +61,10 @@ private:
     QComboBox *kind_, *date_, *phone_, *symbol_, *negative_, *target_, *via_, *show_;
     QSpinBox* decimals_;
     QCheckBox *time_, *commas_, *many_, *primary_, *required_, *strict_;
-    QWidget *optionPart_, *datePart_, *phonePart_, *numberPart_, *moneyPart_, *linkPart_, *lookupPart_, *limitPart_, *domainPart_;
-    QLabel *leastName_, *mostName_;
+    QWidget *optionPart_, *datePart_, *phonePart_, *numberPart_, *moneyPart_, *linkPart_, *lookupPart_, *secretPart_, *limitPart_, *domainPart_;
+    QLabel *leastName_, *mostName_, *passwordName_, *againName_, *secretNote_;
+    QLineEdit *password_, *again_;
+    friend bool takePassword(cells::Workbook& wb, const ColumnDialog& d, cells::ColumnType& t);
     cells::Limits limits_ = cells::Limits::None;                          // what the limits are about now
     std::map<cells::Limits, std::pair<QString, QString>> typed_;          // limits of other types, in case the person goes back
     QScrollArea* scroll_;

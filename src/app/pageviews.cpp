@@ -57,7 +57,7 @@ void drawField(QPainter& p, const QRect& box, const Workbook& wb, int id, int ro
     const ColumnType* t = wb.lookAt(id, row, col);
     const Value& v = s->at(row, col).value;
     bool red = false;
-    const std::string text = wb.display(id, row, col, &red);
+    const std::string text = wb.reveal(id, row, col, &red);
     const auto fm = p.fontMetrics();
     if (v.isBool() || (t && t->kind == Kind::Checkbox && v.isBlank())) {
         const bool on = v.isBool() && v.boolean();
@@ -395,7 +395,7 @@ void CalendarView::paintEvent(QPaintEvent*) {
             int x = in.left() + fontMetrics().horizontalAdvance(t) + 8;
             p.setPen(th.mute);
             for (auto& i : page_.items) if (i.type == PageItem::Field && x < in.right() - 24) {
-                const QString s = qs(wb_->display(page_.sheet, e.row, i.col)).left(200).replace('\n', ' ');
+                const QString s = qs(wb_->reveal(page_.sheet, e.row, i.col)).left(200).replace('\n', ' ');
                 if (s.trimmed().isEmpty()) continue;
                 p.drawText(QRect(x, in.top(), in.right() - x, h), Qt::AlignVCenter | Qt::AlignLeft, fontMetrics().elidedText(s, Qt::ElideRight, in.right() - x));
                 x += fontMetrics().horizontalAdvance(s) + 8;
@@ -502,7 +502,7 @@ bool CalendarView::event(QEvent* e) {
         const int i = barAt(h->pos());
         if (i < 0) { QToolTip::hideText(); return true; }
         QString t = label(entries_[i], true);
-        for (auto& x : page_.items) if (const std::string s = x.type == PageItem::Field ? wb_->display(page_.sheet, entries_[i].row, x.col) : std::string(); !trim(s).empty()) t += "\n" + qs(columnLabel(*wb_, page_.sheet, x.col)) + ": " + qs(s).left(200);
+        for (auto& x : page_.items) if (const std::string s = x.type == PageItem::Field ? wb_->reveal(page_.sheet, entries_[i].row, x.col) : std::string(); !trim(s).empty()) t += "\n" + qs(columnLabel(*wb_, page_.sheet, x.col)) + ": " + qs(s).left(200);
         QToolTip::showText(h->globalPos(), "<p style='white-space:pre-wrap'>" + t.toHtmlEscaped() + "</p>", this);
         return true;
     }

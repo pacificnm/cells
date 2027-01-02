@@ -167,6 +167,13 @@ void Sheet::diff(const Sheet& a, const Sheet& b, const std::function<void(int, i
         }
     }
 }
+bool Sheet::newLocks(const Sheet& before) const {
+    std::map<std::string, int> n;
+    for (auto& [c, t] : colType) if (t.kind == Kind::Encrypted) ++n[t.format];
+    if (n.empty()) return false;
+    for (auto& [c, t] : before.colType) if (t.kind == Kind::Encrypted) --n[t.format];
+    return std::any_of(n.begin(), n.end(), [](auto& x) { return x.second > 0; });
+}
 bool Sheet::sameLayout(const Sheet& o) const {
     return rowSize == o.rowSize && colSize == o.colSize && rowStyle == o.rowStyle && colStyle == o.colStyle && colTitle == o.colTitle && colAbout == o.colAbout && colType == o.colType && primary == o.primary &&
            freezeRows == o.freezeRows && freezeCols == o.freezeCols && nameRows == o.nameRows && view == o.view && forms == o.forms && sync == o.sync;
