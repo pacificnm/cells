@@ -1264,6 +1264,8 @@ void Workbook::setView(int id, View v) {
     for (auto& s : v.sets) fix(s.conditions);
     std::erase_if(v.groupBy, [](auto& g) { return g.col < 0 || g.col >= kMaxCols; });
     if (v.groupBy.size() > kMaxGroupBy) v.groupBy.resize(kMaxGroupBy);
+    std::erase_if(v.sortBy, [](auto& s) { return s.col < 0 || s.col >= kMaxCols; });
+    if (v.sortBy.size() > kMaxSortBy) v.sortBy.resize(kMaxSortBy);
     std::erase_if(v.colors, [](auto& c) { return c.col < 0 || c.col >= kMaxCols; });
     std::erase_if(v.summaries, [](auto& s) { return s.col < 0 || s.col >= kMaxCols || s.calc == Calc::None; });
     if (v.empty()) v.all = true;

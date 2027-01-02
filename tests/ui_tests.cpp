@@ -708,6 +708,42 @@ private slots:
         QCOMPARE(topButton("groupButton")->text(), "Grouped by State");
         shot("group-titles");
     }
+    void sortRows() {
+        tasks();
+        QVERIFY(topButton("sortButton")->mapTo(w, QPoint()).x() < topButton("filterButton")->mapTo(w, QPoint()).x());
+        QTest::mouseClick(topButton("sortButton"), Qt::LeftButton);
+        shot("sort-choose");
+        auto* l = part<QListWidget>("sortColumns");
+        QVERIFY(l); QCOMPARE(l->count(), 5);
+        QTest::mouseClick(l->viewport(), Qt::LeftButton, {}, l->visualItemRect(l->item(1)).center());
+        QCOMPARE(lines(), "1 3 6 2 4 7 9 5 8"); QCOMPARE(shown(2, 0), "Sand deck");  // nothing moved
+        QCOMPARE(topButton("sortButton")->text(), "Sorted by Status");
+        press("addSort"); choose("sort1", "Hours"); choose("sortOrder1", "Largest first");
+        QCOMPARE(lines(), "1 6 3 4 7 2 9 5 8"); QCOMPARE(topButton("sortButton")->text(), "Sorted by 2 columns");
+        shot("sort-two");
+        press("sortUp1"); QCOMPARE(lines(), "1 4 7 2 6 5 3 9 8"); QVERIFY(!part<QToolButton>("sortUp0")->isEnabled());
+        press("removeSort1"); choose("sortOrder0", "Smallest first"); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4");
+        QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->cellRect(0, 0).center()); QVERIFY(!w->viewPanel()->isVisible());
+        // Keys follow the order on screen, and copying too
+        click(7, 0); QTest::keyClick(g(), Qt::Key_Down); QCOMPARE(g()->row(), 8); QTest::keyClick(g(), Qt::Key_Down); QCOMPARE(g()->row(), 2);
+        click(7, 0); click(2, 0, Qt::ShiftModifier); w->copy(false); QCOMPARE(QApplication::clipboard()->text().trimmed(), "Call plumber\nOil hinges\nSand deck");
+        // A changed row waits until the person leaves it
+        click(7, 3); type("7", Qt::Key_Tab); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4"); click(8, 0); QCOMPARE(lines(), "1 9 3 5 6 2 7 8 4");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4");
+        // New rows stay next to the one they were added to until then
+        click(4, 0); pick("Insert row below"); QCOMPARE(lines(), "1 9 10 3 5 6 7 2 8 4"); QCOMPARE(g()->row(), 5);
+        type("New", Qt::Key_Tab); QCOMPARE(lines(), "1 9 10 3 5 6 7 2 8 4"); click(0, 0); QCOMPARE(lines(), "1 9 10 3 5 7 2 8 4 6");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4");
+        click(4, 0); click(5, 0, Qt::ShiftModifier); pick("Insert 2 rows above"); QCOMPARE(lines(), "1 10 11 3 5 6 7 8 2 9 4");
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); QCOMPARE(lines(), "1 8 9 3 5 6 2 7 4");
+        // With a filter and groups, from the menu of a column, and cleared
+        w->showViewPanel(1, 1); w->showViewPanel(0, 3); QCOMPARE(lines(), "1 [Done 2] 3 6 [Open 4] 9 2 7 4 [Waiting 2] 8 5"); choose("op-1.0", "≤"); write("value-1.0", "3");
+        QCOMPARE(lines(), "1 [Done 2] 3 6 [Open 2] 9 2 [Waiting 2] 8 5"); w->viewPanel()->shut();
+        shot("sort-filter-group");
+        w->showViewPanel(ViewPanel::Sort, 2); QCOMPARE(w->workbook().sheet(sheet())->view.sortBy.size(), size_t(2)); shot("sort-in-groups"); press("clear"); QVERIFY(w->workbook().sheet(sheet())->view.sortBy.empty());
+        w->viewPanel()->shut(); QCOMPARE(topButton("sortButton")->text(), "Sort"); QVERIFY(!topButton("sortButton")->isChecked());
+        QTest::keyClick(g(), Qt::Key_Z, Qt::ControlModifier); w->clearRules(true, true, true); QCOMPARE(lines(), "all");
+    }
     void groupSummaries() {
         tasks();
         w->workbook().setInput(sheet(), 0, 5, "Paid"); w->workbook().setInput(sheet(), 0, 6, "Ready");
@@ -793,6 +829,7 @@ private slots:
                     for (int k = rnd(3); k > 0; --k) v.conditions.push_back({rnd(6), ops[rnd(7)], values[rnd(7)]});
                     if (rnd(4) == 0) v.sets.push_back({rnd(2) == 0, {{rnd(6), ops[rnd(7)], values[rnd(7)]}}});
                     for (int k = rnd(4); k > 0; --k) v.groupBy.push_back({rnd(6), rnd(2) == 0});
+                    for (int k = rnd(3); k > 0; --k) v.sortBy.push_back({rnd(6), rnd(2) == 0});
                     v.summaryRow = rnd(4) != 0; for (int k = rnd(3); k > 0; --k) v.setSummary(rnd(6), Calc(rnd(kCalcCount)));
                     w->workbook().setView(sheet(), v); g()->refresh();
                     break;
@@ -829,7 +866,7 @@ private slots:
         b.commit();
         QElapsedTimer t;
         t.start();
-        b.setView(sheet(), {true, {{2, Match::Greater, "100"}}, {}, {{1, false}}});
+        b.setView(sheet(), {true, {{2, Match::Greater, "100"}}, {}, {{1, false}}, {}, {}, true, {{3, true}, {4, false}}});
         g()->refresh();
         { View v = b.sheet(sheet())->view; for (int c = 0; c < 10; ++c) v.setSummary(c, Calc(1 + c)); b.setView(sheet(), v); g()->refresh(); vp()->repaint(); }
         qInfo() << "ms to filter and group 50,000 rows:" << t.elapsed();
@@ -2504,7 +2541,9 @@ private slots:
         run("set_view", R"j({"filters":[],"group_by":[{"column":"B"}],"summaries":[{"column":"D","calculation":"average"},{"column":"E","calculation":"max"}]})j");
         QVERIFY(!bad); QVERIFY(w->workbook().sheet(sheet())->view.summary(3) == Calc::Average && w->workbook().sheet(sheet())->view.summary(4) == Calc::Max);
         run("set_view", R"j({"filters":[],"group_by":[{"column":"B"}],"summaries":[{"column":"D","calculation":"most"}]})j"); QVERIFY(bad);
-        run("set_view", R"j({"filters":[],"group_by":[]})j");
+        run("set_view", R"j({"filters":[],"group_by":[],"sort_by":[{"column":"D","descending":true},{"column":"A"}]})j"); QVERIFY(!bad); QCOMPARE(w->workbook().sheet(sheet())->view.sortBy.size(), size_t(2));
+        run("set_view", R"j({"filters":[],"group_by":[]})j"); QCOMPARE(w->workbook().sheet(sheet())->view.sortBy.size(), size_t(2));  // left out: stays
+        run("set_view", R"j({"filters":[],"group_by":[],"sort_by":[]})j"); QVERIFY(w->workbook().sheet(sheet())->view.sortBy.empty());
         QVERIFY(w->workbook().sheet(sheet())->view.summary(3) == Calc::Average);  // kept for the next time
         QCOMPARE(lines(), QString("all"));
         run("change_rows_or_columns", R"j({"action":"insert","kind":"rows","at":1,"count":2})j");

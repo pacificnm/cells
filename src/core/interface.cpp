@@ -62,7 +62,7 @@ void tidyInterfaces(Interfaces& all) {
         if (trim(p.name).empty()) p.name = "Page";
         for (int* c : {&p.sortCol, &p.dateCol, &p.endCol, &p.colorCol, &p.underCol}) if (*c < -1 || *c >= kMaxCols) *c = -1;
         p.size = std::clamp(p.size, 0, 2);
-        p.filter.groupBy.clear(); p.filter.colors.clear(); p.filter.summaries.clear();
+        p.filter.groupBy.clear(); p.filter.colors.clear(); p.filter.summaries.clear(); p.filter.sortBy.clear();
         if (p.filter.empty()) p.filter.all = true;
         const bool over = p.kind == PageKind::Overview, board = p.kind == PageKind::Dashboard;
         if (!board) p.filters.clear();
@@ -94,7 +94,7 @@ void tidyInterfaces(Interfaces& all) {
             if (!details || !field || !i || p.items[i - 1].isSection()) x.beside = false;
             if (!details || !field) { x.size = 1; x.locked = false; }
             if (!details || !(field || x.isSection())) x.when = {};
-            x.when.groupBy.clear(); x.when.colors.clear(); x.when.summaries.clear();
+            x.when.groupBy.clear(); x.when.colors.clear(); x.when.summaries.clear(); x.when.sortBy.clear();
             if (x.when.empty()) x.when.all = true;
         }
         const Page* d = p.details ? findPage(all, p.details) : nullptr;

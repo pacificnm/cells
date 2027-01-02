@@ -73,7 +73,7 @@ public:
     AiPanel* assistant() const { return ai_; }
     void showAssistant(bool on);
     ViewPanel* viewPanel() const { return viewPanel_; }
-    void showViewPanel(int mode, int col = -1);  // 0 filter, 1 group. A column starts a rule for it
+    void showViewPanel(int mode, int col = -1);  // 0 filter, 1 group, 2 sort. A column starts a rule for it
     void numberStyle(const std::string& format, int decimals);  // a format, or more or fewer decimals
     void editColumn(int col, bool about = false);  // its type, options and title
     FormView* openForm(bool design = false, int which = 0);  // the form of the open sheet
@@ -88,7 +88,7 @@ public:
     bool leaveForm();  // false if the person stays there
     bool sheetsOn() const { return !facesOn_ && !reportsOn_; }  // or a form over them
     bool inSheets() const { return sheetsOn() && !form_; }
-    void clearRules(bool filters, bool groups);
+    void clearRules(bool filters, bool groups, bool sorts = false);
     void allowScripts();
     SheetSync* sync() const { return sync_; }
     SyncDialog* syncDialog(const QString& file = {});  // keeps the open sheet, or a new one, the same as an Excel file
@@ -241,7 +241,7 @@ private:
     QVBoxLayout* middle_;  // the sheet, the interface or the form
     std::vector<QWidget*> sheetParts_;   // hidden while an interface or a form shows
     std::vector<QAction*> sheetActs_;    // and what can't be done then
-    QToolButton *filterButton_, *groupButton_;
+    QToolButton *filterButton_, *groupButton_, *sortButton_;
     QToolButton *cancel_, *accept_, *zoomButton_;
     QFontComboBox* font_;
     QComboBox *size_, *format_;

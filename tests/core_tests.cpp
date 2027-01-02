@@ -364,9 +364,18 @@ static void views() {
     EQ(days("Today"), "3/31/2026"); EQ(days("3 days ago"), "3/28/2026"); EQ(days("one week from now"), "4/7/2026"); EQ(days("one month ago"), "2/28/2026"); EQ(days("the past week"), "3/24/2026 to 3/31/2026"); EQ(days("this week"), "3/29/2026 to 4/4/2026");
     EQ(days("this month"), "3/1/2026 to 3/31/2026"); EQ(days("the next year"), "3/31/2026 to 3/31/2027"); EQ(days("this year"), "1/1/2026 to 12/31/2026"); EQ(days("soon"), "no"); EQ(days("last month"), "2/1/2026 to 2/28/2026"); EQ(days("last week"), "3/22/2026 to 3/28/2026"); EQ(days("last year"), "1/1/2025 to 12/31/2025"); EQ(days("this quarter"), "1/1/2026 to 3/31/2026"); EQ(days("last quarter"), "10/1/2025 to 12/31/2025"); EQ(days("9 lives from now"), "no"); EQ(days("one s ago"), "no"); EQ(days(""), "no");
     t.set("D5", "=TODAY()-3"); EQ(one(3, Match::Within, "the past week"), "5"); EQ(one(3, Match::Is, "3 days ago"), "5"); w.undo(); w.undo(); w.undo();
+    // Sorting: blanks last either way, equal rows in the order of the sheet, inside the groups
+    auto sorted = [&](std::vector<SortBy> l, View v = {}) { v.sortBy = std::move(l); return show(v); };
+    EQ(sorted({{2, false}}), "3 5 7 2 4 8"); EQ(sorted({{2, true}}), "4 2 5 7 3 8"); EQ(sorted({{1, false}, {2, true}}), "7 3 4 2 8 5"); EQ(sorted({{3, true}, {0, false}}), "7 4 3 2 8 5"); EQ(sorted({{0, false}}), "4 5 2 8 3 7"); EQ(sorted({{9, true}}), "2 3 4 5 7 8");
+    EQ(sorted({{2, true}}, {true, {{1, Match::Is, "open"}}, {}, {}}), "4 2 8"); EQ(sorted({{2, true}}, {true, {}, {}, {{1, false}}}), "[done 2] 7 3 [Open 3] 4 2 8 [- 1] 5"); EQ(sorted({{2, true}}, {true, {}, {}, {{1, true}, {4, false}}}), "[Open 3] >[Ann 2] 2 8 >[- 1] 4 [done 2] >[Bo 1] 3 >[Cy 1] 7 [- 1] >[Ann 1] 5");
+    OK(!w.sheet(a)->view.empty()); EQ(t.get("A2"), "Paint");  // nothing moved
+    { ColumnType y; y.kind = Kind::Select; for (auto* o : {"Open", "Done"}) y.add(o); w.setColumnType(a, 1, y); EQ(sorted({{1, false}}), "2 4 8 3 7 5"); w.undo(); w.undo(); }
+    { ColumnType y; y.kind = Kind::Checkbox; w.setColumnType(a, 6, y); w.setInput(a, 2, 6, "TRUE"); w.setInput(a, 3, 6, "FALSE"); EQ(sorted({{6, false}}), "2 4 5 7 8 3"); for (int i = 0; i < 4; ++i) w.undo(); }
+    w.setView(a, {true, {}, {}, {}, {}, {}, true, {{2, true}, {4, false}, {-1, false}}}); w.insertLines(a, false, 0, 1); OK((w.sheet(a)->view.sortBy == std::vector<SortBy>{{3, true}, {5, false}})); w.undo();
+    w.deleteLines(a, false, 2, 1); OK((w.sheet(a)->view.sortBy == std::vector<SortBy>{{3, false}})); w.undo(); w.undo();
     // Undo, columns that move, and copies
     auto cols = [&](int s) { const View& v = w.sheet(s)->view; std::string o = std::to_string(w.sheet(s)->nameRows) + ":"; for (auto& c : v.conditions) o += colName(c.col); o += '|'; for (auto& g : v.sets) for (auto& c : g.conditions) o += colName(c.col); o += '|'; for (auto& g : v.groupBy) o += colName(g.col); return o; };
-    const View full{false, {{1, Match::Is, "Open"}, {3, Match::Within, "this year"}}, {{true, {{4, Match::AnyOf, "Ann\nBo"}, {2, Match::Empty, ""}}}}, {{1, true}, {4, false}}, {{1, "it's open", 0x00FF7F}, {4, "", 0}}, {{2, Calc::Average}, {0, Calc::Unique}}, false};
+    const View full{false, {{1, Match::Is, "Open"}, {3, Match::Within, "this year"}}, {{true, {{4, Match::AnyOf, "Ann\nBo"}, {2, Match::Empty, ""}}}}, {{1, true}, {4, false}}, {{1, "it's open", 0x00FF7F}, {4, "", 0}}, {{2, Calc::Average}, {0, Calc::Unique}}, false, {{3, true}, {0, false}}};
     w.setView(a, full); EQ(cols(a), "1:BD|EC|BE"); w.setView(a, {}); EQ(cols(a), "1:||"); w.undo(); EQ(cols(a), "1:BD|EC|BE");
     w.insertLines(a, false, 2, 1); EQ(cols(a), "1:BE|FD|BF"); w.undo(); w.deleteLines(a, false, 1, 1); EQ(cols(a), "1:C|DB|D"); w.undo();
     w.insertLines(a, true, 0, 2); EQ(cols(a), "3:BD|EC|BE"); w.undo(); w.insertLines(a, true, 1, 2); EQ(cols(a), "1:BD|EC|BE"); w.undo(); w.deleteLines(a, true, 0, 1); EQ(cols(a), "0:BD|EC|BE"); w.undo();

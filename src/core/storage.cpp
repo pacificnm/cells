@@ -377,6 +377,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             if (kind == "set") { sets[{i->first, q.num(1)}] = v.sets.size(); v.sets.push_back({op != "any", {}}); continue; }
             if (col < 0 || col >= kMaxCols) continue;
             if (kind == "group") { if (v.groupBy.size() < kMaxGroupBy) v.groupBy.push_back({int(col), op == "desc"}); continue; }
+            if (kind == "sort") { if (v.sortBy.size() < kMaxSortBy) v.sortBy.push_back({int(col), op == "desc"}); continue; }
             if (kind == "color") {
                 if (op.size() == 7 && op[0] == '#' && op.find_first_not_of("0123456789abcdef", 1) == op.npos) v.setColor(int(col), q.text(6), int(std::strtol(op.c_str() + 1, nullptr, 16)));
                 continue;
@@ -908,6 +909,7 @@ bool Storage::write(const Job& j, std::string& error) {
             for (auto& c : g.conditions) if (!put("condition", at, c.col, matchName(c.op), c.value)) return fail();
         }
         for (auto& g : v.groupBy) if (!put("group", -1, g.col, g.descending ? "desc" : "asc", {})) return fail();
+        for (auto& g : v.sortBy) if (!put("sort", -1, g.col, g.descending ? "desc" : "asc", {})) return fail();
         for (auto& g : v.colors) { char hex[8]; std::snprintf(hex, sizeof hex, "#%06x", unsigned(g.color) & 0xFFFFFF); if (!put("color", -1, g.col, hex, g.value)) return fail(); }
         for (auto& g : v.summaries) if (!put("summary", -1, g.col, calcName(g.calc), {})) return fail();
         if (!v.summaryRow && !put("summary_row", -1, -1, "off", {})) return fail();
