@@ -63,7 +63,6 @@ struct FormItem {  // a question, or the heading of a section, which has the que
     std::vector<std::string> only;  // the options that can be chosen. Empty: all of them
     std::string start;       // filled in from the beginning
     bool locked = false;     // and can't be changed
-    bool filtered = false;   // links: only the rows that the other sheet's filter shows
     bool adding = false;     // links: people can add a row there, with that sheet's form
     int color = -1;          // sections: 0xRRGGBB behind it, or none
     bool side = false;       // sections: names of questions to the left of the answers instead of above

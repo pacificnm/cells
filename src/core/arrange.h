@@ -48,6 +48,10 @@ Arrangement arrange(const Workbook& wb, int sheet, const std::set<int>& keep, st
 // The rows that hold something and match the conditions of this view, top to bottom.
 std::vector<int> matchingRows(const Workbook& wb, int sheet, const View& v);
 
+// The names a link column can choose from: the rows that the other sheet's filter shows, and those the cell
+// (with `now` in it) already links to. A row can't link to itself: `sheet` and `row` say which one it is.
+std::vector<std::string> linkChoices(const Workbook& wb, const ColumnType& t, const std::string& now = {}, int sheet = -1, int row = -1);
+
 // Whether a row with these values, by column, would match the conditions of a view of this sheet.
 bool meets(const Workbook& wb, int sheet, const View& v, const std::map<int, Value>& row);
 

@@ -110,7 +110,7 @@ private:
     void showBar();
     QWidget* card(int i, bool side);
     QWidget* input(int i, Field& field);
-    cells::ColumnType choices(const cells::FormItem& q) const;
+    cells::ColumnType choices(const cells::FormItem& q, const std::string& now) const;
     void openList(PickBox* box, int item);
     void addLinked(int item, const std::function<void(const std::string&)>& took);
     void answer(int col, cells::Answer a);

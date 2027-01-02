@@ -44,6 +44,7 @@
 #include "gridview.h"
 #include "borders.h"
 #include "mainwindow.h"
+#include "recordview.h"
 #include "parts.h"
 #include "profiledialog.h"
 #include "richtext.h"
@@ -1977,6 +1978,32 @@ private slots:
         put("G1", "=SUM(B1:C1)"); QTest::mouseClick(vp(), Qt::LeftButton, {}, top(2)); QVERIFY(menu("moveRight", true)); QVERIFY(w->findChild<QLabel*>("message")->text().contains("1 formula now has another answer"));
         // Two quick clicks still rename
         QTest::qWait(QApplication::doubleClickInterval() + 20); QTest::mouseDClick(vp(), Qt::LeftButton, {}, top(1)); QVERIFY(g()->titleEditor()->isVisible()); QTest::qWait(350); QVERIFY(vp()->cursor().shape() != Qt::ClosedHandCursor); QTest::keyClick(g()->titleEditor(), Qt::Key_Escape);
+    }
+    void linksFollowFilter() {
+        Workbook& b = w->workbook();
+        const int o = sheet(), p = b.addSheet("People");
+        g()->refresh(); w->goTo("People!A1"); QApplication::clipboard()->setText("Ann\tyes\nSmith, Jo\tno\nBob\tyes\nCy\tno"); w->paste(false);
+        b.setColumnTitle(p, 0, "Name"); b.setColumnTitle(p, 1, "Active"); b.setColumnTitle(o, 0, "Task"); b.setColumnTitle(o, 1, "Who");
+        ColumnType l; l.kind = Kind::Link; l.target = p; l.many = true; b.setColumnType(o, 1, l);
+        w->goTo("Sheet1!A1"); QApplication::clipboard()->setText("Paint\tSmith, Jo\nClean\t"); w->paste(false);
+        QCOMPARE(shown(0, 1), QString("Smith, Jo"));
+        View v; v.conditions.push_back({1, Match::Is, "yes"}); b.setView(p, v); g()->refresh();
+        auto offers = [&] { QStringList n; auto* x = boxed<QListWidget>("options"); for (int i = 0; x && i < x->count(); ++i) n += x->item(i)->data(Qt::AccessibleTextRole).toString(); return n; };
+        // The sheet: only the rows the filter shows, and a hidden one isn't made a second time
+        click(1, 1); QTest::keyClick(g(), Qt::Key_F2); QVERIFY(boxOpen()); QCOMPARE(offers(), QStringList({"Ann", "Bob"})); shot("link-filter");
+        boxed<QLineEdit>("findOption")->setText("cy"); QCOMPARE(offers(), QStringList({"Hidden by the filter in People"})); shot("link-filter-hidden");
+        QTest::keyClick(boxed<QLineEdit>("findOption"), Qt::Key_Return); QCOMPARE(b.sheet(p)->used().r1, 3);
+        boxed<QLineEdit>("findOption")->setText("bo"); QTest::keyClick(boxed<QLineEdit>("findOption"), Qt::Key_Return); QTest::keyClick(boxed<QLineEdit>("findOption"), Qt::Key_Escape);
+        QCOMPARE(shown(1, 1), QString("Bob"));
+        // A link made before the filter stays whole, with its comma
+        click(0, 1); QTest::keyClick(g(), Qt::Key_F2); QCOMPARE(offers(), QStringList({"Ann", "Smith, Jo", "Bob"}));
+        boxed<QLineEdit>("findOption")->setText("ann"); QTest::keyClick(boxed<QLineEdit>("findOption"), Qt::Key_Return); QTest::keyClick(boxed<QLineEdit>("findOption"), Qt::Key_Escape);
+        QCOMPARE(shown(0, 1), QString("Smith, Jo, Ann"));
+        // Pages and forms
+        auto names = [](const ColumnType& t) { QStringList n; for (auto& x : t.options) n += qs(x.name); return n; };
+        { RecordView r([](const std::function<void()>& fn) { fn(); return true; }); PageItem i; i.col = 1; r.open(&b, o, 1, {i}, true); auto* f = r.findChild<PickBox*>("field1"); QVERIFY(f); QCOMPARE(names(f->type), QStringList({"Ann", "Bob"})); }
+        w->goTo("A1"); QTest::mouseClick(vp(), Qt::LeftButton, {}, g()->formButton().center()); QVERIFY(formNow()); QCOMPARE(names(inForm<PickBox>("answer1")->type), QStringList({"Ann", "Bob"}));
+        QTest::mouseClick(inForm<PickBox>("answer1"), Qt::LeftButton); QCOMPARE(inForm<QListWidget>("options")->count(), 2); QTest::keyClick(inForm<QLineEdit>("findOption"), Qt::Key_Escape);
     }
     void lookupColumns() {
         Workbook& b = w->workbook();

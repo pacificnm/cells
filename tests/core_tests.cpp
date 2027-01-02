@@ -1315,6 +1315,29 @@ static void rowColumns(const std::string& data) {
     Workbook::clock = nullptr; Workbook::rowColumnsByDefault = false;
 }
 
+static void linkFilter() {
+    Workbook w;
+    const int o = w.addSheet("Orders"), p = w.addSheet("People");
+    const char* rows[][2] = {{"Ann", "yes"}, {"Smith, Jo", "no"}, {"Bob", "yes"}, {"Cy", "no"}};
+    for (int r = 0; r < 4; ++r) { w.setInput(p, r, 0, rows[r][0]); w.setInput(p, r, 1, rows[r][1]); }
+    ColumnType l; l.kind = Kind::Link; l.target = p; l.many = true;
+    w.setColumnType(o, 0, l);
+    w.setInput(o, 0, 0, "Smith, Jo, Ann");
+    auto can = [&](const std::string& now = {}, int sheet = -1, int row = -1) { std::string s; for (auto& n : linkChoices(w, l, now, sheet, row)) s += "[" + n + "]"; return s; };
+    EQ(can(), "[Ann][Smith, Jo][Bob][Cy]");
+    View v = w.sheet(p)->view;
+    v.conditions.push_back({1, Match::Is, "yes"});
+    w.setView(p, v);
+    EQ(can(), "[Ann][Bob]");
+    EQ(can(w.display(o, 0, 0)), "[Ann][Smith, Jo][Bob]");  // a link that was there stays
+    EQ(w.display(o, 0, 0), "Smith, Jo, Ann");
+    w.setInput(p, 3, 1, "yes");
+    EQ(can(), "[Ann][Bob][Cy]");
+    EQ(can({}, p, 0), "[Bob][Cy]");  // not to itself
+    v.conditions.clear();
+    w.setView(p, v);
+    EQ(can(), "[Ann][Smith, Jo][Bob][Cy]");
+}
 static void lookups() {
     namespace fs = std::filesystem; const auto dir = fs::temp_directory_path() / "cells-tests"; fs::create_directories(dir);
     T t; Workbook& w = t.wb; const int o = t.a, p = t.b;  // orders link to products
@@ -1517,7 +1540,7 @@ static void syncSpeed() {
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "sync") { Workbook::rowColumnsByDefault = false; syncs(); syncSpeed(); std::cout << passed << " passed, " << failed << " failed\n"; return failed ? 1 : 0; }
     Workbook::rowColumnsByDefault = false;  // the other tests count their own columns
-    rowColumns(CELLS_TEST_DATA); lookups(); movedColumns(); syncs();
+    rowColumns(CELLS_TEST_DATA); lookups(); linkFilter(); movedColumns(); syncs();
     operators(); functions(); formats(); blocks(); workbook(); titles(); abouts(); views(); types(); numbersAndLinks(); rowsToTitles(CELLS_TEST_DATA); rules(); formRules(); forms(); interfaces(); charts(); reports(); scripts(); borders(); files(); profiles(); excel(CELLS_TEST_DATA); excelBorders(CELLS_TEST_DATA);
     if (argc > 1) { speed(); reportSpeed(); syncSpeed(); }
     std::cout << passed << " passed, " << failed << " failed\n";

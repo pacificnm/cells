@@ -635,7 +635,8 @@ void ColumnDialog::check() {
         const auto rows = s ? wb_.names(t.target)->list.size() : 0;
         const std::string title = s ? columnTitle(wb_, t.target, s->primary) : std::string();
         const QString col = !s ? QString() : title.empty() ? tr("column %1").arg(qs(colName(s->primary))) : qs(title);
-        names_->setText(!s ? tr("Choose a sheet to link to.") : tr("Its primary column is %1, with %2 names. To use another one, right-click that column in %3.").arg(col).arg(rows).arg(qs(wb_.sheetName(t.target))));
+        const QString less = s && s->view.filters() ? " " + tr("A filter is on there, so %1 of them can be chosen.").arg(linkChoices(wb_, t).size()) : QString();
+        names_->setText(!s ? tr("Choose a sheet to link to.") : tr("Its primary column is %1, with %2 names. To use another one, right-click that column in %3.").arg(col).arg(rows).arg(qs(wb_.sheetName(t.target))) + less);
     }
     if (const Sheet* s = wb_.sheet(sheet_); s && t.filled() && !had_.filled()) {
         int n = 0;

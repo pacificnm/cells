@@ -225,6 +225,16 @@ std::vector<int> matchingRows(const Workbook& wb, int id, const View& v) {
     for (int i = 0; i < int(full.size()); ++i) if (full[i] && (test.empty() || test(s->nameRows + i))) rows.push_back(s->nameRows + i);
     return rows;
 }
+std::vector<std::string> linkChoices(const Workbook& wb, const ColumnType& t, const std::string& now, int sheet, int row) {
+    std::vector<std::string> out;
+    const Sheet* to = wb.sheet(t.target);
+    if (!to) return out;
+    const bool some = to->view.filters();
+    std::vector<int> show = some ? matchingRows(wb, t.target, to->view) : std::vector<int>();
+    if (some) { for (auto& l : wb.linkParts(t, now)) if (l.row >= 0) show.push_back(l.row); std::sort(show.begin(), show.end()); }
+    for (auto& [n, r] : wb.names(t.target)->list) if ((t.target != sheet || r != row) && (!some || std::binary_search(show.begin(), show.end(), r))) out.push_back(n);
+    return out;
+}
 
 // ---- arranging ----
 
