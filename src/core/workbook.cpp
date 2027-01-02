@@ -252,6 +252,8 @@ Sheet* Workbook::touch(int id) {
     if (!step_.sheets.count(id)) step_.sheets[id].before = std::make_shared<Sheet>(*i->second);
     return i->second.get();
 }
+// Whether sheets came or went. Only another order changes no links.
+bool Workbook::sheetsDiffer(const std::vector<int>& a, const std::vector<int>& b) { return a != b && !std::is_permutation(a.begin(), a.end(), b.begin(), b.end()); }
 void Workbook::commit() {
     if (depth_ == 1) { fitTypes(); clearLookups(); noteRows(); followNames(); fillRowColumns(); }
     if (--depth_) return;
@@ -275,7 +277,7 @@ void Workbook::commit() {
         return;
     }
     if (scripts) reloadScripts();
-    settle(before, structure);
+    settle(before, sheetsDiffer(s.orderBefore, order_));
     for (auto& [id, snap] : s.sheets) if (const Sheet* now = sheet(id)) snap.after = std::make_shared<Sheet>(*now);
     s.orderAfter = order_;
     s.scriptsAfter = scripts_;
@@ -309,7 +311,7 @@ int Workbook::apply(const Step& s, bool forward) {
     if (s.scriptsBefore != s.scriptsAfter) { scripts_ = forward ? s.scriptsAfter : s.scriptsBefore; reloadScripts(); }
     faces_ = forward ? s.facesAfter : s.facesBefore;
     reports_ = forward ? s.reportsAfter : s.reportsBefore;
-    settle(before, structure);
+    settle(before, sheetsDiffer(s.orderBefore, s.orderAfter));
     save();
     return s.focus && sheet(s.focus) ? s.focus : s.sheets.empty() && !structure ? 0 : order_.front();
 }
