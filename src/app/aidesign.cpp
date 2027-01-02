@@ -42,7 +42,7 @@ QJsonArray AiTools::design() {
               {"items", listOf(object({{"type", oneOf({"question", "section"}, "A section is a heading for the questions after it.")}, {"column", ::text("For a question: the column letter.")}, {"title", ::text("Other words than the column's title. A section needs one.")},
                   {"help", ::text("Small text under it.")}, {"beside", flag("On the same line as the question before it. Four on a line at most.")}, {"size", oneOf(kSizes, "How large the question is.")},
                   {"list", flag("For selects: show all options instead of a drop-down.")}, {"only_options", listOf({{"type", "string"}}, "For selects: the only options that can be chosen here.")}, {"start", ::text("An answer that is filled in from the beginning.")},
-                  {"locked", flag("The answer that is filled in can't be changed.")}, {"only_filtered", flag("For links: offer only the rows that the other sheet's filter shows.")}, {"can_add_rows", flag("For links: people can add a row to the other sheet.")},
+                  {"locked", flag("The answer that is filled in can't be changed.")}, {"can_add_rows", flag("For links: people can add a row to the other sheet.")},
                   {"color", ::text("For a section: the background, such as #E8F0FE, or none.")}, {"names_left", flag("For a section: names to the left of the answers.")}, {"shown_when", shownWhen("Show it only if earlier answers match.")}}, {"type"}),
                   "Every question and section, from top to bottom. Replaces the ones there are. Left out on a new form: a question for each column.")}}, {}),
         tool("save_page", "Makes a page in an interface, or changes one. Interfaces show the rows of sheets to people in other ways than a grid: overview has texts and links to pages, calendar puts rows on their dates, cards shows a card for each row, details has a list of rows and everything about the one that is picked, dashboard shows reports side by side. An interface that isn't there yet is made. Leave out what should stay as it is.",
@@ -211,7 +211,6 @@ QJsonObject AiTools::formTo(const Form& f) const {
         if (!q.only.empty()) { QJsonArray l; for (auto& x : q.only) l.append(qs(x)); i["only_options"] = l; }
         put(i, "start", qs(q.start));
         put(i, "locked", q.locked);
-        put(i, "only_filtered", q.filtered);
         put(i, "can_add_rows", q.adding);
         if (q.color >= 0) i["color"] = colorText(q.color);
         put(i, "names_left", q.side);
@@ -410,7 +409,7 @@ QString AiTools::saveForm(const QJsonObject& in) {
                 if (!q.start.empty()) { if (const auto why = problem(*wb, id, q, {q.start, {}})) throw QString("%1 can't start with \"%2\": %3").arg(name, qs(q.start), qs(*why)); }
                 q.locked = o["locked"].toBool();
                 if (q.locked && q.start.empty()) throw QString("%1 is locked but has no start, so nobody could answer it.").arg(name);
-                if (t.kind == Kind::Link) { q.filtered = o["only_filtered"].toBool(); q.adding = o["can_add_rows"].toBool(); }
+                if (t.kind == Kind::Link) { q.adding = o["can_add_rows"].toBool(); }
             }
             f.items.push_back(q);
             FormItem& here = f.items.back();

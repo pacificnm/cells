@@ -41,7 +41,7 @@ saving as Excel, CSV files, Windows and Mac installers, C++ add-ons.
 
 ## Install on Ubuntu
 
-    sudo apt install ./cells_0.29.1_amd64.deb
+    sudo apt install ./cells_0.29.2_amd64.deb
 
 For 64-bit Intel and AMD computers. Tried on Ubuntu 24.04. Version 0.1 was also tried on 25.10 and 26.04. Ubuntu 22.04
 is too old, because its Qt is older than 6.4. `sudo apt remove cells` takes it away and
@@ -227,6 +227,7 @@ a gray tag in a select. The column can go back to **Anything** at any time.
 - **Percent, Decimal number**: choose the decimal places. In a percent column, typing 45 gives 45%.
 - **Whole number**: a number with decimals keeps them and gets a red corner. Nothing is rounded.
 - **Link to another sheet**: choose rows of another sheet by the name in its primary column. A new name adds a row there. Ctrl+click a link to go to its row. When a name changes in that sheet, the links change with it.
+  If that sheet has a filter on, only the rows it shows can be chosen. Links that were already made stay.
 - **Lookup**: shows another column of the linked rows. See below.
 
 Every sheet has a **primary column**, marked with a key: the first one, until you right-click another column header and
@@ -376,7 +377,7 @@ right end of another to put them side by side, up to four on a line.
 - **Questions**: their own words and help text, filled in from the start, locked, a drop-down or a list, only
   some of a select's options. Required and all limits come from the column's rules; **Change** opens them.
 - **Conditions**: a question or a whole section shows only when answers above it match. What isn't shown isn't saved.
-- **Links**: only the rows that the other sheet's filter shows, and a button to add a row there with that sheet's form.
+- **Links**: as in the sheet, only the rows that the other sheet's filter shows, and a button to add a row there with that sheet's form.
 - **The form**: title, formatted description, cover picture, logo, sections with colors, the words on the button and the
   message afterwards.
 

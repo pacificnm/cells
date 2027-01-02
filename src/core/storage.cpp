@@ -193,7 +193,7 @@ std::string itemJson(const FormItem& q) {
     auto b = [&](const char* k, bool v, bool was) { if (v != was) o += "\"" + std::string(k) + "\":" + (v ? "true" : "false") + ","; };
     s("title", q.title); s("help", q.help); s("start", q.start);
     b("beside", q.beside, usual.beside); b("list", q.list, usual.list); b("locked", q.locked, usual.locked);
-    b("filtered", q.filtered, usual.filtered); b("adding", q.adding, usual.adding); b("side", q.side, usual.side);
+    b("adding", q.adding, usual.adding); b("side", q.side, usual.side);
     o += "\"size\":" + std::to_string(q.size) + ",\"color\":" + std::to_string(q.color) + "}";
     return o;
 }
@@ -402,7 +402,7 @@ bool Storage::load(Workbook& wb, std::vector<std::pair<CellKey, CellKey>>& spill
             auto m = parseFlatJson(q.text(5));
             x.title = m["title"]; x.help = m["help"]; x.start = m["start"];
             flag(m, "beside", x.beside); flag(m, "list", x.list); flag(m, "locked", x.locked);
-            flag(m, "filtered", x.filtered); flag(m, "adding", x.adding); flag(m, "side", x.side);
+            flag(m, "adding", x.adding); flag(m, "side", x.side);
             if (m.count("size")) x.size = std::clamp(std::atoi(m["size"].c_str()), 0, 2);
             if (m.count("color")) x.color = std::clamp(std::atoi(m["color"].c_str()), -1, 0xFFFFFF);
             if (!x.section && !hasRules(db_) && (m.count("required") || m.count("check") || !m["least"].empty() || !m["most"].empty())) {

@@ -368,27 +368,22 @@ void FormView::showShown() {
     }
     for (auto& [w, on] : lines) w->setVisible(on);
 }
-ColumnType FormView::choices(const FormItem& q) const {
+ColumnType FormView::choices(const FormItem& q, const std::string& now) const {
     ColumnType t = formType(*wb_, sheet_, q.col);
     if (t.picks()) {
         if (std::any_of(q.only.begin(), q.only.end(), [&](auto& o) { return t.option(o) >= 0; }))
             std::erase_if(t.options, [&](auto& o) { return std::none_of(q.only.begin(), q.only.end(), [&](auto& n) { return cells::lower(n) == cells::lower(o.name); }); });
         return t;
     }
-    ColumnType o;
-    o.kind = t.many ? Kind::MultiSelect : Kind::Select;
-    if (!wb_->sheet(t.target)) return o;
-    std::set<std::string> closed;
-    const Arrangement a = q.filtered ? arrange(*wb_, t.target, {}, closed) : Arrangement();
-    for (auto& [n, row] : wb_->names(t.target)->list) if (!a.on || a.lineOf(row) >= 0) o.options.push_back({n, kLinkColor});
-    return o;
+    return linkOptions(*wb_, t, now);
 }
 void FormView::openList(PickBox* box, int i) {
     const FormItem& q = f().items[i];
     const ColumnType t = formType(*wb_, sheet_, q.col);
-    box->type = choices(q);
+    box->type = choices(q, box->value());
     const QString other = t.kind == Kind::Link ? qs(wb_->sheetName(t.target)) : QString();
     auto* p = new SelectPopup(this, box->type, box->value(), {}, other, true);
+    if (wb_->sheet(t.target) && t.kind == Kind::Link) p->hides([all = wb_->names(t.target)](const std::string& n) { return all->at.count(cells::lower(n)) > 0; });
     QPointer<PickBox> at = box;  // the sheet can change while the list is open
     p->chosen = [this, at, col = q.col](const std::string& s) { if (!at) return; at->setValue(s); answer(col, {s, {}}); };
     p->where = [this, at] { return at ? QRect(at->mapTo(this, QPoint()), at->size()) : QRect(); };
@@ -437,7 +432,7 @@ QWidget* FormView::input(int i, Field& field) {
         return named(b);
     }
     if (t.picks() || t.kind == Kind::Link) {
-        const ColumnType o = choices(q);
+        const ColumnType o = choices(q, now.text);
         const bool many = o.kind == Kind::MultiSelect;
         auto* all = new QWidget;
         auto* v = new QVBoxLayout(all);
@@ -483,7 +478,7 @@ QWidget* FormView::input(int i, Field& field) {
             QPointer<PickBox> at = b;
             took = [this, at, i, col, many](const std::string& n) {
                 const std::string had = answers_[col].text, all = many && !had.empty() ? had + ", " + n : n;
-                if (at) { at->type = choices(f().items[i]); at->setValue(all); }
+                if (at) { at->type = choices(f().items[i], all); at->setValue(all); }
                 answer(col, {all, {}});
             };
         }
@@ -1053,11 +1048,11 @@ void FormView::sideForItem(QVBoxLayout* v) {
         if (t.kind == Kind::Checkbox) m.tick(tr("Checked from the start"), "setStart", answerValue(*wb_, sheet_, q.col, {q.start, {}}) == Value::boolean(true), [this](bool y) { item().start = y ? "TRUE" : ""; });
         else if (t.picks() || t.kind == Kind::Link) {
             v->addWidget(words(tr("Filled in from the start"), "muted"));
-            auto* p = new PickBox(choices(q), q.start, tr("Nothing"));
+            auto* p = new PickBox(choices(q, q.start), q.start, tr("Nothing"));
             p->setObjectName("setStart");
             p->setAccessibleName(tr("Filled in from the start"));
             connect(p, &QAbstractButton::clicked, this, [this, p, check] {
-                p->type = choices(item());
+                p->type = choices(item(), p->value());
                 auto* l = new SelectPopup(this, p->type, p->value(), {}, {}, true);
                 l->chosen = [this, p = QPointer<PickBox>(p), check](const std::string& s) { if (!p || sel_ < 0) return; p->setValue(s); item().start = s; check(); touched(); };
                 QPointer<PickBox> at = p;
@@ -1095,7 +1090,6 @@ void FormView::sideForItem(QVBoxLayout* v) {
         }
         if (t.kind == Kind::Link) {
             const QString other = qs(wb_->sheetName(t.target));
-            m.tick(tr("Only rows that the other sheet's filter shows"), "setFiltered", q.filtered, [this](bool y) { item().filtered = y; });
             auto* add = m.tick(tr("People can add rows there, with that sheet's form"), "setAdding", q.adding, [this](bool y) { item().adding = y; });
             add->setEnabled(t.target != sheet_);
             add->setToolTip(other);

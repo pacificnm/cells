@@ -2081,10 +2081,8 @@ bool MainWindow::openCell(const QString& typed, bool typing) {
         if (!to) { editColumn(c); return true; }
         const int target = t->target;
         const std::string now = x.value.isBlank() ? std::string() : wb_->display(id, r, c);
-        ColumnType q;
-        q.kind = t->many ? Kind::MultiSelect : Kind::Select;
-        for (auto& [n, row] : wb_->names(target)->list) if (target != id || row != r) q.options.push_back({n, kLinkColor});
-        auto* p = new SelectPopup(on, q, now, typed, qs(to->name));
+        auto* p = new SelectPopup(on, linkOptions(*wb_, *t, now, id, r), now, typed, qs(to->name));
+        p->hides([all = wb_->names(target), own = target == id ? r : -1](const std::string& n) { const auto i = all->at.find(cells::lower(n)); return i != all->at.end() && i->second != own; });
         p->chosen = [this, id, r, c, target, p](const std::string& s) {
             auto guard = [](const std::string& s) { return s.empty() || (s[0] != '=' && s[0] != '\'') ? s : "'" + s; };
             setHere(id, r, c, [&] {

@@ -167,6 +167,13 @@ struct TagDelegate : QStyledItemDelegate {
 bool holds(const std::vector<std::string>& l, const std::string& n) { return std::any_of(l.begin(), l.end(), [&](auto& x) { return cells::lower(x) == cells::lower(n); }); }
 }  // namespace
 
+ColumnType linkOptions(const Workbook& wb, const ColumnType& t, const std::string& now, int sheet, int row) {
+    ColumnType o;
+    o.kind = t.many ? Kind::MultiSelect : Kind::Select;
+    for (auto& n : linkChoices(wb, t, now, sheet, row)) o.options.push_back({n, kLinkColor});
+    return o;
+}
+
 SelectPopup::SelectPopup(QWidget* parent, const ColumnType& type, const std::string& now, const QString& typed, const QString& sheet, bool fixed) : CellPopup(parent), sheet_(sheet), fixed_(fixed), type_(type), had_(type.parts(now)), now_(had_) {
     find_ = new QLineEdit(typed);
     find_->setObjectName("findOption");
@@ -222,12 +229,16 @@ void SelectPopup::fill() {
         if (!sheet_.isEmpty() && list_->count() >= 200) ++more; else add(o.name, o.color, false);
     }
     for (auto& n : had_) if (type_.option(n) < 0 && cells::lower(n).find(want) != std::string::npos) add(n, -1, false);  // no longer on the list
-    if (!fixed_ && !want.empty() && type_.option(typed) < 0 && !holds(had_, typed)) add(typed.substr(0, 200), sheet_.isEmpty() ? type_.nextColor() : kLinkColor, true);
-    if (more) {
+    auto line = [&](const QString& t) {
         auto* i = new QListWidgetItem(list_);
         i->setFlags(Qt::NoItemFlags);
-        i->setData(More, tr("%1 more. Type to find them.").arg(more));
-    }
+        i->setData(More, t);
+        i->setData(Qt::AccessibleTextRole, t);
+    };
+    const bool fresh = !want.empty() && type_.option(typed) < 0 && !holds(had_, typed);
+    if (fresh && hidden_ && hidden_(typed)) line(tr("Hidden by the filter in %1").arg(fontMetrics().elidedText(sheet_, Qt::ElideRight, 120)));  // adding it would make a second one
+    else if (fresh && !fixed_) add(typed.substr(0, 200), sheet_.isEmpty() ? type_.nextColor() : kLinkColor, true);
+    if (more) line(tr("%1 more. Type to find them.").arg(more));
     if (row < 0 && !want.empty()) for (int i = 0; i < list_->count() && row < 0; ++i) if (list_->item(i)->data(Name).toString().startsWith(qs(typed), Qt::CaseInsensitive)) row = i;
     // With several to choose, nothing is lit until the person types or moves, so that Enter can end it
     list_->setCurrentRow(row >= 0 ? row : list_->count() && !(want.empty() && type_.kind == Kind::MultiSelect) ? 0 : -1);

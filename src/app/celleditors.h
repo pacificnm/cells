@@ -48,12 +48,16 @@ private:
     bool over_ = false;
 };
 
+// The rows a link can go to, as options (see linkChoices)
+cells::ColumnType linkOptions(const cells::Workbook& wb, const cells::ColumnType& t, const std::string& now, int sheet = -1, int row = -1);
+
 class SelectPopup : public CellPopup {
     Q_OBJECT
 public:
     // `typed` starts the search. `chosen` gets the cell's new text.
     // With `sheet`, the options are the rows of that sheet, and a new one is a new row there.
     SelectPopup(QWidget* parent, const cells::ColumnType& type, const std::string& now, const QString& typed, const QString& sheet = {}, bool fixed = false);  // fixed: nothing can be added
+    void hides(std::function<bool(const std::string&)> fn) { hidden_ = std::move(fn); fill(); }  // names of rows that the other sheet's filter leaves out
     std::vector<std::string> added;  // chosen, but not on the list before
     std::function<void(const std::string&)> chosen;
     std::function<void()> editOptions;
@@ -69,6 +73,7 @@ private:
     void take(int row);
     QString sheet_;
     bool fixed_;
+    std::function<bool(const std::string&)> hidden_;
     cells::ColumnType type_;
     std::vector<std::string> had_, now_;
     QLineEdit* find_;

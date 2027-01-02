@@ -46,13 +46,7 @@ QToolButton* small(const char* ic, const QString& tip) {
     return b;
 }
 // What there is to choose from: options, or the rows of another sheet
-ColumnType choicesOf(const Workbook& wb, const ColumnType& t, int sheet, int row) {
-    if (t.picks()) return t;
-    ColumnType o;
-    o.kind = t.many ? Kind::MultiSelect : Kind::Select;
-    if (wb.sheet(t.target)) for (auto& [n, r] : wb.names(t.target)->list) if (t.target != sheet || r != row) o.options.push_back({n, kLinkColor});
-    return o;
-}
+ColumnType choicesOf(const Workbook& wb, const ColumnType& t, const std::string& now, int sheet, int row) { return t.picks() ? t : linkOptions(wb, t, now, sheet, row); }
 }  // namespace
 
 RecordView::RecordView(Change change, QWidget* parent) : QWidget(parent), change_(std::move(change)) {
@@ -294,7 +288,7 @@ QWidget* RecordView::reader(Field& f) {
     const int col = f.col;
     const ColumnType t = f.type;
     if (t.picks() || t.kind == Kind::Link) {
-        ColumnType o = choicesOf(*wb_, t, sheet_, row_);
+        ColumnType o = choicesOf(*wb_, t, trim(wb_->display(sheet_, row_, col)), sheet_, row_);
         auto* b = new PickBox(o, {}, tr("Empty"));
         b->setObjectName(QString("read%1").arg(col));
         b->plain = true;
@@ -343,8 +337,8 @@ QWidget* RecordView::editor(Field& f, bool heading) {
         return named(b);
     }
     if (t.picks() || t.kind == Kind::Link) {
-        auto* b = new PickBox(choicesOf(*wb_, t, sheet_, row_), {}, t.kind == Kind::MultiSelect || t.many ? tr("Choose any") : tr("Choose one"));
-        f.load = [this, b, col, t] { b->type = choicesOf(*wb_, t, sheet_, row_); b->setValue(trim(wb_->display(sheet_, row_, col))); };
+        auto* b = new PickBox(choicesOf(*wb_, t, {}, sheet_, row_), {}, t.kind == Kind::MultiSelect || t.many ? tr("Choose any") : tr("Choose one"));
+        f.load = [this, b, col, t] { const std::string now = trim(wb_->display(sheet_, row_, col)); b->type = choicesOf(*wb_, t, now, sheet_, row_); b->setValue(now); };
         connect(b, &QAbstractButton::clicked, this, [this, b, col] { openList(b, col); });
         return named(b);
     }
@@ -421,7 +415,8 @@ void RecordView::openList(PickBox* box, int col) {
     const Sheet* to = t.kind == Kind::Link ? wb_->sheet(t.target) : nullptr;
     if (t.kind == Kind::Link && !to) return;
     const std::string now = trim(wb_->display(sheet_, row_, col));
-    auto* p = new SelectPopup(window(), choicesOf(*wb_, t, sheet_, row_), now, {}, to ? qs(to->name) : QString(), !to);
+    auto* p = new SelectPopup(window(), choicesOf(*wb_, t, now, sheet_, row_), now, {}, to ? qs(to->name) : QString(), !to);
+    if (to) p->hides([all = wb_->names(t.target), own = t.target == sheet_ ? row_ : -1](const std::string& n) { const auto i = all->at.find(cells::lower(n)); return i != all->at.end() && i->second != own; });
     const QPointer<PickBox> at = box;
     p->chosen = [this, p, col, target = t.target](const std::string& s) {
         const auto added = p->added;
