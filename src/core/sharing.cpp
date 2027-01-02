@@ -1,4 +1,4 @@
-#include "share.h"
+#include "sharing.h"
 
 #include <zlib.h>
 

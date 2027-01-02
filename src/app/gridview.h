@@ -7,7 +7,7 @@
 
 #include "arrange.h"
 #include "formulaedit.h"
-#include "share.h"
+#include "sharing.h"
 #include "workbook.h"
 
 // Where rows or columns are, in pixels, when only some have a custom size.

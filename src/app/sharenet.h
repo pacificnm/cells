@@ -1,5 +1,5 @@
 // Sharing a workbook over the network: invites, the encrypted connection, and the two ends of it. What is sent, and how
-// copies stay the same, is in core/share.h.
+// copies stay the same, is in core/sharing.h.
 #pragma once
 #include <QByteArray>
 #include <QElapsedTimer>
@@ -14,7 +14,7 @@
 #include <memory>
 #include <vector>
 
-#include "share.h"
+#include "sharing.h"
 
 class QUrl;
 class QWebSocket;
@@ -41,7 +41,7 @@ public:
     ~SecureLink() override;
     void start();  // the other end, after proved()
     void send(const std::string& message);
-    void finish(int code = 1000);  // after what is still on its way
+    void finish(int code = 1000, bool theyClose = false);  // theyClose: they will after the last message, which could get lost if this end did
     bool isOpen() const { return state_ == Open; }
     const QByteArray& id() const { return id_; }
     qint64 waiting() const;  // bytes that haven't left yet
@@ -106,6 +106,7 @@ private:
 namespace ShareStore {
 QJsonObject read(const QString& workbook);
 bool write(const QString& workbook, const QJsonObject& o);
+QList<int> ports();  // of all workbooks shared from here, open or not
 void forget(const QString& workbook);
 void move(const QString& from, const QString& to);
 }
@@ -136,6 +137,7 @@ private:
     struct Key { QByteArray id, secret; bool edits = true; };
     void arrived(SecureLink* l);
     void gone(int person);
+    void letGo(SecureLink* l);
     void save();
     Key* inviteOf(bool edits);
     cells::ShareHost host_;
@@ -145,6 +147,7 @@ private:
     std::vector<Key> invites_;
     std::vector<Member> members_;
     std::map<int, SecureLink*> links_;
+    std::vector<QPointer<SecureLink>> leaving_;  // being told why it ends
     int next_ = 0, greeting_ = 0;
     bool stopped_ = false;
     QTimer tick_;

@@ -29,6 +29,7 @@ class QVBoxLayout;
 
 // Widgets next to each other, on as many lines as they need
 class FlowBox : public QWidget {
+    Q_OBJECT
 public:
     explicit FlowBox(QWidget* parent = nullptr) : QWidget(parent) { QSizePolicy p(QSizePolicy::Preferred, QSizePolicy::Preferred); p.setHeightForWidth(true); setSizePolicy(p); }
     bool column = false;  // under each other, as wide as it is

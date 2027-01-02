@@ -62,7 +62,7 @@ struct Spill {
 };
 
 // Which row or column is which, while others come, go and change places. Every row and column has a number that it keeps
-// for as long as the workbook is open. It isn't saved, and each computer has its own numbers; see share.h.
+// for as long as the workbook is open. It isn't saved, and each computer has its own numbers; see sharing.h.
 struct Axis {
     struct Run { int64_t id = 0, count = 0; bool operator==(const Run&) const = default; };
     std::vector<Run> runs{{0, int64_t(1) << 40}};  // the last goes on past the end of the sheet

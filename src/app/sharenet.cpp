@@ -153,14 +153,16 @@ void SecureLink::fail(int code) {
     if (code) s_->close(QWebSocketProtocol::CloseCode(code)); else s_->abort();
     emit closed(code);
 }
-void SecureLink::finish(int code) {
+void SecureLink::finish(int code, bool theyClose) {
     if (state_ == Closed) { deleteLater(); return; }
     state_ = Closed;
     beat_.stop();
     disconnect(s_, nullptr, this, nullptr);
     connect(s_, &QWebSocket::disconnected, this, &QObject::deleteLater);
     QTimer::singleShot(5000, this, &QObject::deleteLater);
-    s_->close(QWebSocketProtocol::CloseCode(code));
+    // Closing while something of theirs is unread resets the connection, and Windows then drops what they hadn't read yet
+    if (theyClose) QTimer::singleShot(2000, s_, [s = s_, code] { s->close(QWebSocketProtocol::CloseCode(code)); });
+    else s_->close(QWebSocketProtocol::CloseCode(code));
 }
 bool SecureLink::keys(const QByteArray& theirs) {
     QByteArray dh(crypto_scalarmult_BYTES, 0), both(64, 0);
@@ -290,6 +292,16 @@ bool ShareStore::write(const QString& workbook, const QJsonObject& o) {
     f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
     return f.commit();
 }
+QList<int> ShareStore::ports() {
+    QList<int> l;
+    const QDir d(QFileInfo(storeFile({})).path());
+    for (const QString& n : d.entryList({"*.json"}, QDir::Files)) {
+        QFile f(d.filePath(n));
+        if (!f.open(QIODevice::ReadOnly)) continue;
+        if (const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object(); o["role"].toString() == "host") l << o["port"].toInt();
+    }
+    return l;
+}
 void ShareStore::forget(const QString& workbook) { QFile::remove(storeFile(workbook)); }
 void ShareStore::move(const QString& from, const QString& to) { const QJsonObject o = read(from); if (!o.isEmpty() && write(to, o)) forget(from); }
 
@@ -321,8 +333,7 @@ ShareServer::ShareServer(cells::Workbook& wb, const QString& path, const QString
         const auto i = links_.find(p);
         if (i == links_.end()) return;
         i->second->send(std::string(1, '\0') + Pack().byte('X').str(why).out);
-        i->second->disconnect(this);
-        i->second->finish();
+        letGo(i->second);
         links_.erase(i);
         QMetaObject::invokeMethod(this, [this, p] { gone(p); }, Qt::QueuedConnection);  // it may be in the middle of a message from them
     };
@@ -367,11 +378,20 @@ ShareServer::~ShareServer() {
     for (auto& [p, l] : links_) { l->disconnect(this); l->setParent(qApp); l->finish(); }  // they go on trying to come back
     host_.people = nullptr;
 }
+void ShareServer::letGo(SecureLink* l) {
+    l->disconnect(this);
+    l->setParent(qApp);  // sharing may end before they have read it
+    l->finish(1000, true);
+    std::erase_if(leaving_, [](auto& x) { return !x; });
+    leaving_.push_back(l);
+}
 bool ShareServer::start(QString* why) {
     if (server_->isListening()) return true;
-    bool ok = wanted_ && server_->listen(QHostAddress::Any, wanted_);
-    for (int k = 0; !ok && k < 20; ++k) ok = server_->listen(QHostAddress::Any, quint16(kPort + k));
-    if (!ok) ok = server_->listen(QHostAddress::Any, 0);
+    auto listen = [this](quint16 at) { return server_->listen(QHostAddress::Any, at) || server_->listen(QHostAddress::AnyIPv4, at); };  // the second where IPv6 is off
+    bool ok = wanted_ && listen(wanted_);
+    const auto taken = ShareStore::ports();  // the guests of another workbook come back to those
+    for (int k = 0; !ok && k < 40; ++k) ok = !taken.contains(kPort + k) && listen(quint16(kPort + k));
+    if (!ok) ok = listen(0);
     if (!ok) { if (why) *why = server_->errorString(); return false; }
     tick_.start();
     save();
@@ -454,7 +474,7 @@ void ShareServer::stop() {
     stopped_ = true;
     ShareStore::forget(path_);
 }
-bool ShareServer::settle(int ms) { return waitFor(ms, [this] { return std::all_of(links_.begin(), links_.end(), [](auto& l) { return !l.second->waiting(); }); }); }
+bool ShareServer::settle(int ms) { return waitFor(ms, [this] { return std::all_of(links_.begin(), links_.end(), [](auto& l) { return !l.second->waiting(); }) && std::none_of(leaving_.begin(), leaving_.end(), [](auto& l) { return bool(l); }); }); }
 
 // ---- somebody who joined ----
 
@@ -586,7 +606,7 @@ void ShareClient::lost(int) {
 void ShareClient::leave() {
     retry_.stop();
     limit_.stop();
-    if (link_) { link_->send(std::string(1, '\1')); link_->disconnect(this); link_->setParent(qApp); link_->finish(); link_ = nullptr; }
+    if (link_) { link_->send(std::string(1, '\1')); link_->disconnect(this); link_->setParent(qApp); link_->finish(1000, true); link_ = nullptr; }
     for (auto& l : trying_) if (l) { l->disconnect(this); l->deleteLater(); }
     trying_.clear();
     guest_.disconnected();
